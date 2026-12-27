@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDate
 import kotlin.system.measureNanoTime
 
 @RunWith(RobolectricTestRunner::class)
@@ -31,7 +32,10 @@ class StoreScaleTest {
             val read = measureNanoTime { rows = store.entries.first() }
             assertEquals(target, rows.size)
             val scan = measureNanoTime {
-                assertEquals(target / 10, rows.count { "9 日记" in it.text })
+                val today = LocalDate.of(2024, 2, 29)
+                val results = indexEntries(rows, Section.Search, today, today, ReviewPeriod.Day,
+                    "9 日记", "test", null, null)
+                assertEquals(target / 10, results.count)
             }
             val save = measureNanoTime { store.save(rows.last().copy(favorite = true)) }
             println("StoreScale count=$target batchMs=${insert / 1e6} readMs=${read / 1e6} " +

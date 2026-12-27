@@ -9,7 +9,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.InputStream
 import java.io.OutputStream
 import java.io.StringReader
 import java.security.MessageDigest
@@ -18,6 +17,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -38,7 +38,7 @@ internal fun Snapshot.compare(target: Snapshot, digest: String): Preview {
 }
 
 private const val JSON_LIMIT = 16L * 1024 * 1024
-private const val TOTAL_LIMIT = 2L * 1024 * 1024 * 1024
+private const val TOTAL_LIMIT = 2_000_000_000L
 private const val PHOTO_COUNT = 20000
 private fun Context.appearance() = getSharedPreferences("appearance", Context.MODE_PRIVATE)
 
@@ -67,7 +67,7 @@ private fun Snapshot.json(context: Context): ByteArray {
             put("scale", prefs.getFloat("scale", 1f).toDouble())
             put("calendar", prefs.getBoolean("calendar", false))
             put("compact", prefs.getBoolean("compact", false))
-            put("language", prefs.getString("language", ""))
+            put("language", prefs.getString("language", "zh-CN"))
         })
     }.toString().toByteArray()
 }
@@ -77,7 +77,9 @@ private fun ByteArray.digest() = MessageDigest.getInstance("SHA-256").digest(thi
 
 private fun Store.zip(data: Snapshot, stream: OutputStream, progress: (Int) -> Unit) {
     val bytes = data.json(context)
-    require(bytes.size <= JSON_LIMIT && data.hashes.size <= PHOTO_COUNT &&
+    val rows = data.entries + listOfNotNull(data.draft)
+    val nodes = 11 + rows.sumOf { 11 + it.photos.size } + data.hashes.size
+    require(nodes <= 800000 && bytes.size <= JSON_LIMIT && data.hashes.size <= PHOTO_COUNT &&
         data.entries.size <= 50000 &&
         data.hashes.keys.sumOf { file(it).length() } + bytes.size <= TOTAL_LIMIT) {
         "Backup exceeds import limits"
@@ -100,7 +102,8 @@ private fun Store.zip(data: Snapshot, stream: OutputStream, progress: (Int) -> U
 
 private fun String.escape() = replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 private fun String.csv(): String {
-    val protect = if (trimStart().firstOrNull() in listOf('=', '+', '-', '@')) "'" else ""
+    val protect = if (trimStart().firstOrNull() in listOf('=', '+', '-', '@') ||
+        firstOrNull() in listOf('\t', '\r', '\n')) "'" else ""
     return "\"" + protect + replace("\"", "\"\"") + "\""
 }
 
@@ -231,7 +234,7 @@ private fun JSONObject.applyAppearance(context: Context) {
 private fun JSONObject.validateAppearance() {
     require(get("dark") is Int && get("scale") is Number &&
         get("calendar") is Boolean && get("compact") is Boolean &&
-        (get("language") as String).matches(Regex("[a-zA-Z-]{0,20}")))
+        (get("language") as String).matches(Regex("[a-zA-Z_-]{0,20}")))
 }
 
 // Parse in manifest order. Never extract by user-supplied names or trust ZIP header lengths.
@@ -256,6 +259,21 @@ private suspend fun Store.process(
         require(end.int == 0x06054b50 && end.int == 0 &&
             end.getInt(12).toLong() + end.getInt(16).toLong() + 22 == source.length() &&
             end.getShort(20).toInt() == 0) { "Truncated backup" }
+        val memberCount = end.getShort(10).toInt()
+        require(memberCount in 2..PHOTO_COUNT + 2 && end.getShort(8) == end.getShort(10) &&
+            end.getInt(12) in memberCount * 46..memberCount * 192) { "Invalid central directory" }
+        // Check both the central directory and local stream. The former must not advertise
+        // different names or files to another reader after this app reports successful validation.
+        val central = ZipFile(source).use { archive ->
+            require(archive.size() == memberCount)
+            val names = mutableSetOf<String>()
+            val entries = archive.entries()
+            while (entries.hasMoreElements()) {
+                val item = entries.nextElement()
+                require(!item.isDirectory && names.add(item.name)) { "Duplicate file" }
+            }
+            names
+        }
         ZipInputStream(source.inputStream().buffered()).use { zip ->
             fun readJson(name: String, limit: Long, sha: String? = null): JSONObject {
                 require(zip.nextEntry?.name == name) { "Unknown archive layout" }
@@ -269,7 +287,8 @@ private suspend fun Store.process(
             val data = journal.parseSnapshot()
             val appearance = journal.getJSONObject("appearance").also { it.validateAppearance() }
             val preview = data.compare(snapshot(), digest)
-            require(end.getShort(10).toInt() == data.hashes.size + 2)
+            require(central == data.hashes.keys.map { "images/$it" }.toSet() +
+                setOf("manifest.json", "journal.json")) { "File list mismatch" }
             var left = TOTAL_LIMIT
             val images = mutableMapOf<String, Prepared>()
             val seen = mutableSetOf<String>()

@@ -226,6 +226,7 @@ class Store internal constructor(internal val context: Context) {
             val sha = image.original.sha()
             database {
                 transaction {
+                    check(!file(id).exists()) { "Photo identifier collision" }
                     image.publish(this@Store, id)
                     execSQL("INSERT INTO media VALUES(?,?)", arrayOf(id, sha))
                 }
@@ -260,6 +261,13 @@ class Store internal constructor(internal val context: Context) {
             val additions = snapshot.entries.filterNot { it.id in existing || it.id == draft?.id }
             val newDraft = snapshot.draft?.takeIf { draft == null && it.id !in existing }
             val used = (additions + listOfNotNull(newDraft)).flatMapTo(mutableSetOf()) { it.photos }
+            // Re-use validated copies to repair missing or damaged originals. Repair is
+            // content-identical according to the existing database and never changes a record.
+            snapshot.hashes.forEach { (id, sha) ->
+                if (localHashes[id] == sha && (!file(id).isFile || !thumb(id).isFile || file(id).sha() != sha)) {
+                    images.getValue(id).publish(this@Store, id)
+                }
+            }
             transaction {
                 used.forEach { id ->
                     val sha = snapshot.hashes.getValue(id)
@@ -268,8 +276,6 @@ class Store internal constructor(internal val context: Context) {
                     if (old == null) {
                         images.getValue(id).publish(this@Store, id)
                         execSQL("INSERT INTO media VALUES(?,?)", arrayOf(id, sha))
-                    } else {
-                        require(file(id).sha() == sha) { "Damaged existing photo" }
                     }
                 }
                 additions.forEach { write(it, false) }

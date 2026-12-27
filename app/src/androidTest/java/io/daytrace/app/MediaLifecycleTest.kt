@@ -59,6 +59,8 @@ class MediaLifecycleTest {
         assertFalse(store.verify().contains(id))
         store.file(id).appendText("corrupt")
         assertTrue(store.verify().contains(id))
+        assertEquals(0, store.restore(target, store.preview(target)))
+        assertArrayEquals(original, store.file(id).readBytes())
         val ids = setOf(first.id, second.id)
         store.trash(ids, true)
         store.purge(ids)

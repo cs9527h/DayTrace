@@ -47,7 +47,7 @@ internal class Prepared(val original: File, private val thumbnail: File) {
         val small = store.thumb(id)
         target.parentFile!!.mkdirs()
         small.parentFile!!.mkdirs()
-        check(!target.exists() && original.renameTo(target)) { "Cannot store photo" }
+        check(original.renameTo(target)) { "Cannot store photo" }
         check(thumbnail.renameTo(small)) { "Cannot store thumbnail" }
     }
 }
