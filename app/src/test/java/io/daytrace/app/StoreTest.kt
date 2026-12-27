@@ -5,6 +5,8 @@ import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -64,6 +66,51 @@ class StoreTest {
         assertEquals(draft, store.draft())
         assertTrue(runCatching { store.save(saved.copy(text = "a".repeat(1048577))) }.isFailure)
         assertEquals(saved, store.entries.first().single())
+    }
+
+
+    @Test fun independentConcurrentEditsKeepTheDraft() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val rows = List(20) { Entry(text = "测试 $it") }
+        val draft = Entry(text = "pending")
+        store.putDraft(draft)
+        coroutineScope {
+            rows.forEachIndexed { index, entry ->
+                launch {
+                    store.save(entry)
+                    if (index % 2 == 0) store.favorite(entry.id, true)
+                    if (index % 3 == 0) store.trash(setOf(entry.id), true)
+                }
+            }
+        }
+        val expected = rows.mapIndexed { index, entry ->
+            entry.copy(favorite = index % 2 == 0, deleted = index % 3 == 0)
+        }
+        assertEquals(expected.toSet(), store.entries.first().toSet())
+        assertEquals(draft, store.draft())
+    }
+
+    @Test fun interruptedSaveKeepsBothVersions() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val original = Entry(text = "original")
+        val draft = original.copy(text = "revision")
+        store.save(original)
+        store.putDraft(draft)
+        // An injected SQLite abort occurs after inserting the replacement, before draft deletion.
+        context.openOrCreateDatabase("daytrace.db", 0, null).use { db ->
+            db.execSQL("""CREATE TRIGGER interrupted BEFORE DELETE ON records
+                WHEN OLD.slot = 'draft' BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+            try {
+                assertTrue(runCatching { store.save(draft) }.isFailure)
+                assertEquals(listOf(original), store.entries.first())
+                assertEquals(draft, store.draft())
+            } finally {
+                db.execSQL("DROP TRIGGER interrupted")
+            }
+        }
+        store.save(draft)
+        assertEquals(listOf(draft), store.entries.first())
+        assertNull(store.draft())
     }
 
     @Test fun backupMergeConflictsAndPublicFormats() = runBlocking(Dispatchers.IO) {
