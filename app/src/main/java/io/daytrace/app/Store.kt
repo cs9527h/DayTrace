@@ -259,7 +259,7 @@ class Store internal constructor(internal val context: Context) {
             require(snapshot.compare(before, expected.digest) == expected) { "Preview changed" }
             val existing = local.mapTo(mutableSetOf()) { it.id }
             val additions = snapshot.entries.filterNot { it.id in existing || it.id == draft?.id }
-            val newDraft = snapshot.draft?.takeIf { draft == null && it.id !in existing }
+            val newDraft = snapshot.draft?.takeIf { expected.emptyTarget }
             val used = (additions + listOfNotNull(newDraft)).flatMapTo(mutableSetOf()) { it.photos }
             // Re-use validated copies to repair missing or damaged originals. Repair is
             // content-identical according to the existing database and never changes a record.
