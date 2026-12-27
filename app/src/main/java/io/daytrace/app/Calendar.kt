@@ -11,8 +11,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -89,10 +89,10 @@ internal fun MonthGrid(
             Spacer(Modifier.weight(1f))
             IconButton(enabled = pager.currentPage > 0, onClick = {
                 scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }
-            }) { Icon(Icons.Default.KeyboardArrowLeft, tr("上个月", "上個月", "Previous month")) }
+            }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, tr("上个月", "上個月", "Previous month")) }
             IconButton(enabled = pager.currentPage < pager.pageCount - 1, onClick = {
                 scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }
-            }) { Icon(Icons.Default.KeyboardArrowRight, tr("下个月", "下個月", "Next month")) }
+            }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, tr("下个月", "下個月", "Next month")) }
         }
         Row {
             DayOfWeek.values().forEach {

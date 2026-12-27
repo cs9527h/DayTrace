@@ -19,6 +19,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,7 +104,27 @@ fun Journal(
     val index by key(page) {
         produceState<JournalIndex?>(null, entries, page, reviewDay, today, period, search, tag, from, to) {
             if (page == Section.Search && search.isNotBlank()) delay(110)
-            value = withContext(Dispatchers.Default) { filter() }
+            val old = value
+            val (next, added) = withContext(Dispatchers.Default) {
+                val next = filter()
+                val inserted = if (main && old != null && next.count == old.count + 1) {
+                    val known = old.days.values.asSequence().flatten().mapTo(hashSetOf()) { it.id }
+                    next.days.values.asSequence().flatten().firstOrNull { it.id !in known }
+                } else null
+                next to inserted
+            }
+            value = next
+            // Reveal a saved record even when the user started writing far down the timeline.
+            if (added != null) {
+                if (page == Section.Calendar) {
+                    selected = Instant.ofEpochMilli(added.time).atZone(ZoneId.of(added.zone)).toLocalDate()
+                    state.requestScrollToItem(1)
+                } else {
+                    val at = next.rows.indexOfFirst { it.key == added.id }
+                    val heading = next.rows.getOrNull(at - 1) is JournalRow.Heading
+                    state.requestScrollToItem(if (heading) at - 1 else at.coerceAtLeast(0))
+                }
+            }
         }
     }
     val days = index?.days.orEmpty()
@@ -123,37 +144,41 @@ fun Journal(
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            Row(
-                Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 10.dp).heightIn(min = 60.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (!main) IconButton(onClick = { back() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("返回", "返回", "Back"))
-                } else DayStamp(Modifier.padding(start = 10.dp, end = 10.dp).size(30.dp))
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (main) {
-                    TextButton(onClick = {
-                        page = if (page == Section.Calendar) Section.Home else Section.Calendar
-                    }) {
-                        Text(if (page == Section.Calendar) tr("时间轴", "時間軸", "Timeline")
-                            else tr("日历", "月曆", "Calendar"))
-                    }
-                    IconButton(onClick = { returnTo = page; page = Section.Search }) {
-                        Icon(Icons.Default.Search, tr("搜索", "搜尋", "Search"))
-                    }
-                    Box {
-                        IconButton(onClick = { menu = true }) {
-                            Icon(Icons.Default.MoreVert, tr("更多", "更多", "More"))
+            BoxWithConstraints {
+                val compact = maxWidth.value / LocalDensity.current.fontScale < 350f
+                Row(
+                    Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 10.dp).heightIn(min = 60.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!main) IconButton(onClick = { back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("返回", "返回", "Back"))
+                    } else if (!compact) DayStamp(Modifier.padding(start = 10.dp, end = 10.dp).size(30.dp))
+                    Text(title, Modifier.weight(1f).padding(start = if (compact) 6.dp else 0.dp),
+                        style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (main) {
+                        TextButton(onClick = {
+                            page = if (page == Section.Calendar) Section.Home else Section.Calendar
+                        }) {
+                            Text(if (page == Section.Calendar) tr("时间轴", "時間軸", "Timeline")
+                                else tr("日历", "月曆", "Calendar"))
                         }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            fun navigate(target: Section) { menu = false; returnTo = page; page = target }
-                            DropdownMenuItem({ Text(tr("收藏", "收藏", "Favorites")) }, { navigate(Section.Favorites) })
-                            DropdownMenuItem({ Text(tr("回顾", "回顧", "Memories")) }, { navigate(Section.Review) })
-                            DropdownMenuItem({ Text(tr("回收站", "回收筒", "Trash")) }, { navigate(Section.Trash) })
-                            HorizontalDivider()
-                            DropdownMenuItem({ Text(tr("设置", "設定", "Settings")) }, { menu = false; onSettings() })
+                        IconButton(onClick = { returnTo = page; page = Section.Search }) {
+                            Icon(Icons.Default.Search, tr("搜索", "搜尋", "Search"))
+                        }
+                        Box {
+                            IconButton(onClick = { menu = true }) {
+                                Icon(Icons.Default.MoreVert, tr("更多", "更多", "More"))
+                            }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                fun navigate(target: Section) { menu = false; returnTo = page; page = target }
+                                DropdownMenuItem({ Text(tr("收藏", "收藏", "Favorites")) }, { navigate(Section.Favorites) })
+                                DropdownMenuItem({ Text(tr("回顾", "回顧", "Memories")) }, { navigate(Section.Review) })
+                                DropdownMenuItem({ Text(tr("回收站", "回收筒", "Trash")) }, { navigate(Section.Trash) })
+                                HorizontalDivider()
+                                DropdownMenuItem({ Text(tr("设置", "設定", "Settings")) }, { menu = false; onSettings() })
+                            }
                         }
                     }
                 }
@@ -200,7 +225,7 @@ fun Journal(
                         from, { from = it }, to, { to = it }, today)
                 }
                 LazyColumn(Modifier.fillMaxWidth(), state, contentPadding = PaddingValues(bottom = 112.dp)) {
-                    if (page == Section.Calendar) item("calendar") {
+                    if (page == Section.Calendar && index != null) item("calendar") {
                         MonthGrid(selected, today, days, store, { selected = it }, { add(it) })
                     }
                     if (page == Section.Review) item("review") {
