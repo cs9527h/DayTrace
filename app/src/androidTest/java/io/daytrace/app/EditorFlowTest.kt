@@ -38,6 +38,13 @@ class EditorFlowTest {
         }
         ui.onNodeWithTag("editor.save").assertIsNotEnabled()
         ui.onNodeWithTag("editor.body").assertIsFocused().performTextInput("River")
+        ui.onNodeWithTag("editor.undo").performClick()
+        ui.onNodeWithTag("editor.save").assertIsNotEnabled()
+        ui.onNodeWithTag("editor.redo").performClick()
+        ui.onNodeWithTag("editor.body").assertTextEquals("River")
+        ui.onNodeWithTag("editor.expand").performClick()
+        ui.onNodeWithTag("editor.collapse").performClick()
+        ui.onNodeWithTag("editor.more").performScrollTo().performClick()
         ui.onNodeWithTag("editor.close").performClick()
         ui.waitUntil(10_000) { editing.value == null }
         assertFalse(saved)

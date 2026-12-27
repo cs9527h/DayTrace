@@ -2,6 +2,7 @@ package io.daytrace.app
 
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
@@ -56,8 +57,42 @@ internal class EditorSession(
     val busy get() = importing != null || finishing != null
     val canSave get() = entry.text.isNotBlank() || entry.photos.isNotEmpty()
 
+    // Never put journal text or history in a saved-state bundle. Bound retained text
+    // independently of the number of operations so long entries remain affordable.
+    private val undo = mutableStateListOf<TextFieldValue>()
+    private val redo = mutableStateListOf<TextFieldValue>()
+    val canUndo get() = undo.isNotEmpty()
+    val canRedo get() = redo.isNotEmpty()
+
+    private fun rememberText(stack: MutableList<TextFieldValue>) {
+        stack.add(body.copy(composition = null))
+        while (stack.size > 1 && (stack.size > 40 || stack.sumOf { it.text.length } > 524288)) {
+            stack.removeAt(0)
+        }
+    }
+
     fun edit(value: TextFieldValue) {
         if (finishing != null) return
+        if (body.text != value.text) {
+            if (body.composition == null || undo.isEmpty()) rememberText(undo)
+            redo.clear()
+        }
+        setBody(value)
+    }
+
+    fun undoText() {
+        if (!canUndo || finishing != null) return
+        rememberText(redo)
+        setBody(undo.removeAt(undo.lastIndex))
+    }
+
+    fun redoText() {
+        if (!canRedo || finishing != null) return
+        rememberText(undo)
+        setBody(redo.removeAt(redo.lastIndex))
+    }
+
+    private fun setBody(value: TextFieldValue) {
         body = value
         if (value.text != entry.text) update(entry.copy(text = value.text))
     }

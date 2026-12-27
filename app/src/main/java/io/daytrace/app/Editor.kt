@@ -8,7 +8,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -30,14 +33,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,6 +75,8 @@ fun Editor(
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
+    val reveal = remember(session) { Animatable(0f) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     var options by rememberSaveable { mutableStateOf(false) }
     var discard by rememberSaveable { mutableStateOf(false) }
     var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
@@ -82,7 +87,15 @@ fun Editor(
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         cameraUri?.let { uri ->
             val cleanup: () -> Unit = {
-                scope.launch(Dispatchers.IO) { context.contentResolver.delete(uri, null, null) }
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { context.contentResolver.delete(uri, null, null) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        onError(e)
+                    }
+                }
                 Unit
             }
             if (ok) session.attach(listOf(uri), compact, cleanup) else cleanup()
@@ -96,8 +109,13 @@ fun Editor(
         keyboard?.show()
     }
     LaunchedEffect(session.completed) {
-        val action = session.completed ?: return@LaunchedEffect
+        val action = session.completed
+        if (action == null) {
+            reveal.animateTo(1f, tween(160))
+            return@LaunchedEffect
+        }
         keyboard?.hide()
+        reveal.animateTo(0f, tween(100))
         holder.release(session)
         if (action == Finish.SAVE) onSaved() else onClose()
     }
@@ -110,141 +128,173 @@ fun Editor(
 
     val entry = session.entry
     val colors = MaterialTheme.colorScheme
-    BoxWithConstraints(
-        Modifier.fillMaxSize().background(colors.background).safeDrawingPadding().imePadding(),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        val short = maxHeight < 270.dp
-        Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = { session.finish(Finish.CLOSE) }, enabled = !session.busy,
-                    modifier = Modifier.testTag("editor.close")
-                ) {
-                    Icon(Icons.Default.Close, tr("返回并保留草稿", "返回並保留草稿", "Close and keep draft"))
-                }
-                EditorDate(entry, Modifier.weight(1f)) { session.update(session.entry.copy(time = it)) }
-                TextButton(
-                    onClick = { session.finish(Finish.SAVE) },
-                    enabled = session.canSave && !session.busy,
-                    modifier = Modifier.testTag("editor.save")
-                ) {
-                    if (session.finishing == Finish.SAVE) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Text(tr("保存", "儲存", "Save"), style = MaterialTheme.typography.titleMedium)
+    val title = tr("写日记", "寫日記", "Write an entry")
+    val closeLabel = tr("返回并保留草稿", "返回並保留草稿", "Close and keep draft")
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value }
+                .background(Color.Black.copy(alpha = .5f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() }, indication = null,
+                    onClickLabel = closeLabel, enabled = !session.busy
+                ) { session.finish(Finish.CLOSE) }
+        )
+        BoxWithConstraints(
+            Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            val short = maxHeight < 340.dp
+            val tiny = maxHeight < 150.dp
+            val showPhotos = maxHeight >= 220.dp
+            val wideToolbar = maxWidth >= 360.dp
+            Surface(
+                modifier = Modifier.widthIn(max = 740.dp).fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = reveal.value
+                        translationY = (1f - reveal.value) * 64.dp.toPx()
                     }
-                }
-            }
-            BasicTextField(
-                value = session.body,
-                onValueChange = session::edit,
-                modifier = Modifier.fillMaxWidth().weight(1f)
-                    .padding(horizontal = 24.dp, vertical = if (short) 0.dp else 12.dp)
-                    .focusRequester(focus).testTag("editor.body"),
-                readOnly = session.finishing != null,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 18.sp, lineHeight = 30.sp, color = colors.onBackground
-                ),
-                cursorBrush = SolidColor(colors.primary),
-                decorationBox = { field ->
-                    Box {
-                        if (session.body.text.isEmpty()) {
+                    .semantics { paneTitle = title }.testTag("editor.sheet"),
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                color = colors.surface
+            ) {
+                Column(if (expanded) Modifier.fillMaxHeight() else Modifier) {
+                    if (!tiny) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            EditorDate(entry, Modifier.weight(1f)) { session.update(session.entry.copy(time = it)) }
+                            EditorTool(Tool.Undo, tr("撤销", "復原", "Undo"), session.canUndo,
+                                colors.onSurfaceVariant, session::undoText)
+                            EditorTool(Tool.Redo, tr("重做", "重做", "Redo"), session.canRedo,
+                                colors.onSurfaceVariant, session::redoText)
+                            EditorTool(
+                                if (expanded) Tool.Collapse else Tool.Expand,
+                                if (expanded) tr("收起", "收合", "Collapse") else tr("展开", "展開", "Expand"),
+                                tint = colors.onSurfaceVariant
+                            ) { expanded = !expanded }
+                        }
+                    }
+                    BasicTextField(
+                        value = session.body,
+                        onValueChange = session::edit,
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = expanded)
+                            .padding(horizontal = 16.dp, vertical = if (short) 2.dp else 8.dp)
+                            .focusRequester(focus).testTag("editor.body"),
+                        readOnly = session.finishing != null,
+                        minLines = when {
+                            short -> 3
+                            entry.photos.isNotEmpty() -> 4
+                            else -> 6
+                        },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 18.sp, lineHeight = 28.sp, color = colors.onSurface
+                        ),
+                        cursorBrush = SolidColor(colors.primary)
+                    )
+                    if (!short) {
+                        val details = listOf(entry.mood, entry.weather, entry.tags).filter { it.isNotBlank() }
+                        if (details.isNotEmpty()) {
                             Text(
-                                tr("此刻，想记下什么？", "此刻，想記下什麼？", "What’s on your mind?"),
-                                color = colors.onSurfaceVariant.copy(alpha = 0.72f),
-                                fontSize = 18.sp, lineHeight = 30.sp, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                details.joinToString("  ·  "), color = colors.primary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { options = true }.padding(horizontal = 24.dp, vertical = 8.dp)
                             )
                         }
-                        field()
                     }
-                }
-            )
-            if (!short) {
-                val details = listOf(entry.mood, entry.weather, entry.tags).filter { it.isNotBlank() }
-                if (details.isNotEmpty()) {
-                    Text(
-                        details.joinToString("  ·  "), color = colors.primary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { options = true }.padding(horizontal = 24.dp, vertical = 8.dp)
-                    )
-                }
-                if (entry.photos.isNotEmpty()) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
-                    ) {
-                        itemsIndexed(entry.photos, key = { _, id -> id }) { index, id ->
-                            Box {
-                                Photo(store, id, Modifier.size(84.dp).clip(RoundedCornerShape(10.dp))
-                                    .clickable { keyboard?.hide(); onView(entry.photos, index) })
-                                IconButton(
-                                    onClick = { session.update(session.entry.copy(photos = session.entry.photos - id)) },
-                                    modifier = Modifier.align(Alignment.TopEnd).size(40.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Close, tr("移除照片", "移除相片", "Remove photo"),
-                                        modifier = Modifier.size(24.dp).background(colors.surface, CircleShape).padding(4.dp)
-                                    )
+                    if (entry.photos.isNotEmpty() && showPhotos) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (short) 4.dp else 10.dp)
+                        ) {
+                            itemsIndexed(entry.photos, key = { _, id -> id }) { index, id ->
+                                Box {
+                                    Photo(store, id, Modifier.size(if (short) 56.dp else 84.dp).clip(RoundedCornerShape(10.dp))
+                                        .clickable { keyboard?.hide(); onView(entry.photos, index) })
+                                    IconButton(
+                                        onClick = { session.update(session.entry.copy(photos = session.entry.photos - id)) },
+                                        modifier = Modifier.align(Alignment.TopEnd).size(40.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close, tr("移除照片", "移除相片", "Remove photo"),
+                                            modifier = Modifier.size(24.dp).background(colors.surface, CircleShape).padding(4.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            }
-            HorizontalDivider(color = colors.outlineVariant.copy(alpha = .48f))
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val enabled = !session.busy && entry.photos.size < 256
-                EditorTool(0, tr("选择照片", "選取相片", "Add photos"), enabled) {
-                    try {
-                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    } catch (e: Exception) {
-                        onError(e)
+                    val progress = session.importing
+                    if (session.draftFailed) {
+                        Text(
+                            tr("草稿写入失败 · 重试", "草稿寫入失敗 · 重試", "Draft failed · Retry"),
+                            color = colors.error, style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.clickable { session.persist() }.padding(horizontal = 16.dp)
+                        )
+                    } else if (progress != null) {
+                        if (progress.second == 1) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(
+                            progress = { (progress.first - 1f) / progress.second },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                }
-                EditorTool(1, tr("拍照", "拍照", "Take a photo"), enabled) {
-                    scope.launch {
-                        try {
-                            val uri = withContext(Dispatchers.IO) {
-                                val dir = File(context.cacheDir, "camera")
-                                check(dir.isDirectory || dir.mkdirs())
-                                val target = File(dir, "${UUID.randomUUID()}.jpg")
-                                FileProvider.getUriForFile(context, "${context.packageName}.files", target)
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val enabled = !session.busy && entry.photos.size < 256
+                            EditorTool(Tool.Photo, tr("选择照片", "選取相片", "Add photos"), enabled) {
+                                try {
+                                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                } catch (e: Exception) {
+                                    onError(e)
+                                }
                             }
-                            cameraUri = uri
-                            camera.launch(uri)
-                        } catch (e: Exception) {
-                            cameraUri = null
-                            onError(e)
+                            EditorTool(Tool.Camera, tr("拍照", "拍照", "Take a photo"), enabled) {
+                                scope.launch {
+                                    try {
+                                        val uri = withContext(Dispatchers.IO) {
+                                            val dir = File(context.cacheDir, "camera")
+                                            check(dir.isDirectory || dir.mkdirs())
+                                            val target = File(dir, "${UUID.randomUUID()}.jpg")
+                                            FileProvider.getUriForFile(context, "${context.packageName}.files", target)
+                                        }
+                                        cameraUri = uri
+                                        camera.launch(uri)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        cameraUri = null
+                                        onError(e)
+                                    }
+                                }
+                            }
+                            EditorTool(Tool.Tag, tr("标签、心情和天气", "標籤、心情和天氣", "Tags, mood and weather")) {
+                                options = true
+                            }
+                            VerticalDivider(Modifier.height(18.dp).padding(horizontal = 4.dp))
+                            Formatting(session)
+                            if (wideToolbar) {
+                                EditorTool(Tool.Bullet, tr("项目符号", "項目符號", "Bullet")) {
+                                    session.edit(prefixLines(session.body, "• "))
+                                }
+                            }
+                            MoreEditorActions(session) { discard = true }
+                        }
+                        if (session.finishing == Finish.SAVE) {
+                            CircularProgressIndicator(Modifier.padding(14.dp).size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            EditorTool(Tool.Save, tr("保存", "儲存", "Save"), session.canSave && !session.busy) {
+                                session.finish(Finish.SAVE)
+                            }
                         }
                     }
                 }
-                Formatting(session)
-                EditorTool(2, tr("标签、心情和天气", "標籤、心情和天氣", "Tags, mood and weather"), true) {
-                    options = true
-                }
-                Spacer(Modifier.weight(1f))
-                val progress = session.importing
-                val message = when {
-                    progress != null -> "${progress.first}/${progress.second}"
-                    session.draftFailed -> tr("重试", "重試", "Retry")
-                    short && entry.photos.isNotEmpty() -> "${entry.photos.size} " + tr("张", "張", "photos")
-                    session.draftWritten -> tr("草稿已存", "草稿已存", "Draft saved")
-                    else -> ""
-                }
-                Text(
-                    message, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = if (session.draftFailed) colors.error else colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.weight(3f, fill = false)
-                        .clickable(enabled = session.draftFailed) { session.persist() }
-                )
-                MoreEditorActions(session) { discard = true }
             }
         }
     }
@@ -278,19 +328,20 @@ private fun EditorDate(entry: Entry, modifier: Modifier, onPick: (Long) -> Unit)
     }
     var picker by remember { mutableStateOf<String?>(null) }
     Row(
-        modifier, horizontalArrangement = Arrangement.Center,
+        modifier, horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically
     ) {
         val pattern = tr("yyyy年M月d日", "yyyy年M月d日", "d MMM yyyy")
         Text(
             date.format(DateTimeFormatter.ofPattern(pattern, locale)),
-            style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false).clickable { picker = "date" }
                 .padding(vertical = 14.dp, horizontal = 4.dp)
         )
         Text(
             date.format(DateTimeFormatter.ofPattern("HH:mm", locale)),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.clickable { picker = "time" }.padding(vertical = 14.dp, horizontal = 4.dp)
         )
     }
@@ -321,11 +372,12 @@ private fun Formatting(session: EditorSession) {
     Box {
         val label = tr("文字格式", "文字格式", "Formatting")
         IconButton(onClick = { open = true }, modifier = Modifier.semantics { contentDescription = label }) {
-            Text("Aa", style = MaterialTheme.typography.titleMedium)
+            Text("Aa", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for ((prefix, title) in listOf(
                 "• " to tr("项目符号", "項目符號", "Bullet"),
+                "☐ " to tr("方框", "方框", "Box"),
                 "│ " to tr("引用", "引用", "Quote")
             )) {
                 DropdownMenuItem(
@@ -341,10 +393,20 @@ private fun Formatting(session: EditorSession) {
 private fun MoreEditorActions(session: EditorSession, onDiscard: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }, enabled = !session.busy) {
-            Icon(Icons.Default.MoreVert, tr("更多", "更多", "More"))
+        IconButton(onClick = { open = true }, enabled = !session.busy, modifier = Modifier.testTag("editor.more")) {
+            Icon(Icons.Default.MoreVert, tr("更多", "更多", "More"), tint = MaterialTheme.colorScheme.primary)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (session.draftWritten) tr("草稿已存 · 返回", "草稿已存 · 返回", "Draft saved · Close")
+                        else tr("保留草稿并返回", "保留草稿並返回", "Keep draft and close")
+                    )
+                },
+                onClick = { open = false; session.finish(Finish.CLOSE) },
+                modifier = Modifier.testTag("editor.close")
+            )
             val favorite = session.entry.favorite
             DropdownMenuItem(
                 text = { Text(if (favorite) tr("取消收藏", "取消收藏", "Unfavorite") else tr("收藏", "收藏", "Favorite")) },
@@ -383,39 +445,4 @@ private fun DetailsDialog(session: EditorSession, done: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = done) { Text(tr("完成", "完成", "Done")) } }
     )
-}
-
-@Composable
-private fun EditorTool(kind: Int, label: String, enabled: Boolean, action: () -> Unit) {
-    IconButton(onClick = action, enabled = enabled, modifier = Modifier.semantics { contentDescription = label }) {
-        val ink = LocalContentColor.current
-        Canvas(Modifier.size(24.dp)) {
-            val unit = size.width / 24
-            val stroke = 1.7f * unit
-            fun point(x: Int, y: Int) = Offset(x * unit, y * unit)
-            fun line(x: Int, y: Int, x2: Int, y2: Int) =
-                drawLine(ink, point(x, y), point(x2, y2), stroke)
-            when (kind) {
-                0 -> {
-                    drawRoundRect(ink, point(3, 3), Size(unit * 18, unit * 18), CornerRadius(unit * 3), style = Stroke(stroke))
-                    drawCircle(ink, unit * 1.7f, point(9, 9))
-                    line(3, 18, 9, 13)
-                    line(9, 13, 12, 16)
-                    line(12, 16, 17, 11)
-                    line(17, 11, 21, 15)
-                }
-                1 -> {
-                    drawRoundRect(ink, point(2, 6), Size(unit * 20, unit * 14), CornerRadius(unit * 3), style = Stroke(stroke))
-                    drawCircle(ink, unit * 4, point(12, 13), style = Stroke(stroke))
-                    line(9, 3, 15, 3)
-                }
-                else -> {
-                    line(9, 3, 6, 21)
-                    line(18, 3, 15, 21)
-                    line(4, 9, 22, 9)
-                    line(2, 15, 20, 15)
-                }
-            }
-        }
-    }
 }
