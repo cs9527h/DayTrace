@@ -1,0 +1,281 @@
+package io.daytrace.app
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.util.UUID
+
+data class Entry(
+    val id: String = UUID.randomUUID().toString(),
+    val time: Long = System.currentTimeMillis(),
+    val text: String = "",
+    val photos: List<String> = emptyList(),
+    val tags: String = "",
+    val mood: String = "",
+    val weather: String = "",
+    val favorite: Boolean = false,
+    val deleted: Boolean = false,
+    val zone: String = ZoneId.systemDefault().id
+)
+
+internal fun checkId(id: String): String {
+    require(id.length == 36 && UUID.fromString(id).toString() == id) { "Invalid identifier" }
+    return id
+}
+
+internal fun Entry.validate(draft: Boolean) {
+    checkId(id)
+    require(draft || text.isNotBlank() || photos.isNotEmpty()) { "Empty entry" }
+    require(photos.size <= 256 && photos.distinct().size == photos.size) { "Invalid photo list" }
+    photos.forEach(::checkId)
+    require(text.toByteArray().size <= 1048576 &&
+        listOf(tags, mood, weather).all { it.toByteArray().size <= 8192 }) { "Entry too large" }
+    require(Instant.ofEpochMilli(time).atZone(ZoneId.of(zone)).year in 1..9999) { "Invalid date" }
+}
+
+internal data class Snapshot(
+    val entries: List<Entry>,
+    val draft: Entry?,
+    val hashes: Map<String, String>
+)
+
+private class Database(context: Context) : SQLiteOpenHelper(context, "daytrace.db", null, 1) {
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.setForeignKeyConstraintsEnabled(true)
+        db.rawQuery("PRAGMA secure_delete=ON", null).use { check(it.moveToFirst() && it.getInt(0) == 1) }
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE records (
+            slot TEXT PRIMARY KEY NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
+            body TEXT NOT NULL, tags TEXT NOT NULL, mood TEXT NOT NULL, weather TEXT NOT NULL,
+            favorite INTEGER NOT NULL, deleted INTEGER NOT NULL, zone TEXT NOT NULL,
+            CHECK (slot='draft' OR slot=id))""")
+        db.execSQL("CREATE INDEX timeline ON records(at DESC, id)")
+        db.execSQL("CREATE TABLE media (id TEXT PRIMARY KEY NOT NULL, sha TEXT NOT NULL)")
+        db.execSQL("CREATE INDEX digest ON media(sha)")
+        db.execSQL("""CREATE TABLE links (
+            slot TEXT NOT NULL REFERENCES records(slot) ON DELETE CASCADE,
+            photo TEXT NOT NULL REFERENCES media(id),
+            pos INTEGER NOT NULL, PRIMARY KEY(slot,pos), UNIQUE(slot,photo))""")
+        db.execSQL("CREATE INDEX owners ON links(photo)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        error("Missing database migration $oldVersion to $newVersion")
+    }
+}
+
+private inline fun <T> SQLiteDatabase.transaction(block: () -> T): T {
+    beginTransaction()
+    try {
+        val result = block()
+        setTransactionSuccessful()
+        return result
+    } finally {
+        endTransaction()
+    }
+}
+
+private fun SQLiteDatabase.read(draft: Boolean): List<Entry> {
+    val condition = if (draft) "slot='draft'" else "slot!='draft'"
+    val links = mutableMapOf<String, MutableList<String>>()
+    rawQuery("SELECT slot,photo FROM links WHERE $condition ORDER BY slot,pos", null).use { c ->
+        while (c.moveToNext()) links.getOrPut(c.getString(0)) { mutableListOf() }.add(c.getString(1))
+    }
+    return rawQuery("""SELECT id,at,body,tags,mood,weather,favorite,deleted,zone,slot
+        FROM records WHERE $condition ORDER BY at DESC,id""", null).use { c ->
+        buildList {
+            while (c.moveToNext()) add(Entry(
+                c.getString(0), c.getLong(1), c.getString(2), links[c.getString(9)].orEmpty(),
+                c.getString(3), c.getString(4), c.getString(5), c.getInt(6) != 0,
+                c.getInt(7) != 0, c.getString(8)
+            ))
+        }
+    }
+}
+
+private fun SQLiteDatabase.write(entry: Entry, draft: Boolean) {
+    entry.validate(draft)
+    val slot = if (draft) "draft" else entry.id
+    delete("records", "slot=?", arrayOf(slot))
+    execSQL("INSERT INTO records VALUES (?,?,?,?,?,?,?,?,?,?)", arrayOf(
+        slot, entry.id, entry.time, entry.text, entry.tags, entry.mood, entry.weather,
+        if (entry.favorite) 1 else 0, if (entry.deleted) 1 else 0, entry.zone
+    ))
+    entry.photos.forEachIndexed { pos, id ->
+        execSQL("INSERT INTO links VALUES (?,?,?)", arrayOf(slot, id, pos))
+    }
+}
+
+private fun SQLiteDatabase.hashes(): Map<String, String> =
+    rawQuery("SELECT id,sha FROM media", null).use { c ->
+        buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
+    }
+
+/** Single process. Database access and publication of new files share one mutex.
+ * Long-running image processing and streaming to SAF run outside the mutex. */
+class Store internal constructor(internal val context: Context) {
+    companion object {
+        @Volatile private var instance: Store? = null
+        fun get(context: Context): Store = instance ?: synchronized(this) {
+            instance ?: Store(context.applicationContext).also { instance = it }
+        }
+    }
+
+    private val helper = Database(context)
+    private val lock = Mutex()
+    private val revision = MutableStateFlow(0L)
+    private var initialized = false
+
+    fun file(id: String) = File(context.filesDir, "images/${checkId(id)}")
+    fun thumb(id: String) = File(context.filesDir, "thumbs/${checkId(id)}.jpg")
+
+    private suspend fun <T> database(block: SQLiteDatabase.() -> T): T =
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                val db = helper.writableDatabase
+                if (!initialized) {
+                    // Files become visible before database commit. Recover from interrupted imports.
+                    db.execSQL("DELETE FROM media WHERE NOT EXISTS (SELECT 1 FROM links WHERE photo=media.id)")
+                    val known = db.hashes().keys
+                    for (directory in listOf("images", "thumbs")) {
+                        File(context.filesDir, directory).listFiles()?.forEach {
+                            if (it.name.removeSuffix(".jpg") !in known) it.delete()
+                        }
+                    }
+                    initialized = true
+                }
+                db.block()
+            }
+        }
+
+    val entries: Flow<List<Entry>> = revision.map { database { read(false) } }
+
+    suspend fun draft(): Entry? = database { read(true).singleOrNull() }
+
+    suspend fun putDraft(entry: Entry?) = database {
+        transaction {
+            if (entry == null) execSQL("DELETE FROM records WHERE slot='draft'") else write(entry, true)
+        }
+    }
+
+    suspend fun save(entry: Entry) = database {
+        transaction {
+            write(entry, false)
+            delete("records", "slot='draft' AND id=?", arrayOf(entry.id))
+        }
+        revision.value += 1
+    }
+
+    suspend fun favorite(id: String, value: Boolean) = database {
+        execSQL("UPDATE records SET favorite=? WHERE id=?", arrayOf(if (value) 1 else 0, checkId(id)))
+        revision.value += 1
+    }
+
+    suspend fun trash(ids: Set<String>, deleted: Boolean) = database {
+        transaction {
+            ids.forEach {
+                execSQL("UPDATE records SET deleted=? WHERE slot=?",
+                    arrayOf(if (deleted) 1 else 0, checkId(it)))
+            }
+        }
+        revision.value += 1
+    }
+
+    suspend fun purge(ids: Set<String>) = database {
+        val candidates = mutableSetOf<String>()
+        transaction {
+            ids.forEach { id ->
+                rawQuery("""SELECT photo FROM links JOIN records USING(slot)
+                    WHERE slot=? AND deleted=1""", arrayOf(checkId(id))).use { c ->
+                    while (c.moveToNext()) candidates.add(c.getString(0))
+                }
+                delete("records", "slot=? AND deleted=1", arrayOf(id))
+            }
+            candidates.retainAll { id ->
+                delete("media", "id=? AND NOT EXISTS (SELECT 1 FROM links WHERE photo=?)",
+                    arrayOf(id, id)) == 1
+            }
+        }
+        revision.value += 1
+        candidates.forEach { file(it).delete(); thumb(it).delete() }
+    }
+
+    suspend fun importPhoto(uri: Uri, compact: Boolean): String = withContext(Dispatchers.IO) {
+        require(uri.scheme == "content") { "Select a document" }
+        val work = staging(context)
+        try {
+            val source = File(work, "input")
+            requireNotNull(context.contentResolver.openInputStream(uri)).use {
+                it.writeLimited(source, PHOTO_LIMIT)
+            }
+            val image = prepare(source, compact)
+            val id = UUID.randomUUID().toString()
+            val sha = image.original.sha()
+            database {
+                transaction {
+                    image.publish(this@Store, id)
+                    execSQL("INSERT INTO media VALUES(?,?)", arrayOf(id, sha))
+                }
+            }
+            id
+        } finally {
+            work.deleteRecursively()
+        }
+    }
+
+    internal suspend fun snapshot(): Snapshot = database {
+        val all = read(false)
+        val draft = read(true).singleOrNull()
+        val used = (all + listOfNotNull(draft)).flatMapTo(mutableSetOf()) { it.photos }
+        Snapshot(all, draft, hashes().filterKeys { it in used })
+    }
+
+    suspend fun verify(): List<String> = withContext(Dispatchers.IO) {
+        snapshot().hashes.filter { (id, expected) ->
+            runCatching { file(id).sha() }.getOrNull() != expected
+        }.keys.toList()
+    }
+
+    internal suspend fun merge(snapshot: Snapshot, images: Map<String, Prepared>, expected: Preview): Int =
+        database {
+            val local = read(false)
+            val draft = read(true).singleOrNull()
+            val localHashes = hashes()
+            val before = Snapshot(local, draft, localHashes)
+            require(snapshot.compare(before, expected.digest) == expected) { "Preview changed" }
+            val existing = local.mapTo(mutableSetOf()) { it.id }
+            val additions = snapshot.entries.filterNot { it.id in existing || it.id == draft?.id }
+            val newDraft = snapshot.draft?.takeIf { draft == null && it.id !in existing }
+            val used = (additions + listOfNotNull(newDraft)).flatMapTo(mutableSetOf()) { it.photos }
+            transaction {
+                used.forEach { id ->
+                    val sha = snapshot.hashes.getValue(id)
+                    val old = localHashes[id]
+                    require(old == null || old == sha) { "Conflicting photo identifier" }
+                    if (old == null) {
+                        images.getValue(id).publish(this@Store, id)
+                        execSQL("INSERT INTO media VALUES(?,?)", arrayOf(id, sha))
+                    } else {
+                        require(file(id).sha() == sha) { "Damaged existing photo" }
+                    }
+                }
+                additions.forEach { write(it, false) }
+                if (newDraft != null) write(newDraft, true)
+            }
+            revision.value += 1
+            additions.size
+        }
+}

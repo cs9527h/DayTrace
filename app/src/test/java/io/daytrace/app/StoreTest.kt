@@ -1,0 +1,162 @@
+package io.daytrace.app
+
+import android.content.Context
+import androidx.core.content.FileProvider
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class StoreTest {
+    private val context get() = ApplicationProvider.getApplicationContext<Context>()
+    private fun document(name: String) = File(context.cacheDir, "camera/$name").also {
+        it.parentFile!!.mkdirs()
+    }
+    private fun uri(file: File) = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+
+    @Test fun draftCommitAndTrashSurviveReopen() = runBlocking(Dispatchers.IO) {
+        val original = Entry(text = "初雪 ☃️", time = 1709164800000L, tags = "冬天", weather = "雪")
+        Store(context).putDraft(original)
+        val store = Store(context)
+        assertEquals(original, store.draft())
+        store.save(original)
+        assertNull(store.draft())
+        val second = Entry(text = "夜晚", time = original.time + 1)
+        store.save(second)
+        val changed = original.copy(text = "春天", favorite = true)
+        store.save(original.copy(text = changed.text))
+        store.favorite(original.id, true)
+        assertEquals(listOf(second, changed), store.entries.first())
+        val one = setOf(original.id)
+        store.purge(one)
+        assertEquals(2, store.entries.first().size)
+        store.trash(one, true)
+        assertTrue(store.entries.first().last().deleted)
+        store.trash(one, false)
+        assertEquals(changed, store.entries.first().last())
+        store.trash(one, true)
+        store.purge(setOf(original.id, second.id))
+        assertEquals(listOf(second), Store(context).entries.first())
+    }
+
+    @Test fun failedForeignKeyWriteIsAtomic() = runBlocking(Dispatchers.IO) {
+        val saved = Entry(text = "safe")
+        val draft = saved.copy(text = "draft")
+        val store = Store(context)
+        store.save(saved)
+        store.putDraft(draft)
+        val missing = draft.copy(photos = listOf(UUID.randomUUID().toString()))
+        assertTrue(runCatching { store.save(missing) }.isFailure)
+        assertEquals(saved, store.entries.first().single())
+        assertEquals(draft, store.draft())
+        assertTrue(runCatching { store.save(saved.copy(text = "a".repeat(1048577))) }.isFailure)
+        assertEquals(saved, store.entries.first().single())
+    }
+
+    @Test fun backupMergeConflictsAndPublicFormats() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val first = Entry(text = "=cmd\n<script>\n中文🐈\n\"word\"", tags = "猫", favorite = true)
+        val second = Entry(text = "private trash", deleted = true)
+        val draft = Entry(text = "private draft")
+        store.save(first)
+        store.save(second)
+        store.putDraft(draft)
+        for (format in listOf("json", "md", "html", "csv")) {
+            val file = document("test.$format")
+            store.export(uri(file), format)
+            val contents = file.readText()
+            assertFalse(contents.contains(second.text))
+            assertFalse(contents.contains(draft.text))
+            when (format) {
+                "json" -> assertEquals(first.text, JSONObject(contents).getJSONArray("entries")
+                    .getJSONObject(0).getString("text"))
+                "md", "html" -> assertTrue(contents.contains("&lt;script&gt;"))
+                "csv" -> assertTrue(contents.contains("'=cmd"))
+            }
+        }
+        val target = uri(document("test.zip"))
+        store.export(target)
+        val same = store.preview(target)
+        assertEquals(2, same.entries)
+        assertEquals(2, same.duplicates)
+        assertEquals(0, store.restore(target, same))
+        store.putDraft(null)
+        store.trash(setOf(first.id), true)
+        store.purge(setOf(first.id, second.id))
+        val preview = store.preview(target)
+        assertTrue(preview.emptyTarget)
+        assertEquals(2, store.restore(target, preview))
+        assertEquals(setOf(first, second), store.entries.first().toSet())
+        assertEquals(draft, store.draft())
+        store.save(first.copy(text = "newer"))
+        val changed = store.preview(target)
+        assertEquals(1, changed.conflicts)
+        assertEquals(0, store.restore(target, changed))
+        assertEquals("newer", store.entries.first().single { it.id == first.id }.text)
+    }
+
+    @Test fun invalidArchivesDoNotMutateLocalData() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val record = Entry(text = "keep")
+        store.save(record)
+        val file = document("attack.zip")
+        val target = uri(file)
+        store.export(target)
+        val preview = store.preview(target)
+        file.writeBytes(file.readBytes().dropLast(5).toByteArray())
+        assertTrue(runCatching { store.restore(target, preview) }.isFailure)
+        assertTrue(runCatching { store.preview(target) }.isFailure)
+        fun bad(name: String, body: String, payload: String) {
+            ZipOutputStream(file.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(body.toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("journal.json"))
+                zip.write(payload.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        bad("../escape", "{}", "{}")
+        assertTrue(runCatching { store.preview(target) }.isFailure)
+        assertFalse(File(context.cacheDir, "escape").exists())
+        bad("manifest.json", "a".repeat(2000000), "{}")
+        assertTrue(runCatching { store.preview(target) }.isFailure)
+        for (payload in listOf("{malformed}", """{"version":999}""", """{"version":1,"version":1}""")) {
+            val hash = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            bad("manifest.json", """{"version":1,"journal.json":"$hash"}""", payload)
+            assertTrue(runCatching { store.preview(target) }.isFailure)
+        }
+        assertEquals(listOf(record), store.entries.first())
+    }
+
+    @Test fun unknownSchemaUpgradeFailsClosed() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val original = Entry(text = "schema-v1")
+        store.save(original)
+        context.openOrCreateDatabase("daytrace.db", 0, null).use { db ->
+            assertEquals(1, db.version)
+            db.version = 2
+        }
+        assertTrue(runCatching { Store(context).entries.first() }.isFailure)
+        context.openOrCreateDatabase("daytrace.db", 0, null).use { db ->
+            db.rawQuery("SELECT body FROM records", null).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(original.text, it.getString(0))
+            }
+        }
+    }
+}
