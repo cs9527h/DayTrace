@@ -65,7 +65,7 @@ private fun Snapshot.json(context: Context): ByteArray {
         put("appearance", JSONObject().apply {
             put("dark", prefs.getInt("dark", 0))
             put("scale", prefs.getFloat("scale", 1f).toDouble())
-            put("calendar", prefs.getBoolean("calendar", false))
+            put("calendar", prefs.getBoolean("calendar", true))
             put("compact", prefs.getBoolean("compact", false))
             put("language", prefs.getString("language", "zh-CN"))
         })

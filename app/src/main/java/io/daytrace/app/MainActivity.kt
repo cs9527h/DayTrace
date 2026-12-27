@@ -1,0 +1,157 @@
+package io.daytrace.app
+
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.ViewModel
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.catch
+import java.io.IOException
+
+class Session : ViewModel() {
+    var editing by mutableStateOf<Entry?>(null)
+    var settings by mutableStateOf(false)
+    var viewer by mutableStateOf<Pair<List<String>,Int>?>(null)
+    var locked by mutableStateOf(true)
+    var stopped:Long? = null
+}
+
+class MainActivity : FragmentActivity() {
+    private val session by viewModels<Session>()
+    private val guard by lazy { Guard(this) }
+
+    private fun secure() {
+        val hide = guard.hide
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!hide)
+        if (guard.secure || (hide && Build.VERSION.SDK_INT < 33) || session.locked)
+            window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations) {
+            session.stopped = SystemClock.elapsedRealtime()
+            if (guard.enabled && guard.delay == 0) session.locked = true
+            secure()
+        }
+        super.onStop()
+    }
+
+    override fun onStart() {
+        val previous = session.stopped
+        if (guard.enabled && previous != null && SystemClock.elapsedRealtime()-previous >= guard.delay*1000L)
+            session.locked = true
+        session.stopped = null
+        secure()
+        super.onStart()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!guard.enabled) session.locked = false
+        enableEdgeToEdge()
+        secure()
+        val prefs = getSharedPreferences("appearance", MODE_PRIVATE)
+        val store = Store.get(applicationContext)
+        setContent {
+            var config by remember { mutableStateOf(Appearance(prefs)) }
+            val holder = rememberSaveableStateHolder()
+            JournalTheme(config) { dark ->
+                SideEffect {
+                    WindowCompat.getInsetsController(window,window.decorView).apply {
+                        isAppearanceLightStatusBars = !dark
+                        isAppearanceLightNavigationBars = !dark
+                    }
+                    secure()
+                }
+                Surface(Modifier.fillMaxSize()) {
+                    if (session.locked) Unlock(guard) { session.locked = false }
+                    else holder.SaveableStateProvider("journal") {
+                        Diary(session, store, guard, config, {
+                            it.write(prefs)
+                            config = it
+                        }, { config = Appearance(prefs) }, ::secure)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Diary(
+    session:Session, store:Store, guard:Guard, appearance:Appearance,
+    change:(Appearance)->Unit, reload:()->Unit, privacy:()->Unit
+) {
+    val scope = rememberCoroutineScope()
+    var failure by remember { mutableStateOf<Throwable?>(null) }
+    val fail:(Throwable)->Unit = { if (it !is CancellationException) failure = it }
+    var retry by remember { mutableIntStateOf(0) }
+    val entries by remember(retry) { store.entries.catch { fail(it) } }.collectAsState(null)
+    var draft by remember { mutableStateOf<Entry?>(null) }
+    var conflict by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    fun readDraft(then:(Entry?)->Unit = {}) {
+        if (loading) return
+        loading = true
+        scope.launch {
+            try { draft = store.draft(); then(draft) }
+            catch (e:Exception) { fail(e) }
+            finally { loading = false }
+        }
+    }
+    LaunchedEffect(retry) { readDraft() }
+    val view:(List<String>,Int)->Unit = { ids, index -> session.viewer = ids to index }
+    val pages = rememberSaveableStateHolder()
+    Box(Modifier.fillMaxSize()) {
+        if (entries != null) pages.SaveableStateProvider("timeline") {
+            Journal(entries!!, store, appearance.calendar, draft != null,
+                { time -> readDraft { session.editing = it ?: Entry(time=time) } },
+                { entry -> readDraft {
+                    if (it != null && it.id != entry.id) conflict = true
+                    else session.editing = it ?: entry
+                } },
+                { session.settings = true }, view, fail)
+        } else CircularProgressIndicator(Modifier.align(Alignment.Center))
+        if (session.settings) Settings(store,guard,appearance,change,{
+            session.settings = false
+            reload()
+            readDraft()
+        },privacy,fail)
+        session.editing?.let { initial ->
+            Editor(initial,store,appearance.compact,
+                { session.editing = null; readDraft() },
+                { session.editing = null; draft = null },view,fail)
+        }
+        session.viewer?.let { Viewer(it.first,it.second,store,{ session.viewer=null },fail) }
+    }
+    if (conflict) AlertDialog(onDismissRequest={conflict=false},
+        title={ Text(tr("有一篇未完成的草稿","有一篇未完成的草稿","Unfinished draft")) },
+        text={ Text(tr("请先保存或放弃草稿，再编辑其他日记。","請先儲存或放棄草稿，再編輯其他日記。","Save or discard your draft before editing another entry.")) },
+        confirmButton={TextButton({ conflict=false; session.editing=draft }) { Text(tr("继续写","繼續寫","Continue")) }})
+    failure?.let { error ->
+        val message = when(error) {
+            is SecurityException -> tr("请重新授予文件访问权限。","請重新授予檔案存取權限。","Select the document again to grant access.")
+            is IllegalArgumentException -> tr("请检查文件格式、版本和内容大小。","請檢查檔案格式、版本和內容大小。","Check the format, version and size.")
+            is IOException -> tr("请检查文件完整性、权限和可用空间。","請檢查檔案完整性、權限和可用空間。","Check file integrity, permissions and free space.")
+            else -> tr("请检查存储空间和数据完整性后重试。","請檢查儲存空間和資料完整性後重試。","Check storage space and data integrity, then retry.")
+        }
+        val close = { failure=null; if(entries==null) retry++ }
+        AlertDialog(onDismissRequest=close, title={Text(tr("操作未完成","操作未完成","Couldn’t finish"))},
+            text={Text(message)},confirmButton={TextButton(close){Text(tr("知道了","知道了","OK"))}})
+    }
+}

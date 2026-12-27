@@ -1,0 +1,67 @@
+package io.daytrace.app
+
+import android.content.SharedPreferences
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.*
+import java.util.Locale
+
+private val Language = staticCompositionLocalOf { Locale.SIMPLIFIED_CHINESE }
+@Composable fun uiLocale(): Locale = Language.current
+@Composable fun tr(cn: String, tw: String, en: String): String = when (uiLocale()) {
+    Locale.ENGLISH -> en
+    Locale.TRADITIONAL_CHINESE -> tw
+    else -> cn
+}
+
+private val light = lightColorScheme(
+    background = Color(0xfff3f5f4), surface = Color(0xfffffefb),
+    onSurface = Color(0xff262f2c), onBackground = Color(0xff262f2c),
+    primary = Color(0xff276459), onPrimary = Color.White,
+    secondary = Color(0xff526860), tertiary = Color(0xff985023),
+    secondaryContainer = Color(0xffe1ede5), onSecondaryContainer = Color(0xff174d42),
+    primaryContainer = Color(0xffd2e9de), onPrimaryContainer = Color(0xff154239),
+    tertiaryContainer = Color(0xffffdfbc), onTertiaryContainer = Color(0xff71370e),
+    surfaceVariant = Color(0xffebece5), onSurfaceVariant = Color(0xff56645f),
+    surfaceContainer = Color(0xfff1f1ea), surfaceContainerHigh = Color(0xffedeee7),
+    surfaceContainerHighest = Color(0xffe8eae3), surfaceContainerLow = Color(0xfff5f4ef),
+    outline = Color(0xff717d77), outlineVariant = Color(0xffd9ded7)
+)
+private val night = darkColorScheme(
+    background = Color(0xff141b19), surface = Color(0xff141b19),
+    onSurface = Color(0xffe5e9e2), onBackground = Color(0xffe5e9e2),
+    primary = Color(0xff9cd6c3), onPrimary = Color(0xff0b392f),
+    secondary = Color(0xffbdd4ca), tertiary = Color(0xffffbd84),
+    secondaryContainer = Color(0xff31463d), onSecondaryContainer = Color(0xffcdf1df),
+    primaryContainer = Color(0xff285146), onPrimaryContainer = Color(0xffcbf2e4),
+    tertiaryContainer = Color(0xff644022), onTertiaryContainer = Color(0xffffdfbc),
+    surfaceVariant = Color(0xff29332f), onSurfaceVariant = Color(0xffb7c4bd),
+    surfaceContainer = Color(0xff202a26), surfaceContainerHigh = Color(0xff26322e),
+    surfaceContainerHighest = Color(0xff303d38), surfaceContainerLow = Color(0xff1b2420),
+    outline = Color(0xff8c9c95), outlineVariant = Color(0xff394841)
+)
+
+data class Appearance(val dark:Int, val scale:Float, val compact:Boolean, val calendar:Boolean, val language:String) {
+    constructor(p:SharedPreferences):this(p.getInt("dark",0),p.getFloat("scale",1f),p.getBoolean("compact",false),
+        p.getBoolean("calendar",true),p.getString("language","zh-CN") ?: "zh-CN")
+    fun write(p: SharedPreferences) = p.edit().putInt("dark",dark).putFloat("scale",scale)
+        .putBoolean("compact",compact).putBoolean("calendar",calendar).putString("language",language).apply()
+}
+@Composable
+fun JournalTheme(config:Appearance, content:@Composable (Boolean)->Unit) {
+    val dark = when(config.dark) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
+    val density = LocalDensity.current
+    val lang = when(config.language) { "en" -> Locale.ENGLISH; "zh-TW" -> Locale.TRADITIONAL_CHINESE; else -> Locale.SIMPLIFIED_CHINESE }
+    CompositionLocalProvider(Language provides lang,
+        LocalDensity provides Density(density.density,density.fontScale * config.scale.coerceIn(0.8f,1.5f))) {
+        MaterialTheme(colorScheme = if (dark) night else light, typography = Typography(
+            bodyLarge = TextStyle(fontSize=17.sp, lineHeight=28.sp),
+            bodyMedium = TextStyle(fontSize=15.sp, lineHeight=24.sp),
+            bodySmall = TextStyle(fontSize=13.sp, lineHeight=20.sp)
+        )) { content(dark) }
+    }
+}
