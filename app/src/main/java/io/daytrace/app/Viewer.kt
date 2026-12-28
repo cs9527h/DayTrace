@@ -35,7 +35,21 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
+
+// The API 26 hardware bitmap path can crash in createBitmap for 16-bit PNGs.
+// Decode bounded software bitmaps. Never transcode the original file here.
+@Composable
+internal fun localPhotoRequest(file: File, maxEdge: Int, retry: Int = 0): ImageRequest {
+    val context = LocalContext.current
+    return remember(context, file, maxEdge, retry) {
+        ImageRequest.Builder(context).data(file)
+            .allowHardware(false)
+            .size(maxEdge)
+            .build()
+    }
+}
 
 @Composable
 fun Photo(store: Store, id: String, modifier: Modifier) {
@@ -50,7 +64,7 @@ fun Photo(store: Store, id: String, modifier: Modifier) {
         } else {
             key(id, attempt, fallback) {
                 AsyncImage(
-                    model = if (fallback) store.file(id) else store.thumb(id),
+                    model = localPhotoRequest(if (fallback) store.file(id) else store.thumb(id), 480, attempt),
                     contentDescription = tr("照片", "相片", "Photo"),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -153,7 +167,6 @@ fun Viewer(
 
 @Composable
 private fun ZoomPhoto(store: Store, id: String, current: Boolean) {
-    val context = LocalContext.current
     var scale by remember(id, current) { mutableFloatStateOf(1f) }
     var pan by remember(id, current) { mutableStateOf(Offset.Zero) }
     var bounds by remember(id) { mutableStateOf(IntSize.Zero) }
@@ -178,11 +191,8 @@ private fun ZoomPhoto(store: Store, id: String, current: Boolean) {
                 Text(tr("照片无法加载，重试", "相片無法載入，重試", "Can't load photo · Retry"))
             }
         } else key(id, current, attempt) {
-            val request = remember(id, attempt) {
-                ImageRequest.Builder(context).data(store.file(id))
-                    .size(if (Runtime.getRuntime().maxMemory() < 200_000_000) 1536 else 2560)
-                    .build()
-            }
+            val maxEdge = if (Runtime.getRuntime().maxMemory() < 200_000_000) 1536 else 2560
+            val request = localPhotoRequest(store.file(id), maxEdge, attempt)
             AsyncImage(
                 model = request, contentDescription = tr("照片", "相片", "Photo"),
                 modifier = Modifier.fillMaxSize()

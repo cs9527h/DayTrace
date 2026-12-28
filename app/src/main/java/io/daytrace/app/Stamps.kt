@@ -78,7 +78,7 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val art = Modifier.fillMaxWidth().weight(1f)
             if (photo != null) {
-                AsyncImage(store.thumb(photo), contentDescription = null, modifier = art, contentScale = ContentScale.Crop)
+                AsyncImage(localPhotoRequest(store.thumb(photo), 180), contentDescription = null, modifier = art, contentScale = ContentScale.Crop)
             } else {
                 Canvas(art) {
                     val w = size.width
