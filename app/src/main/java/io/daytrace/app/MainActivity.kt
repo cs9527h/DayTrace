@@ -145,6 +145,9 @@ private fun Diary(
         confirmButton={TextButton({ conflict=false; session.editing=draft }) { Text(tr("继续写","繼續寫","Continue")) }})
     failure?.let { error ->
         val message = when(error) {
+            is android.database.sqlite.SQLiteFullException -> tr(
+                "存储空间不足，请释放空间后重试。","儲存空間不足，請釋放空間後再試。",
+                "Storage is full. Free some space and try again.")
             is SecurityException -> tr("请重新授予文件访问权限。","請重新授予檔案存取權限。","Select the document again to grant access.")
             is IllegalArgumentException -> tr("请检查文件格式、版本和内容大小。","請檢查檔案格式、版本和內容大小。","Check the format, version and size.")
             is IOException -> tr("请检查文件完整性、权限和可用空间。","請檢查檔案完整性、權限和可用空間。","Check file integrity, permissions and free space.")

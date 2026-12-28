@@ -237,4 +237,56 @@ class StoreTest {
         assertFalse(store.file(pending).exists())
         assertFalse(marker.exists())
     }
+
+    @Test fun fullDatabaseRollsBackEditAndKeepsDraft() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val saved = Entry(text = "before")
+        val draft = saved.copy(text = "in progress")
+        store.save(saved)
+        store.putDraft(draft)
+        // Use the same connection as Store. The page limit is connection-local.
+        val field = Store::class.java.getDeclaredField("helper").apply { isAccessible = true }
+        val db = (field.get(store) as android.database.sqlite.SQLiteOpenHelper).writableDatabase
+        val previous = db.maximumSize
+        val pages = db.rawQuery("PRAGMA page_count", null).use { check(it.moveToFirst()); it.getLong(0) }
+        db.maximumSize = pages * db.pageSize
+        try {
+            val failure = runCatching { store.save(saved.copy(text = "字".repeat(250000))) }.exceptionOrNull()
+            assertTrue("Unexpected result: $failure", failure is android.database.sqlite.SQLiteFullException)
+        } finally {
+            db.maximumSize = previous
+        }
+        val reopened = Store(context)
+        assertEquals(listOf(saved),reopened.entries.first())
+        assertEquals(draft,reopened.draft())
+        reopened.save(draft)
+        assertNull(reopened.draft())
+    }
+
+    @Test fun backupCannotOverwriteUnregisteredOriginalWithDifferentBytes() = runBlocking(Dispatchers.IO) {
+        val source = document("photo.png")
+        val bitmap = android.graphics.Bitmap.createBitmap(32,24,android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.CYAN)
+        source.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)) }
+        bitmap.recycle()
+        val store = Store(context)
+        val id = store.importPhoto(uri(source), false)
+        val item = Entry(photos = listOf(id))
+        store.save(item)
+        val archive = uri(document("original.zip"))
+        store.export(archive)
+        store.trash(setOf(item.id), true)
+        store.purge(setOf(item.id))
+        val copy = store.file(id)
+        check(!copy.exists())
+        copy.writeText("preserve")
+        val preview = store.preview(archive)
+        assertTrue(runCatching { store.restore(archive,preview) }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals("preserve",copy.readText())
+        assertTrue(store.entries.first().isEmpty())
+        copy.writeBytes(source.readBytes())
+        assertEquals(1,store.restore(archive,preview))
+        assertEquals(item,store.entries.first().single())
+        assertTrue(store.verify().isEmpty())
+    }
 }

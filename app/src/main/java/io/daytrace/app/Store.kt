@@ -85,12 +85,23 @@ private class Database(context: Context) : SQLiteOpenHelper(context, "daytrace.d
 
 private inline fun <T> SQLiteDatabase.transaction(block: () -> T): T {
     beginTransaction()
+    var primary: Throwable? = null
     try {
         val result = block()
         setTransactionSuccessful()
         return result
+    } catch (failure: Throwable) {
+        primary = failure
+        throw failure
     } finally {
-        endTransaction()
+        // SQLITE_FULL can roll back automatically. A secondary ROLLBACK error
+        // must not replace the actionable failure that caused the rollback.
+        try {
+            endTransaction()
+        } catch (cleanup: Throwable) {
+            if (primary == null) throw cleanup
+            if (primary !== cleanup) primary.addSuppressed(cleanup)
+        }
     }
 }
 

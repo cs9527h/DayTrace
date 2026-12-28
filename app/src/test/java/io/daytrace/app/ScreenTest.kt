@@ -63,6 +63,8 @@ class ScreenTest {
             capture("editor")
             ui.onNodeWithTag("editor.save").performClick()
             await(hasText("傍晚，沿着河岸走了一段。"))
+            ui.waitUntil(20_000) { ui.onAllNodesWithTag("editor.sheet").fetchSemanticsNodes().isEmpty() }
+            await(hasContentDescription("返回"))
             capture("day")
             ui.onNodeWithContentDescription("返回").performClick()
             ui.onNodeWithContentDescription("时间轴").performClick()
@@ -76,6 +78,8 @@ class ScreenTest {
             ui.waitUntil(20000) { ui.onAllNodesWithText("今天做了南瓜汤。").fetchSemanticsNodes().isEmpty() }
             capture("search")
             ui.onNodeWithContentDescription("返回").performClick()
+            await(hasContentDescription("时间轴"))
+            await(hasContentDescription("更多"))
             ui.onNodeWithContentDescription("更多").performClick()
             ui.onNodeWithText("设置").performClick()
             await(hasText("主题"))
