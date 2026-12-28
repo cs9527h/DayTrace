@@ -1,17 +1,10 @@
 # 发布操作手册
 
-仅发布项目所有者审核过的 main 提交。初始化阶段没有正式证书，也不应把测试证书登记成升级证书。所有候选包都要标明签名类型、包名、证书指纹和构建提交。
+仅发布项目所有者审核过的 main 提交。已生成独立的候选 Release 证书，别名为 daytrace，指纹见 SECURITY.md。保留该证书，避免重新生成。项目所有者尚需完成离线保管与恢复演练。所有候选包都要标明签名类型、包名、证书指纹和构建提交。
 
 ## 签名密钥和可恢复性
 
-1. 所有者在离线可信设备上检查是否已有本项目的正式证书。仅首次且没有已有正式证书时创建独立的 DayTrace 密钥。以下命令会提示输入密码。请选用密码管理器生成的高强度随机密码，避免命令行参数或 shell 历史记录出现密码。使用 PKCS12 时密钥密码与库密码相同。
-   ```sh
-   umask 077
-   keytool -genkeypair -storetype PKCS12 -keystore DayTrace-release.p12 \
-     -alias daytrace-release -keyalg RSA -keysize 4096 -validity 20000 \
-     -dname "CN=DayTrace Release"
-   keytool -list -v -keystore DayTrace-release.p12 -alias daytrace-release
-   ```
+1. 所有者离线核验现有 PKCS12 和证书。运行 `keytool -list -v -keystore release.p12 -alias daytrace`，在提示时输入密码。任何指纹不符都应停止发布。没有私钥时应找回备份。
 2. 至少两份独立的离线加密备份，分开保管密钥文件和密码。记录密钥别名、证书 SHA-256、创建日期、保管人和恢复流程。用第二份副本测试签名与证书一致性。只在公开记录中列出证书指纹。GitHub Secrets 不能替代离线备份。
 3. 在 GitHub 的 Environments 建立 `production` 与 `publication`，各自限制为受保护的 main 分支，启用必需审核者。推荐设置禁止自审且限制管理员绕过。禁止外部 PR 获取这些权限。限制主分支写权限，重点审核工作流、签名脚本和构建依赖。未配置审核人或无法验证保护规则时停止发布。
 4. 在 `production` 环境添加 Secrets `KEYSTORE_B64`（无换行的 Base64 密钥库）、`KEY_ALIAS`、`KS_PASSWORD`、`KEY_PASSWORD`。用密码管理器或安全的标准输入导入。环境变量 `CERT_SHA256` 填写离线证书指纹，移除冒号后为 64 位十六进制。Base64 不提供保密性。不要把凭据放进仓库、聊天、工单或 Actions 输出。

@@ -1,0 +1,164 @@
+package io.daytrace.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.core.view.drawToBitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
+
+/** Real composables in Android's JVM test environment. No system keyboard is emulated here. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "zh-rCN-w360dp-h800dp-port-xhdpi")
+class ScreenTest {
+    @get:Rule val ui = createEmptyComposeRule()
+    private fun await(matcher: SemanticsMatcher) {
+        ui.waitUntil(20000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+    }
+    private lateinit var activity: MainActivity
+    private fun capture(name:String) {
+        ui.waitForIdle()
+        val bitmap = ui.runOnIdle { activity.window.decorView.drawToBitmap() }
+        require(bitmap.width > 0 && bitmap.height > 0)
+        val file = File("build/reports/screens/$name.png")
+        file.parentFile!!.mkdirs()
+        file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+    }
+
+    @Test fun journalAndEditor() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        ctx.getSharedPreferences("privacy",0).edit().putBoolean("hide",false).commit()
+        val store = Store.get(ctx)
+        val today = LocalDate.now()
+        val lines = listOf("回家的路上，路灯一盏接一盏地亮了。","窗边的薄荷又长出一片新叶。","清晨去河边散步，风里已经有了秋天的味道。","读完一本小书，给朋友寄了一张明信片。","今天做了南瓜汤。")
+        runBlocking {
+            check(store.entries.first().isEmpty())
+            for (i in 0 until minOf(today.dayOfMonth,25)) if(i % 6 != 1) {
+                val day = today.withDayOfMonth(1).plusDays(i.toLong())
+                val instant = day.atTime(18,10+i).atZone(ZoneId.systemDefault()).toInstant()
+                store.save(Entry(time=instant.toEpochMilli(),text=lines[i%5],favorite=i%4==0,tags=if(i%3==0)"散步" else ""))
+            }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            it.onActivity { screen -> activity = screen }
+            await(hasContentDescription("新建日记"))
+            await(hasContentDescription("${today.withDayOfMonth(1)} · 查看当天 · 1"))
+            capture("calendar")
+            ui.onNodeWithContentDescription("新建日记").performClick()
+            await(hasTestTag("editor.body"))
+            ui.onNodeWithTag("editor.body").assertIsFocused().performTextInput("傍晚，沿着河岸走了一段。")
+            capture("editor")
+            ui.onNodeWithTag("editor.save").performClick()
+            await(hasText("傍晚，沿着河岸走了一段。"))
+            capture("day")
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.onNodeWithContentDescription("时间轴").performClick()
+            await(hasText("傍晚，沿着河岸走了一段。"))
+            capture("timeline")
+            ui.onNodeWithContentDescription("搜索").performClick()
+            await(hasText("输入关键词，或选择日期与标签"))
+            capture("search-empty")
+            ui.onNode(hasSetTextAction()).performTextInput("河岸")
+            await(hasText("傍晚，沿着河岸走了一段。"))
+            ui.waitUntil(20000) { ui.onAllNodesWithText("今天做了南瓜汤。").fetchSemanticsNodes().isEmpty() }
+            capture("search")
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.onNodeWithContentDescription("更多").performClick()
+            ui.onNodeWithText("设置").performClick()
+            await(hasText("主题"))
+            capture("settings")
+            ui.onNodeWithText("主题").performClick()
+            ui.onNodeWithText("深色").performClick()
+            ui.onNodeWithText("字号").performClick()
+            ui.onNodeWithText("115%",substring=true).performClick()
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.onNodeWithContentDescription("日历").performClick()
+            await(hasContentDescription("${today.withDayOfMonth(1)} · 查看当天 · ${if(today.dayOfMonth==1) 2 else 1}"))
+            capture("night")
+        }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w800dp-h360dp-land-mdpi")
+    fun landscape() = adaptiveWindow("landscape")
+
+    @Test @Config(qualifiers = "zh-rCN-sw720dp-w1024dp-h768dp-land-mdpi")
+    fun tablet() = adaptiveWindow("tablet")
+
+    private fun adaptiveWindow(name: String) {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity = it }
+            await(hasContentDescription("新建日记"))
+            ui.onNodeWithContentDescription("新建日记").assertIsDisplayed().performClick()
+            await(hasTestTag("editor.body"))
+            ui.onNodeWithTag("editor.body").assertIsDisplayed().assertIsFocused().performTextInput("窗外，下起了小雨。")
+            ui.onNodeWithTag("editor.save").assertIsEnabled().assertIsDisplayed()
+            capture(name)
+            ui.onNodeWithTag("editor.save").performClick()
+            ui.waitUntil(20000) { ui.onAllNodesWithTag("editor.sheet").fetchSemanticsNodes().isEmpty() }
+            await(hasText("窗外，下起了小雨。"))
+            capture(name + "-day")
+        }
+    }
+
+    @Test fun gallery() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("appearance",0).edit().putBoolean("calendar",false).commit()
+        val store = Store.get(context)
+        MediaLifecycleTest().attachProvider()
+        val sky = listOf(0xFF94CACA.toInt(), 0xFFF5CBA7.toInt())
+        val ids = sky.mapIndexed { i, color ->
+            val sample = Bitmap.createBitmap(640,480, Bitmap.Config.ARGB_8888)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            android.graphics.Canvas(sample).apply {
+                drawColor(color)
+                paint.color = 0xFFFFEEA4.toInt()
+                drawCircle(455f-i*250,167f,73f,paint)
+                paint.color = 0xFF60998D.toInt()
+                drawCircle(50f,860f,585f,paint)
+                paint.color = 0xFF2F655F.toInt()
+                drawCircle(565f,743f,445f,paint)
+            }
+            val file = File(context.cacheDir, "camera/scene$i.png")
+            file.parentFile!!.mkdirs()
+            file.outputStream().use { check(sample.compress(Bitmap.CompressFormat.PNG,100,it)) }
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files",file)
+            runBlocking { store.importPhoto(uri, false) }.also { check(file.delete()) }
+        }
+        runBlocking { store.save(Entry(text="山间的两种颜色。",photos=ids)) }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity = it }
+            await(hasContentDescription("照片"))
+            ui.onAllNodesWithContentDescription("照片").onLast().performClick()
+            fun waitForPhoto(number: Int) {
+                await(hasText("$number / 2"))
+                ui.waitUntil(20_000) {
+                    val frame = ui.runOnIdle { activity.window.decorView.drawToBitmap() }
+                    val pixel = frame.getPixel(frame.width / 2,frame.height / 2)
+                    frame.recycle()
+                    pixel == sky[number - 1]
+                }
+            }
+            waitForPhoto(2)
+            capture("viewer")
+            ui.onNodeWithText("2 / 2").assertIsDisplayed()
+            ui.onAllNodesWithContentDescription("照片").onLast().performTouchInput { swipeRight() }
+            waitForPhoto(1)
+            ui.onNodeWithContentDescription("关闭").performClick()
+            ui.onNodeWithText("山间的两种颜色。").assertIsDisplayed()
+            capture("photos")
+        }
+    }
+}

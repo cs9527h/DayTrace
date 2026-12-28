@@ -10,8 +10,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.*
 import java.util.Locale
 
-private val Language = staticCompositionLocalOf { Locale.SIMPLIFIED_CHINESE }
-@Composable fun uiLocale(): Locale = Language.current
+private val LocalLanguage = staticCompositionLocalOf { Locale.SIMPLIFIED_CHINESE }
+@Composable fun uiLocale(): Locale = LocalLanguage.current
 @Composable fun tr(cn: String, tw: String, en: String): String = when (uiLocale()) {
     Locale.ENGLISH -> en
     Locale.TRADITIONAL_CHINESE -> tw
@@ -56,7 +56,7 @@ fun JournalTheme(config:Appearance, content:@Composable (Boolean)->Unit) {
     val dark = when(config.dark) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
     val density = LocalDensity.current
     val lang = when(config.language) { "en" -> Locale.ENGLISH; "zh-TW" -> Locale.TRADITIONAL_CHINESE; else -> Locale.SIMPLIFIED_CHINESE }
-    CompositionLocalProvider(Language provides lang,
+    CompositionLocalProvider(LocalLanguage provides lang,
         LocalDensity provides Density(density.density,density.fontScale * config.scale.coerceIn(0.8f,1.5f))) {
         MaterialTheme(colorScheme = if (dark) night else light, typography = Typography(
             bodyLarge = TextStyle(fontSize=17.sp, lineHeight=28.sp),

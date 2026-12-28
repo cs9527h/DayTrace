@@ -132,7 +132,8 @@ private fun SQLiteDatabase.hashes(): Map<String, String> =
 
 /** Single process. Database access and publication of new files share one mutex.
  * Long-running image processing and streaming to SAF run outside the mutex. */
-class Store internal constructor(internal val context: Context) {
+class Store internal constructor(context: Context) {
+    internal val context = context.applicationContext as android.app.Application
     companion object {
         @Volatile private var instance: Store? = null
         @Synchronized fun get(context: Context): Store {
@@ -141,7 +142,7 @@ class Store internal constructor(internal val context: Context) {
         }
     }
 
-    private val helper = Database(context)
+    private val helper = Database(this.context)
     private val lock = Mutex()
     private val revision = MutableStateFlow(0L)
     private var initialized = false
@@ -149,18 +150,40 @@ class Store internal constructor(internal val context: Context) {
     fun file(id: String) = File(context.filesDir, "images/${checkId(id)}")
     fun thumb(id: String) = File(context.filesDir, "thumbs/${checkId(id)}.jpg")
 
+    private fun marker(id: String) = File(context.filesDir, "pending/${checkId(id)}")
+
+    private fun publishNew(id: String, image: Prepared, sha: String) {
+        val existing = file(id)
+        if (existing.exists()) {
+            // A matching backup can re-link a surviving original after database loss.
+            require(existing.sha() == sha) { "Unregistered original has different content" }
+        } else {
+            val pending = marker(id)
+            pending.parentFile!!.mkdirs()
+            check(pending.createNewFile()) { "Unfinished import, restart before retrying" }
+        }
+        image.publish(this, id)
+    }
+
     private suspend fun <T> database(block: SQLiteDatabase.() -> T): T =
         withContext(Dispatchers.IO) {
             lock.withLock {
                 val db = helper.writableDatabase
                 if (!initialized) {
-                    // Files become visible before database commit. Recover from interrupted imports.
+                    // An empty or replaced database is not proof that a photo is disposable.
+                    // Only reclaim unlinked media we registered or marked before publication.
+                    val registered = db.hashes().keys
                     db.execSQL("DELETE FROM media WHERE NOT EXISTS (SELECT 1 FROM links WHERE photo=media.id)")
                     val known = db.hashes().keys
-                    for (directory in listOf("images", "thumbs")) {
-                        File(context.filesDir, directory).listFiles()?.forEach {
-                            if (it.name.removeSuffix(".jpg") !in known) it.delete()
+                    val pending = File(context.filesDir, "pending").listFiles().orEmpty()
+                    val cleanup = (registered - known) + pending.map { it.name }
+                    for (id in cleanup) {
+                        if (runCatching { checkId(id) }.isFailure) continue
+                        if (id !in known) {
+                            file(id).delete()
+                            thumb(id).delete()
                         }
+                        marker(id).delete()
                     }
                     initialized = true
                 }
@@ -234,10 +257,11 @@ class Store internal constructor(internal val context: Context) {
             database {
                 transaction {
                     check(!file(id).exists()) { "Photo identifier collision" }
-                    image.publish(this@Store, id)
+                    publishNew(id, image, sha)
                     execSQL("INSERT INTO media VALUES(?,?)", arrayOf(id, sha))
                 }
             }
+            marker(id).delete()
             id
         } finally {
             work.deleteRecursively()
@@ -281,13 +305,14 @@ class Store internal constructor(internal val context: Context) {
                     val old = localHashes[id]
                     require(old == null || old == sha) { "Conflicting photo identifier" }
                     if (old == null) {
-                        images.getValue(id).publish(this@Store, id)
+                        publishNew(id, images.getValue(id), sha)
                         execSQL("INSERT INTO media VALUES(?,?)", arrayOf(id, sha))
                     }
                 }
                 additions.forEach { write(it, false) }
                 if (newDraft != null) write(newDraft, true)
             }
+            used.forEach { marker(it).delete() }
             revision.value += 1
             additions.size
         }

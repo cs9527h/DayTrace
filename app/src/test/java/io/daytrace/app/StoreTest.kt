@@ -221,4 +221,20 @@ class StoreTest {
             }
         }
     }
+
+    @Test fun newDatabasePreservesUnknownOriginalsAndCleansPendingImports() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val keep = UUID.randomUUID().toString()
+        val pending = UUID.randomUUID().toString()
+        store.file(keep).parentFile!!.mkdirs()
+        store.file(keep).writeText("unregistered original")
+        store.file(pending).writeText("interrupted import")
+        val marker = File(context.filesDir, "pending/$pending")
+        marker.parentFile!!.mkdirs()
+        check(marker.createNewFile())
+        assertTrue(store.entries.first().isEmpty())
+        assertEquals("unregistered original",store.file(keep).readText())
+        assertFalse(store.file(pending).exists())
+        assertFalse(marker.exists())
+    }
 }
