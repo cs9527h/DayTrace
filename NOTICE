@@ -1,0 +1,9 @@
+DayTrace / 拾光日记
+Copyright 2026 DayTrace contributors
+
+This independent project uses original illustrations and Android system fonts.
+It includes AndroidX and Material components, Kotlin, coroutines, Coil, OkHttp
+and Okio. Release runtime components and versions are listed in
+app/src/main/assets/libraries.txt. See LICENSE for the Apache License 2.0.
+DayTrace is not affiliated with other similarly named products or the
+application studied during interaction research.
