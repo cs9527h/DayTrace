@@ -36,14 +36,22 @@ class JournalFlowTest {
         }
         awaitText("River walk")
         ui.onNodeWithText("River walk").performClick()
+        ui.onNodeWithContentDescription("Edit").performClick()
         ui.runOnIdle { assertEquals(rows.first().id, editing) }
-        ui.onNodeWithText("Calendar").performClick()
-        ui.waitUntil(15_000) {
-            ui.onAllNodesWithContentDescription("Previous month").fetchSemanticsNodes().isNotEmpty()
-        }
-        ui.onNodeWithContentDescription("Previous month").performClick()
-        awaitText(now.minusMonths(1).format(DateTimeFormatter.ofPattern("MMMM uuuu", Locale.ENGLISH)))
-        ui.onNodeWithText("Timeline").performClick()
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithContentDescription("Calendar").performClick()
+        val label = now.format(DateTimeFormatter.ofPattern("MMMM uuuu", Locale.ENGLISH))
+        awaitText(label)
+        ui.onNodeWithText(label).performClick()
+        ui.onNodeWithText("Choose month").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").performClick()
+        val day = "$now · Show day · 1"
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(day).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription(day).performScrollTo().performClick()
+        awaitText("River walk")
+        ui.onNodeWithContentDescription("New entry").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithContentDescription("Timeline").performClick()
         ui.onNodeWithContentDescription("Search").performClick()
         ui.onNode(hasSetTextAction()).performTextInput("unrelated")
         awaitText("No matching entries")

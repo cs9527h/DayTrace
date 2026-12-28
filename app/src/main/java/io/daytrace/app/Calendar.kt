@@ -2,31 +2,29 @@ package io.daytrace.app
 
 import android.app.DatePickerDialog
 import android.content.Context
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import android.widget.NumberPicker
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import androidx.compose.ui.layout.ContentScale
-import kotlinx.coroutines.launch
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -37,40 +35,57 @@ internal fun chooseDay(context: Context, day: LocalDate, onChoose: (LocalDate) -
 }
 
 @Composable
-internal fun DayStamp(modifier: Modifier, style: Int = 0) {
-    val ink = MaterialTheme.colorScheme.primary
-    val sun = MaterialTheme.colorScheme.tertiary
-    Canvas(modifier) {
-        val u = size.minDimension / 32
-        drawCircle(ink.copy(alpha = .09f), 16 * u)
-        drawCircle(sun, 4.8f * u, Offset((if (style % 2 == 0) 21f else 12f) * u, 10 * u))
-        val hill = Path().apply {
-            moveTo(3 * u, 21 * u)
-            cubicTo(11 * u, 6 * u, 17 * u, 27 * u, 29 * u, 16 * u)
+internal fun monthName(month: YearMonth) = month.format(
+    DateTimeFormatter.ofPattern(tr("uuuu年M月", "uuuu年M月", "MMMM uuuu"), uiLocale())
+)
+
+@Composable
+internal fun MonthLabel(month: YearMonth, compact: Boolean, onClick: () -> Unit) {
+    Row(Modifier.clip(MaterialTheme.shapes.small).clickable(onClick = onClick)
+        .padding(horizontal = 5.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!compact) {
+            DayStamp(Modifier.size(34.dp))
+            Spacer(Modifier.width(9.dp))
         }
-        drawPath(hill, ink, style = Stroke(2 * u))
-        drawLine(ink, Offset(8 * u, 25 * u), Offset(23 * u, 25 * u), 1.6f * u)
+        Text(monthName(month), Modifier.weight(1f, fill = false),
+            style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineLarge,
+            fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.Default.ArrowDropDown, null, Modifier.size(20.dp))
+    }
+}
+
+@Composable
+internal fun MonthHeading(month: YearMonth, underline: Boolean = true) {
+    val names = listOf("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
+    val chinese = names[month.monthValue - 1] + "月"
+    Text(tr(chinese, chinese, month.month.getDisplayName(TextStyle.FULL, uiLocale())),
+        Modifier.padding(start = 15.dp, top = 8.dp, bottom = 6.dp).drawBehind {
+            if (underline) drawLine(Color(0xffeda246), Offset(0f, size.height - 1.dp.toPx()),
+                Offset(size.width, size.height - 1.dp.toPx()), 3.dp.toPx())
+        }, fontWeight = FontWeight.Bold, fontSize = if (underline) 19.sp else 17.sp)
+}
+
+@Composable
+internal fun DateNumber(day: LocalDate, today: LocalDate) {
+    val active = today == day
+    Box(Modifier.sizeIn(minWidth = 20.dp, minHeight = 20.dp)
+        .background(if (active) Color(0xfff7a22f) else Color.Transparent, CircleShape),
+        contentAlignment = Alignment.Center) {
+        Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.labelMedium,
+            color = if (active) Color(0xff3f280c) else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 internal fun MonthGrid(
-    selected: LocalDate,
-    today: LocalDate,
-    days: Map<LocalDate, List<Entry>>,
-    store: Store,
-    onSelect: (LocalDate) -> Unit,
-    onNew: (LocalDate) -> Unit
+    selected: LocalDate, today: LocalDate, days: Map<LocalDate, List<Entry>>,
+    store: Store, onSelect: (LocalDate) -> Unit, open: (LocalDate) -> Unit
 ) {
-    val context = LocalContext.current
     val locale = uiLocale()
-    val scope = rememberCoroutineScope()
     val start = YearMonth.of(1, 1)
-    val chosen = YearMonth.from(selected)
     val target = (selected.year - 1) * 12 + selected.monthValue - 1
     val pager = rememberPagerState(target) { 9999 * 12 }
-    val month = start.plusMonths(pager.currentPage.toLong())
-    LaunchedEffect(chosen) {
+    LaunchedEffect(target) {
         if (target != pager.currentPage) pager.scrollToPage(target)
     }
     LaunchedEffect(pager.settledPage) {
@@ -79,80 +94,114 @@ internal fun MonthGrid(
             onSelect(next.atDay(selected.dayOfMonth.coerceAtMost(next.lengthOfMonth())))
         }
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { chooseDay(context, selected, onSelect) }) {
-                Text(month.format(DateTimeFormatter.ofPattern(
-                    tr("uuuu 年 M 月", "uuuu 年 M 月", "MMMM uuuu"), locale
-                )), style = MaterialTheme.typography.titleMedium)
-            }
-            Spacer(Modifier.weight(1f))
-            IconButton(enabled = pager.currentPage > 0, onClick = {
-                scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }
-            }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, tr("上个月", "上個月", "Previous month")) }
-            IconButton(enabled = pager.currentPage < pager.pageCount - 1, onClick = {
-                scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }
-            }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, tr("下个月", "下個月", "Next month")) }
-        }
-        Row {
-            DayOfWeek.values().forEach {
-                Box(Modifier.weight(1f).height(30.dp), contentAlignment = Alignment.Center) {
-                    Text(it.getDisplayName(TextStyle.NARROW, locale),
-                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+    val action = tr("查看当天", "檢視當天", "Show day")
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        repeat(7) { n ->
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                val weekday = DayOfWeek.of(if (n == 0) 7 else n)
+                Text(weekday.getDisplayName(TextStyle.SHORT, locale), maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        HorizontalPager(state = pager, verticalAlignment = Alignment.Top) { page ->
-            val visible = start.plusMonths(page.toLong())
-            val shift = visible.atDay(1).dayOfWeek.value - 1
-            Column {
-                repeat((shift + visible.lengthOfMonth() + 6) / 7) { week ->
-                    Row {
-                        repeat(7) { col ->
-                            val d = week * 7 + col - shift + 1
-                            if (d !in 1..visible.lengthOfMonth()) {
-                                Spacer(Modifier.weight(1f))
-                            } else {
-                                val date = visible.atDay(d)
-                                val entries = days[date].orEmpty()
-                                val photo = entries.firstNotNullOfOrNull { it.photos.firstOrNull() }
-                                val hint = if (entries.isEmpty()) tr("新建日记", "新增日記", "New entry")
-                                    else tr("查看日记", "檢視日記", "Show entries")
-                                val active = date == selected
-                                val color = MaterialTheme.colorScheme
-                                Column(
-                                    Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                                        .background(if (active) color.primaryContainer else color.background)
-                                        .clickable { onSelect(date); if (entries.isEmpty()) onNew(date) }
-                                        .semantics(mergeDescendants = true) {
-                                            contentDescription = "$date · $hint"
-                                            this.selected = active
-                                        }.padding(vertical = 4.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(d.toString(), color = when {
-                                        active -> color.onPrimaryContainer
-                                        date == today -> color.primary
-                                        else -> color.onBackground
-                                    }, style = if (today == date) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
-                                    val mark = Modifier.size(23.dp)
-                                    when {
-                                        photo != null -> AsyncImage(
-                                            store.thumb(photo), null, mark.clip(CircleShape),
-                                            contentScale = ContentScale.Crop
-                                        )
-                                        entries.isNotEmpty() -> DayStamp(mark, d)
-                                        date == today -> Box(mark, contentAlignment = Alignment.Center) {
-                                            Box(Modifier.size(5.dp).background(color.primary, CircleShape))
-                                        }
-                                        else -> Spacer(mark)
-                                    }
-                                }
+    }
+    HorizontalPager(state = pager, verticalAlignment = Alignment.Top) { page ->
+        val month = start.plusMonths(page.toLong())
+        val shift = month.atDay(1).dayOfWeek.value % 7
+        Column {
+            MonthHeading(month)
+            repeat((shift + month.lengthOfMonth() + 6) / 7) { week ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    repeat(7) { col ->
+                        val d = week * 7 + col - shift + 1
+                        if (d !in 1..month.lengthOfMonth()) {
+                            Spacer(Modifier.weight(1f))
+                        } else {
+                            val date = month.atDay(d)
+                            val entries = days[date].orEmpty()
+                            Column(
+                                Modifier.weight(1f).clip(MaterialTheme.shapes.small)
+                                    .clickable { open(date) }
+                                    .semantics(mergeDescendants = true) { contentDescription = "$date · $action · ${entries.size}" }
+                                    .padding(start = 2.dp, end = 2.dp, bottom = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                DateNumber(date, today)
+                                Postage(date, entries, store, Modifier.widthIn(max = 68.dp).fillMaxWidth())
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun WeekStrip(day: LocalDate, choose: (LocalDate) -> Unit) {
+    val start = LocalDate.of(1, 1, 1).minusDays(1)
+    val target = ((day.toEpochDay() - start.toEpochDay()) / 7).toInt()
+    val pager = rememberPagerState(target) {
+        ((LocalDate.of(9999, 12, 31).toEpochDay() - start.toEpochDay()) / 7).toInt() + 1
+    }
+    LaunchedEffect(target) { if (target != pager.currentPage) pager.scrollToPage(target) }
+    LaunchedEffect(pager.settledPage) {
+        if (target != pager.settledPage) {
+            val next = start.plusWeeks(pager.settledPage.toLong()).plusDays((day.dayOfWeek.value % 7).toLong())
+            choose(next.coerceIn(LocalDate.of(1,1,1), LocalDate.of(9999,12,31)))
+        }
+    }
+    HorizontalPager(state = pager) { page ->
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            repeat(7) { i ->
+                val date = start.plusWeeks(page.toLong()).plusDays(i.toLong())
+                val active = date == day
+                Box(Modifier.weight(1f).heightIn(min = 48.dp)
+                    .clickable(enabled = date.year in 1..9999) { choose(date) }
+                    .semantics { contentDescription = date.toString(); selected = active },
+                    contentAlignment = Alignment.Center) {
+                    val colors = MaterialTheme.colorScheme
+                    Box(Modifier.sizeIn(minWidth = 34.dp, minHeight = 34.dp)
+                        .background(if (active) colors.primary else Color.Transparent, CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Text(date.dayOfMonth.toString(), fontWeight = FontWeight.Bold,
+                            color = if (active) colors.onPrimary else colors.onSurface)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMonth) -> Unit) {
+    var year by rememberSaveable { mutableIntStateOf(initial.year) }
+    var month by rememberSaveable { mutableIntStateOf(initial.monthValue) }
+    ModalBottomSheet(onDismissRequest = dismiss, containerColor = MaterialTheme.colorScheme.surface) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = dismiss) { Text(tr("取消", "取消", "Cancel")) }
+            Text(tr("选择月份", "選擇月份", "Choose month"), fontWeight = FontWeight.Bold)
+            TextButton(onClick = { select(YearMonth.of(year, month)) }) { Text(tr("确定", "確定", "Done")) }
+        }
+        Row(Modifier.fillMaxWidth().padding(bottom = 20.dp), horizontalArrangement = Arrangement.Center) {
+            AndroidView(factory = { context ->
+                NumberPicker(context).apply {
+                    minValue = 1
+                    maxValue = 9999
+                    value = year
+                    wrapSelectorWheel = false
+                    setOnValueChangedListener { _, _, next -> year = next }
+                }
+            }, modifier = Modifier.width(136.dp).height(174.dp))
+            AndroidView(factory = { context ->
+                NumberPicker(context).apply {
+                    minValue = 1
+                    maxValue = 12
+                    value = month
+                    setOnValueChangedListener { _, _, next -> month = next }
+                }
+            }, modifier = Modifier.width(100.dp).height(174.dp))
         }
     }
 }

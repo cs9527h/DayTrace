@@ -16,14 +16,17 @@ internal data class JournalIndex(
 
 internal sealed interface JournalRow {
     val key: String
-    class Heading(val day: LocalDate) : JournalRow { override val key = "day-$day" }
-    class Record(val entry: Entry) : JournalRow { override val key = entry.id }
+    class Heading(val day: LocalDate, val newMonth: Boolean) : JournalRow { override val key = "day-$day" }
+    class Record(val entry: Entry, val day: LocalDate, val first: Boolean) : JournalRow { override val key = entry.id }
 }
 
 internal fun timelineRows(days: Map<LocalDate, List<Entry>>) = buildList {
+    var previous: YearMonth? = null
     days.forEach { (day, list) ->
-        add(JournalRow.Heading(day))
-        list.forEach { add(JournalRow.Record(it)) }
+        val month = YearMonth.from(day)
+        add(JournalRow.Heading(day, previous != month))
+        list.forEachIndexed { index, entry -> add(JournalRow.Record(entry, day, index == 0)) }
+        previous = month
     }
 }
 
