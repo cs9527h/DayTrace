@@ -10,12 +10,12 @@
 
 ## 手机上怎样记录
 
-Android 8.0 x86_64 模拟器直接截屏，早期 Debug 构建，使用测试文字。黑边来自模拟器的屏幕尺寸设置。后续已将底部三处操作按等宽排列。
+以下是 Android 8.0 x86_64 软件模拟器上的签名包实截。第一张为覆盖前的月历，第二、三张为同签安装新版并重启后继续草稿和保存。最后一张为早期 Debug 时间轴。只使用合成数据。黑边来自屏幕尺寸设置。
 
 <p>
-<img width="24%" src="docs/screens/api26/calendar.png" alt="月历和当日邮票">
-<img width="24%" src="docs/screens/api26/editor-ime.png" alt="键盘上方的快捷编辑器">
-<img width="24%" src="docs/screens/api26/day.png" alt="保存后的单日页">
+<img width="24%" src="docs/screens/api26/signed-calendar.png" alt="月历">
+<img width="24%" src="docs/screens/api26/recovered.png" alt="键盘上方的快捷编辑器">
+<img width="24%" src="docs/screens/api26/updated-day.png" alt="保存后的单日页">
 <img width="24%" src="docs/screens/api26/timeline.png" alt="回到时间轴">
 </p>
 

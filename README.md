@@ -10,12 +10,12 @@ A quiet offline Android journal. Tap the center plus, type a line or choose phot
 
 ## A day in the journal
 
-Direct Android 8.0 x86_64 emulator captures from an early debug build with synthetic text. Side bars come from the emulator display override. The latest layout evenly spaces the three bottom actions.
+Android 8.0 x86_64 emulator captures show a signed build, a recovered draft after an in-place update and reboot, and the saved entry. The last image shows the earlier debug timeline. All data is synthetic. Side bars come from the emulator display override.
 
 <p>
-<img width="24%" src="docs/screens/api26/calendar.png" alt="Calendar with stamp">
-<img width="24%" src="docs/screens/api26/editor-ime.png" alt="Editor with system keyboard">
-<img width="24%" src="docs/screens/api26/day.png" alt="Saved entry">
+<img width="24%" src="docs/screens/api26/signed-calendar.png" alt="Calendar">
+<img width="24%" src="docs/screens/api26/recovered.png" alt="Editor with system keyboard">
+<img width="24%" src="docs/screens/api26/updated-day.png" alt="Saved entry">
 <img width="24%" src="docs/screens/api26/timeline.png" alt="Timeline">
 </p>
 

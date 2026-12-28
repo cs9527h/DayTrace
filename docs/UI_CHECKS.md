@@ -38,3 +38,9 @@
 [横屏输入](screens/jvm/landscape.png) · [横屏保存](screens/jvm/landscape-day.png) · [平板输入](screens/jvm/tablet.png) · [平板保存](screens/jvm/tablet-day.png)
 
 横屏 800 × 360dp、平板 1024 × 768dp 的测试窗口中，输入区获焦，保存按钮完整可用，保存后可见同一段文字。宽屏面板居中限宽。仍需真实 IME、旋转过程及分屏检查。
+
+## 同签安装前后
+
+[旧包输入](screens/api26/signed-editor.png) → [新包重启后](screens/api26/upgrade.png) → [继续写](screens/api26/recovered.png) → [保存](screens/api26/updated-day.png)
+
+两份签名包均为 0.1.0（1）。测试文本 Lake 未在旧包中主动保存。使用 adb install -r 后重新启动设备并打开应用，底栏是笔形，中部显示继续草稿。轻触笔形恢复正文和原始 03:51 时间。键盘上方点击保存，进入单日列表。确认升级后的首屏三处底部操作位置。观察到收起键盘时底栏经过中间位置，软件渲染下可见过渡帧。需在硬件加速设备补测收起动画和输入响应。
