@@ -9,7 +9,11 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,34 +27,55 @@ import kotlinx.coroutines.*
 import java.text.DateFormat
 import java.util.Date
 
-@Composable private fun Group(name:String) {
-    Text(name,Modifier.padding(top=26.dp,bottom=10.dp),color=MaterialTheme.colorScheme.primary,
-        style=MaterialTheme.typography.titleSmall)
-    HorizontalDivider()
+@Composable
+private fun Group(name:String, content:@Composable ColumnScope.()->Unit) {
+    Text(name,Modifier.padding(start=5.dp,top=20.dp,bottom=7.dp),
+        color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.labelLarge)
+    Surface(shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal=13.dp,vertical=2.dp),content=content)
+    }
 }
 
-@Composable private fun Setting(name:String, subtitle:String?=null, checked:Boolean?=null, action:()->Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick=action).heightIn(min=56.dp).padding(vertical=9.dp),
+@Composable
+private fun Setting(name:String, subtitle:String?=null, checked:Boolean?=null,
+                    value:String?=null, action:()->Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick=action).heightIn(min=54.dp).padding(vertical=7.dp),
         verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end=10.dp)) {
-            Text(name,style=MaterialTheme.typography.bodyLarge)
+            Text(name,style=MaterialTheme.typography.bodyLarge.copy(fontSize=16.sp,lineHeight=23.sp))
             if(subtitle!=null) Text(subtitle,style=MaterialTheme.typography.bodySmall,
                 color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if(checked!=null) Switch(checked,null)
+        else {
+            if(value!=null) Text(value,modifier=Modifier.widthIn(max=114.dp),
+                style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight,null,Modifier.size(19.dp),
+                tint=MaterialTheme.colorScheme.outline)
+        }
     }
 }
 
-@Composable private fun Choice(title:String, values:List<String>, selected:Int, select:(Int)->Unit) {
+@Composable
+private fun Choice(title:String, values:List<String>, selected:Int,
+                   scales:List<Float>?=null, select:(Int)->Unit) {
     var show by remember { mutableStateOf(false) }
-    Box {
-        Setting(title,values.getOrNull(selected) ?: values.first()) { show=true }
-        DropdownMenu(show,{show=false}) {
+    Setting(title,value=values.getOrNull(selected) ?: values.first()) { show=true }
+    if(show) AlertDialog(onDismissRequest={show=false},title={Text(title)},text={
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             values.forEachIndexed { i,value ->
-                DropdownMenuItem({Text(value)},onClick={show=false; select(i)})
+                Row(Modifier.fillMaxWidth().clickable {show=false;select(i)}.heightIn(min=50.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    val label = if(scales==null) value else value+"   "+tr("拾起时光","拾起時光","DayTrace")
+                    Text(label,Modifier.weight(1f),color=if(i==selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface,
+                        fontSize=(16*(scales?.get(i) ?: 1f)).sp)
+                    if(i==selected) Icon(Icons.Default.Check,tr("已选","已選","Selected"),
+                        tint=MaterialTheme.colorScheme.primary)
+                }
             }
         }
-    }
+    },confirmButton={TextButton({show=false}){Text(tr("取消","取消","Cancel"))}})
 }
 
 class Transfer : ViewModel() {
@@ -117,24 +142,27 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     }
     BackHandler { if(!job.busy) back() }
     LaunchedEffect(job.error) { job.error?.let { job.error=null; fail(it) } }
-    Surface(Modifier.fillMaxSize()) {
+    var license by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.TopCenter) {
         Column(Modifier.safeDrawingPadding().widthIn(max=700.dp).fillMaxSize()) {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                IconButton({if(!job.busy) back()}) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack,tr("返回","返回","Back"))
-                }
-                Text(tr("设置","設定","Settings"),style=MaterialTheme.typography.titleLarge)
+            Box(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=5.dp),
+                contentAlignment=Alignment.CenterStart) {
+                BackAction { if(!job.busy) back() }
+                Text(tr("设置","設定","Settings"),Modifier.align(Alignment.Center),
+                    style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
             }
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp)) {
-                Group(tr("外观与记录","外觀與記錄","Appearance & writing"))
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=15.dp)) {
+                Group(tr("外观与记录","外觀與記錄","Appearance & writing")) {
                 Choice(tr("主题","主題","Theme"),listOf(tr("跟随系统","跟隨系統","System"),
                     tr("浅色","淺色","Light"),tr("深色","深色","Dark")),config.dark) { change(config.copy(dark=it)) }
                 val scales = listOf(.9f,1f,1.15f,1.3f)
-                Choice(tr("字号","字級","Font size"),listOf("90%","100%","115%","130%"),scales.indexOf(config.scale)) {
+                Choice(tr("字号","字級","Font size"),listOf("90%","100%","115%","130%"),scales.indexOf(config.scale),scales) {
                     change(config.copy(scale=scales[it]))
                 }
                 val languages = listOf("zh-CN","zh-TW","en")
-                Choice("语言 · 語言 · Language",listOf("简体中文","繁體中文","English"),languages.indexOf(config.language)) {
+                Choice("语言 · Language",listOf("简体中文","繁體中文","English"),languages.indexOf(config.language)) {
                     change(config.copy(language=languages[it]))
                 }
                 Setting(tr("启动时打开月历","啟動時開啟月曆","Open calendar at startup"),checked=config.calendar) {
@@ -144,7 +172,8 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                     tr("仅对新照片有损压缩，关闭时保留原文件。","僅對新相片有損壓縮，關閉時保留原檔。","Lossy compression for new photos. Off keeps originals."),config.compact) {
                     change(config.copy(compact=!config.compact))
                 }
-                Group(tr("隐私保护","隱私保護","Privacy"))
+                }
+                Group(tr("隐私保护","隱私保護","Privacy")) {
                 key(revision) {
                     Setting(tr("应用锁","應用鎖","App lock"),tr("PIN 或密码","PIN 或密碼","PIN or password"),guard.enabled) { dialog=true }
                     if(guard.enabled) {
@@ -163,7 +192,8 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         if(Build.VERSION.SDK_INT<33) tr("此系统同时禁止截图","此系統同時禁止截圖","Also blocks screenshots on this Android version") else null,
                         guard.hide) { protect("hide",!guard.hide) }
                 }
-                Group(tr("数据与备份","資料與備份","Data & backup"))
+                }
+                Group(tr("数据与备份","資料與備份","Data & backup")) {
                 Text(tr("备份和导出均未加密。请选择可信位置，ZIP 包含回收站和草稿。","備份和匯出均未加密。請選擇可信位置，ZIP 包含回收筒和草稿。","Files are unencrypted. Choose a trusted location. ZIP includes trash and draft."),
                     style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=10.dp))
                 Setting(tr("完整备份","完整備份","Full backup"),"ZIP") {
@@ -187,12 +217,31 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                     days=if(active==7) 7 else 1
                     schedule=true
                 }
-                Group(tr("关于拾光日记","關於拾光日記","About DayTrace"))
+                }
+                Group(tr("关于拾光日记","關於拾光日記","About DayTrace")) {
                 Text("DayTrace  ${BuildConfig.VERSION_NAME}  ·  Apache-2.0",Modifier.padding(vertical=12.dp))
                 Text(tr("本地离线版，无广告、无追踪、无自动联网。","本機離線版，無廣告、無追蹤、無自動連網。","Offline. No ads, tracking or automatic network requests."),style=MaterialTheme.typography.bodySmall)
+                Setting(tr("开源许可","開源許可","Open-source licenses"),"Apache-2.0") {
+                    scope.launch {
+                        try {
+                            license = withContext(Dispatchers.IO) {
+                                listOf("libraries.txt","LICENSE").joinToString("\n\n") { asset ->
+                                    store.context.assets.open(asset).bufferedReader().use { it.readText() }
+                                }
+                            }
+                        } catch (e:Exception) { fail(e) }
+                    }
+                }
+                }
                 Spacer(Modifier.height(40.dp))
             }
         }
+    }
+    }
+    license?.let { content ->
+        AlertDialog(onDismissRequest={license=null},text={
+            Text(content,Modifier.verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)
+        },confirmButton={TextButton({license=null}){Text(ok)}})
     }
     if(dialog) ConfigureLock(guard,{dialog=false;revision++;privacy()},fail)
     if(formats) AlertDialog(onDismissRequest={formats=false},confirmButton={TextButton({formats=false}){Text(cancel)}},

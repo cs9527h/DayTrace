@@ -50,7 +50,13 @@ internal data class Snapshot(
     val hashes: Map<String, String>
 )
 
-private class Database(context: Context) : SQLiteOpenHelper(context, "daytrace.db", null, 1) {
+// The framework default handler may delete a corrupt database. Never create a blank
+// library in its place: keep the original files and let the UI report the failure.
+private class Database(context: Context) : SQLiteOpenHelper(context, "daytrace.db", null, 1,
+    android.database.DatabaseErrorHandler {
+        throw android.database.sqlite.SQLiteDatabaseCorruptException("Journal database damaged")
+    }
+) {
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
         db.rawQuery("PRAGMA secure_delete=ON", null).use { check(it.moveToFirst() && it.getInt(0) == 1) }
@@ -110,12 +116,12 @@ private fun SQLiteDatabase.write(entry: Entry, draft: Boolean) {
     entry.validate(draft)
     val slot = if (draft) "draft" else entry.id
     delete("records", "slot=?", arrayOf(slot))
-    execSQL("INSERT INTO records VALUES (?,?,?,?,?,?,?,?,?,?)", arrayOf(
+    execSQL("INSERT INTO records VALUES (?,?,?,?,?,?,?,?,?,?)", arrayOf<Any>(
         slot, entry.id, entry.time, entry.text, entry.tags, entry.mood, entry.weather,
         if (entry.favorite) 1 else 0, if (entry.deleted) 1 else 0, entry.zone
     ))
     entry.photos.forEachIndexed { pos, id ->
-        execSQL("INSERT INTO links VALUES (?,?,?)", arrayOf(slot, id, pos))
+        execSQL("INSERT INTO links VALUES (?,?,?)", arrayOf<Any>(slot, id, pos))
     }
 }
 
@@ -129,8 +135,9 @@ private fun SQLiteDatabase.hashes(): Map<String, String> =
 class Store internal constructor(internal val context: Context) {
     companion object {
         @Volatile private var instance: Store? = null
-        fun get(context: Context): Store = instance ?: synchronized(this) {
-            instance ?: Store(context.applicationContext).also { instance = it }
+        @Synchronized fun get(context: Context): Store {
+            val app = context.applicationContext
+            return instance?.takeIf { it.context === app } ?: Store(app).also { instance = it }
         }
     }
 
@@ -180,7 +187,7 @@ class Store internal constructor(internal val context: Context) {
     }
 
     suspend fun favorite(id: String, value: Boolean) = database {
-        execSQL("UPDATE records SET favorite=? WHERE id=?", arrayOf(if (value) 1 else 0, checkId(id)))
+        execSQL("UPDATE records SET favorite=? WHERE id=?", arrayOf<Any>(if (value) 1 else 0, checkId(id)))
         revision.value += 1
     }
 
@@ -188,7 +195,7 @@ class Store internal constructor(internal val context: Context) {
         transaction {
             ids.forEach {
                 execSQL("UPDATE records SET deleted=? WHERE slot=?",
-                    arrayOf(if (deleted) 1 else 0, checkId(it)))
+                    arrayOf<Any>(if (deleted) 1 else 0, checkId(it)))
             }
         }
         revision.value += 1

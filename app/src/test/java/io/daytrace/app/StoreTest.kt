@@ -23,6 +23,12 @@ import java.util.zip.ZipOutputStream
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class StoreTest {
+    // AndroidX caches roots by authority across Robolectric sandboxes. Re-attach for this test directory.
+    @org.junit.Before fun attachProvider() {
+        val info = requireNotNull(context.packageManager.resolveContentProvider(
+            "${context.packageName}.files",android.content.pm.PackageManager.GET_META_DATA))
+        FileProvider().attachInfo(context,info)
+    }
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
     private fun document(name: String) = File(context.cacheDir, "camera/$name").also {
         it.parentFile!!.mkdirs()
@@ -188,6 +194,15 @@ class StoreTest {
             assertTrue(runCatching { store.preview(target) }.isFailure)
         }
         assertEquals(listOf(record), store.entries.first())
+    }
+
+    @Test fun corruptDatabaseIsNeverReplaced() = runBlocking(Dispatchers.IO) {
+        val db = context.getDatabasePath("daytrace.db")
+        db.parentFile!!.mkdirs()
+        val damaged = ByteArray(8192) { 0x31 }
+        db.writeBytes(damaged)
+        assertTrue(runCatching { Store(context).entries.first() }.isFailure)
+        assertArrayEquals(damaged, db.readBytes())
     }
 
     @Test fun unknownSchemaUpgradeFailsClosed() = runBlocking(Dispatchers.IO) {

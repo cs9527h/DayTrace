@@ -77,22 +77,22 @@ internal class EditorSession(
             if (body.composition == null || undo.isEmpty()) rememberText(undo)
             redo.clear()
         }
-        setBody(value)
+        applyBody(value)
     }
 
     fun undoText() {
         if (!canUndo || finishing != null) return
         rememberText(redo)
-        setBody(undo.removeAt(undo.lastIndex))
+        applyBody(undo.removeAt(undo.lastIndex))
     }
 
     fun redoText() {
         if (!canRedo || finishing != null) return
         rememberText(undo)
-        setBody(redo.removeAt(redo.lastIndex))
+        applyBody(redo.removeAt(redo.lastIndex))
     }
 
-    private fun setBody(value: TextFieldValue) {
+    private fun applyBody(value: TextFieldValue) {
         body = value
         if (value.text != entry.text) update(entry.copy(text = value.text))
     }
