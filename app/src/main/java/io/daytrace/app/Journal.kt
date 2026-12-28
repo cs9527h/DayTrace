@@ -58,7 +58,11 @@ fun Journal(
     val snack = remember { SnackbarHostState() }
     val home = rememberLazyListState()
     val calendar = rememberLazyListState()
-    val subpage = key(page) { rememberLazyListState() }
+    // A new search starts at the top. Keep the text field outside the result
+    // list's composition so changing a filter never replaces the IME target.
+    val subpage = if (page == Section.Search) {
+        key(page, search, tag, from, to) { rememberLazyListState() }
+    } else key(page) { rememberLazyListState() }
     var dayOpen by rememberSaveable { mutableStateOf(false) }
     val dayState = key(selected) { rememberLazyListState() }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -119,7 +123,6 @@ fun Journal(
     val index by key(page) {
         produceState<JournalIndex?>(null, entries, page, reviewDay, today, period, search, tag, from, to) {
             if (page == Section.Search) {
-                subpage.requestScrollToItem(0)
                 if (search.isNotBlank()) delay(100)
             }
             val old = value
@@ -256,93 +259,98 @@ fun Journal(
                     SearchBarFields(search, { search = it }, tag, { tag = it }, index?.tags.orEmpty(),
                         from, { from = it }, to, { to = it }, today)
                 }
-                LazyColumn(Modifier.fillMaxWidth(), state,
-                    contentPadding = PaddingValues(bottom = if (dayOpen) 100.dp else 18.dp)) {
-                    if (dayOpen) {
-                        item("date") { DayHeader(selected, dayEntries, store) }
-                        if (dayEntries.isEmpty() && index != null) item("blank") {
-                            Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-                                TextButton(onClick = { add(selected) }) {
-                                    Text(tr("写下这一天", "寫下這一天", "Write about this day"))
+                // Give each scroll owner its own lazy layout. Reusing one layout
+                // across the pager, day and results can keep detached item layers
+                // in the draw pass during rapid navigation on Android 8.
+                key(state) {
+                    LazyColumn(Modifier.fillMaxWidth(), state,
+                        contentPadding = PaddingValues(bottom = if (dayOpen) 100.dp else 18.dp)) {
+                        if (dayOpen) {
+                            item("date") { DayHeader(selected, dayEntries, store) }
+                            if (dayEntries.isEmpty() && index != null) item("blank") {
+                                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                                    TextButton(onClick = { add(selected) }) {
+                                        Text(tr("写下这一天", "寫下這一天", "Write about this day"))
+                                    }
+                                }
+                            }
+                            items(dayEntries, key = { it.id }) { entry ->
+                                RailEntry(entry, store, selected, today, null, onView,
+                                    { detailId = entry.id }, { openDay(selected) })
+                            }
+                            return@LazyColumn
+                        }
+                        if (main) item("month") {
+                            Box(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
+                                MonthLabel(visibleMonth, false) { picking = true }
+                            }
+                        }
+                        if (page == Section.Calendar) {
+                            item("calendar") {
+                                MonthGrid(selected, today, days, store, { selected = it }, ::openDay)
+                            }
+                            return@LazyColumn
+                        }
+                        if (page == Section.Review) item("review") {
+                            ReviewFields(period, { period = it }, selected, { selected = it },
+                                days.size, index?.count ?: 0)
+                        }
+                        if (page == Section.Trash && groups.isNotEmpty()) item("batch") {
+                            Row(Modifier.padding(horizontal = 12.dp)) {
+                                TextButton(onClick = { move(groups.values.flatten().map { it.id }.toSet(), false) }) {
+                                    Text(tr("全部恢复", "全部還原", "Restore all"))
+                                }
+                                TextButton(onClick = { purge = groups.values.flatten().map { it.id }.toSet() }) {
+                                    Text(tr("清空回收站", "清空回收筒", "Empty trash"), color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
-                        items(dayEntries, key = { it.id }) { entry ->
-                            RailEntry(entry, store, selected, today, null, onView,
-                                { detailId = entry.id }, { openDay(selected) })
-                        }
-                        return@LazyColumn
-                    }
-                    if (main) item("month") {
-                        Box(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
-                            MonthLabel(visibleMonth, false) { picking = true }
-                        }
-                    }
-                    if (page == Section.Calendar) {
-                        item("calendar") {
-                            MonthGrid(selected, today, days, store, { selected = it }, ::openDay)
-                        }
-                        return@LazyColumn
-                    }
-                    if (page == Section.Review) item("review") {
-                        ReviewFields(period, { period = it }, selected, { selected = it },
-                            days.size, index?.count ?: 0)
-                    }
-                    if (page == Section.Trash && groups.isNotEmpty()) item("batch") {
-                        Row(Modifier.padding(horizontal = 12.dp)) {
-                            TextButton(onClick = { move(groups.values.flatten().map { it.id }.toSet(), false) }) {
-                                Text(tr("全部恢复", "全部還原", "Restore all"))
+                        if (emptySearch) {
+                            item("hint") {
+                                Column(Modifier.fillMaxWidth().padding(top=68.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                                    Icon(Icons.Default.Search, null,Modifier.size(36.dp),tint=MaterialTheme.colorScheme.outline)
+                                    Spacer(Modifier.height(12.dp))
+                                    Text(tr("输入关键词，或选择日期与标签","輸入關鍵詞，或選擇日期與標籤","Enter a word or choose a filter"),
+                                        style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
-                            TextButton(onClick = { purge = groups.values.flatten().map { it.id }.toSet() }) {
-                                Text(tr("清空回收站", "清空回收筒", "Empty trash"), color = MaterialTheme.colorScheme.error)
-                            }
+                            return@LazyColumn
                         }
-                    }
-                    if (emptySearch) {
-                        item("hint") {
-                            Column(Modifier.fillMaxWidth().padding(top=68.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                                Icon(Icons.Default.Search, null,Modifier.size(36.dp),tint=MaterialTheme.colorScheme.outline)
-                                Spacer(Modifier.height(12.dp))
-                                Text(tr("输入关键词，或选择日期与标签","輸入關鍵詞，或選擇日期與標籤","Enter a word or choose a filter"),
-                                    style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        return@LazyColumn
-                    }
-                    if (index != null && groups.isEmpty()) item("empty") {
-                        Column(Modifier.fillMaxWidth().padding(top = if (page == Section.Home) 96.dp else 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (page == Section.Home) {
-                                DayStamp(Modifier.size(86.dp))
-                                Spacer(Modifier.height(24.dp))
-                                Text(tr("拾起时光，记录日常。", "拾起時光，記錄日常。", "Little moments, kept here."),
-                                    style = MaterialTheme.typography.titleMedium)
-                                Spacer(Modifier.height(8.dp))
-                            }
-                            Text(when (page) {
-                                Section.Home -> tr("轻点 ＋，写下第一篇日记", "輕點 ＋，寫下第一篇日記", "Tap + for your first entry")
-                                Section.Calendar -> tr("这一天还没有记录", "這一天還沒有記錄", "No entries for this day")
-                                Section.Trash -> tr("回收站是空的", "回收筒是空的", "Trash is empty")
-                                else -> tr("没有找到日记", "沒有找到日記", "No matching entries")
-                            }, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    items(rows, key = { it.key }, contentType = { it is JournalRow.Heading }) { row ->
-                        when (row) {
-                            is JournalRow.Heading -> {
-                                if (page != Section.Home) DayHeading(row.day, today)
-                                else if (row.newMonth) MonthHeading(YearMonth.from(row.day), false)
-                                else Spacer(Modifier.height(8.dp))
-                            }
-                            is JournalRow.Record -> {
-                                val entry = row.entry
+                        if (index != null && groups.isEmpty()) item("empty") {
+                            Column(Modifier.fillMaxWidth().padding(top = if (page == Section.Home) 96.dp else 32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
                                 if (page == Section.Home) {
-                                    RailEntry(entry, store, row.day, today,
-                                        if (row.first) days[row.day].orEmpty() else emptyList(), onView,
-                                        { detailId = entry.id }, { openDay(row.day) })
-                                } else EntryRow(entry, store, onView, { detailId = entry.id },
-                                    { runAction { store.favorite(entry.id, !entry.favorite) } },
-                                    { move(setOf(entry.id), !entry.deleted) }, { purge = setOf(entry.id) })
+                                    DayStamp(Modifier.size(86.dp))
+                                    Spacer(Modifier.height(24.dp))
+                                    Text(tr("拾起时光，记录日常。", "拾起時光，記錄日常。", "Little moments, kept here."),
+                                        style = MaterialTheme.typography.titleMedium)
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                Text(when (page) {
+                                    Section.Home -> tr("轻点 ＋，写下第一篇日记", "輕點 ＋，寫下第一篇日記", "Tap + for your first entry")
+                                    Section.Calendar -> tr("这一天还没有记录", "這一天還沒有記錄", "No entries for this day")
+                                    Section.Trash -> tr("回收站是空的", "回收筒是空的", "Trash is empty")
+                                    else -> tr("没有找到日记", "沒有找到日記", "No matching entries")
+                                }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        items(rows, key = { it.key }, contentType = { it is JournalRow.Heading }) { row ->
+                            when (row) {
+                                is JournalRow.Heading -> {
+                                    if (page != Section.Home) DayHeading(row.day, today)
+                                    else if (row.newMonth) MonthHeading(YearMonth.from(row.day), false)
+                                    else Spacer(Modifier.height(8.dp))
+                                }
+                                is JournalRow.Record -> {
+                                    val entry = row.entry
+                                    if (page == Section.Home) {
+                                        RailEntry(entry, store, row.day, today,
+                                            if (row.first) days[row.day].orEmpty() else emptyList(), onView,
+                                            { detailId = entry.id }, { openDay(row.day) })
+                                    } else EntryRow(entry, store, onView, { detailId = entry.id },
+                                        { runAction { store.favorite(entry.id, !entry.favorite) } },
+                                        { move(setOf(entry.id), !entry.deleted) }, { purge = setOf(entry.id) })
+                                }
                             }
                         }
                     }
