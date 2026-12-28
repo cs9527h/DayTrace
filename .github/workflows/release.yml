@@ -18,7 +18,7 @@ jobs:
     uses: ./.github/workflows/checks.yml
   sign:
     needs: gates
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 15
     steps:
@@ -29,7 +29,8 @@ jobs:
         with:
           name: release-unsigned
           path: incoming
-      - run: sdkmanager "build-tools;36.0.0"
+      - name: Locate preinstalled Android Build Tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
       - name: Check owner approval configuration
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,7 +54,7 @@ jobs:
           if-no-files-found: error
   smoke:
     needs: sign
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       matrix:
@@ -75,7 +76,7 @@ jobs:
           script: scripts/install-smoke.sh dist
   draft:
     needs: smoke
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: publication
     timeout-minutes: 10
     permissions:
