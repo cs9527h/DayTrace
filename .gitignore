@@ -11,3 +11,18 @@ local.properties
 *.env
 secrets*
 captures/
+# Journal exports, reference captures and private device material
+DayTrace_UI_Reference*/
+private-ref/
+.private/
+*.zip
+*.mp4
+*.webm
+*.mov
+*.sqlite*
+*.db
+*.db-*
+*.pfx
+*.key
+*.log
+*.hprof
