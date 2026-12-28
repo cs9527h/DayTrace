@@ -53,11 +53,17 @@ ZIP 先预检再合并，复核预览摘要。往返断言包括日记属性、�
 ## Release 变体
 
 - 使用 R8 及资源收缩。assembleRelease、lintVitalRelease 及 lintDebug 成功。Debug Lint 0 错误、33 警告，包括 15 条 UseKtx、12 条 GradleDependency、4 条 NewerVersionAvailable 和 2 条 AndroidGradlePluginVersion。未将警告隐藏或作为测试通过数。
-- 两个构建均由项目专用 RSA 4096 密钥签名。第二个在第一个上以 adb install -r 安装。最终 APK SHA-256 为 `b9a9a8328913af1df4c9f8373dcb7bb27cd892eeec18f6f31cc23fa2fcacbd5a`，2,429,364 字节，包名 io.daytrace.app，versionName 0.1.0，versionCode 1。v2/v3、证书指纹、zipalign -P 16、压缩包 CRC、目标 API 和 ABI 通过本地检查。
+- 两个构建均由项目专用 RSA 4096 密钥签名。第二个在第一个上以 adb install -r 安装。当时的中间 APK SHA-256 为 `b9a9a8328913af1df4c9f8373dcb7bb27cd892eeec18f6f31cc23fa2fcacbd5a`，2,429,364 字节，包名 io.daytrace.app，versionName 0.1.0，versionCode 1。v2/v3、证书指纹、zipalign -P 16、压缩包 CRC、目标 API 和 ABI 通过本地检查。
 - APK 包含 arm64-v8a 和 x86_64 的 libandroidx.graphics.path.so。声明 USE_BIOMETRIC、USE_FINGERPRINT、WAKE_LOCK、RECEIVE_BOOT_COMPLETED、FOREGROUND_SERVICE 和应用作用域动态接收器权限。无 INTERNET、网络状态、读取图库、定位、麦克风或相机权限。
 - 首份同签包 SHA-256 为 `806ebcbae6e4d52612dd21ea5f7fa6ccb97aabd09da05fc60d439e046fd491a1`。启动等待超时后 ActivityManager 记录首帧 25483 ms。模拟器实际 [月历](screens/api26/signed-calendar.png) 和 [键盘输入](screens/api26/signed-editor.png) 可见。旧包输入合成文本 Lake，未主动保存。随后覆盖安装包含 SQLite 满盘错误修复的候选包。am start -W 返回 Status ok、TotalTime 5449 ms、WaitTime 6147 ms。相同 versionCode，只验证同签替换。
 - 独立分支 experiment/s3 的 14a5ee4 另有 6 项通过。使用 Gradle 8.13 内附 Kotlin 2.0.21 编译纯函数，以 JUnit 4.13.2 跑版本图、并发、删除、无效历史、一万代顺序和图片去重决策。未接入 S3 服务、凭据或加密，不计入客户端 28 项。
 
 ## 模拟器重启与回读
 
-重启同一台测试设备，pm 返回 versionCode 1、versionName 0.1.0、minSdk 26、targetSdk 36，首次安装与覆盖时间分别为 03:49:57 和 03:55:32。由包管理器路径取回 base.apk，与交付候选包逐字节相同，SHA-256 一致。重启后 am start -W 返回 Status ok，TotalTime 7090 ms。新包能继续旧包尚未提交的草稿，保留 Lake 与 03:51 时间，确认保存后出现单日记录。[截图链](UI_CHECKS.md#同签安装前后)
+重启同一台测试设备，pm 返回 versionCode 1、versionName 0.1.0、minSdk 26、targetSdk 36，首次安装与覆盖时间分别为 03:49:57 和 03:55:32。由包管理器路径取回 base.apk，与当时的中间包逐字节相同，SHA-256 一致。重启后 am start -W 返回 Status ok，TotalTime 7090 ms。新包能继续旧包尚未提交的草稿，保留 Lake 与 03:51 时间，确认保存后出现单日记录。[截图链](UI_CHECKS.md#同签安装前后)
+
+## 原图故障与修复经过
+
+前述 b9a9a8 开头的包是中间验证包，禁止分发。Android 8.0 上实测合成 16 位 RGBA PNG（640 × 640，21173 字节，SHA-256 为 `25299988cf8ce67a9e8092f14be225eb712537142b581331dc1605b941b5159d`）。选择、保存、移除外部源文件、强停和重启后，缩略图可见，但点击原图时发生 SIGSEGV。调用栈为系统 libandroid_runtime 的 createBitmap、doDecode 和 BitmapFactory.nativeDecodeStream。之前只覆盖 8 位色的查看器测试未能发现此问题。
+
+0d267e1 将原图、缩略图以及日历图片的加载集中到受尺寸限制的软件位图请求。文件保存及另存路径不转码。1a0e6aa 增加 PhotoDecodeTest，动态生成无元数据的 16 位 RGBA PNG，验证请求配置、实际解码位图类型、尺寸和像素。旧版本构建和测试记录保留用于追溯，不视为修复版的测试结论。

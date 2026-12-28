@@ -44,3 +44,9 @@
 [旧包输入](screens/api26/signed-editor.png) → [新包重启后](screens/api26/upgrade.png) → [继续写](screens/api26/recovered.png) → [保存](screens/api26/updated-day.png)
 
 两份签名包均为 0.1.0（1）。测试文本 Lake 未在旧包中主动保存。使用 adb install -r 后重新启动设备并打开应用，底栏是笔形，中部显示继续草稿。轻触笔形恢复正文和原始 03:51 时间。键盘上方点击保存，进入单日列表。确认升级后的首屏三处底部操作位置。观察到收起键盘时底栏经过中间位置，软件渲染下可见过渡帧。需在硬件加速设备补测收起动画和输入响应。
+
+## 原图预览回归
+
+[加号输入](screens/api26/photo-entry.png) → [系统文件选择](screens/api26/picker.png) → [仅含照片](screens/api26/photo-only.png) → [同日两条](screens/api26/photo-day.png) → [重启月历](screens/api26/reloaded.png) → [时间轴](screens/api26/latest-timeline.png)
+
+Android 8.0 上选择器回退至系统 OPEN_DOCUMENT。使用原创标志的 640 × 640、16 位 RGBA PNG，关闭节省空间。保存后删除选择器目录中本次生成的文件，强制停止并重新启动签名应用。月历与时间轴仍有缩略图，同日的文字记录仍在。首次全屏预览导致系统图片解码进程内原生崩溃。该包已撤下。后续验收必须验证原文件、全屏、另存后摘要和回到日记页，不能只根据缩略图推断原图可读。
