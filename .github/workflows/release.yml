@@ -1,4 +1,4 @@
-name: Publish DayTrace
+name: Prepare DayTrace draft
 on:
   workflow_dispatch:
     inputs:
@@ -73,7 +73,7 @@ jobs:
           arch: x86_64
           target: google_apis
           script: scripts/install-smoke.sh dist
-  publish:
+  draft:
     needs: smoke
     runs-on: ubuntu-latest
     environment: publication
@@ -89,7 +89,7 @@ jobs:
         with:
           name: signed-candidate
           path: dist
-      - name: Stage release, verify uploaded bytes, publish
+      - name: Stage draft and verify uploaded bytes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -107,4 +107,4 @@ jobs:
           gh release download v0.1.0 --dir ../download
           cmp SHA256SUMS.txt ../download/SHA256SUMS.txt
           cmp DayTrace-v0.1.0.apk ../download/DayTrace-v0.1.0.apk
-          gh release edit v0.1.0 --draft=false --latest
+          gh release view v0.1.0 --json isDraft --jq .isDraft | grep -Fx true

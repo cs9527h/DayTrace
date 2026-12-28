@@ -26,7 +26,7 @@ jobs:
         run: |
           ./gradlew -I scripts/inventory.gradle :app:inventory :app:compileDebugKotlin \
             :app:testDebugUnitTest :app:lint :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
-          test "$(stat -c %s app/build/outputs/apk/release/app-release-unsigned.apk)" -le 25000000
+          scripts/check-unsigned.sh app/build/outputs/apk/release/app-release-unsigned.apk
       - name: Check declared runtime licenses and OSV advisories
         run: python3 scripts/audit.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

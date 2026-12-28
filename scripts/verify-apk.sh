@@ -12,6 +12,7 @@ sha256sum "$apk"
 verified=$("$tools/apksigner" verify --min-sdk-version 26 --verbose --print-certs "$apk")
 echo "$verified"
 grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' <<<"$verified"
+grep -Fxq 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$verified"
 grep -Fxq "Signer #1 certificate SHA-256 digest: $cert" <<<"$verified"
 grep -Fxq 'Number of signers: 1' <<<"$verified"
 info=$("$tools/aapt" dump badging "$apk")

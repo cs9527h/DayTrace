@@ -15,9 +15,9 @@
 - 用 JDK 17、Android SDK 36 复核构建。执行 `./gradlew -I scripts/inventory.gradle :app:inventory :app:testDebugUnitTest :app:lint :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest`。在无私人数据的 API 26 和 API 36 模拟器分别执行 `./gradlew :app:connectedDebugAndroidTest`。
 - 运行 `python3 scripts/audit.py`。它读取 Gradle 已选取的 releaseRuntimeClasspath 版本及其 POM，把公开 Maven 坐标发送给 OSV 批量查询接口，结果写入 `app/build/reports/dependencies/`。网络错误、未知许可证和匹配的安全公告会阻止通过。检查传递依赖的 NOTICE、许可证原文和生成报告。OSV 仅能覆盖公开收录的风险，构建工具、测试依赖和代码审计仍需单独复核。
 - 检查上一版真实备份和新版本往返测试（私下使用合成数据），核对数据库迁移、附件散列和异常恢复。检查权限、日志、隐私说明、键盘、图片、长列表和界面，核实 Android 8.0 以及 arm64-v8a 与 x86_64 的实测结果。留存证据到 TEST_REPORT 和 PROJECT_STATUS，更新 README、CHANGELOG 及 RELEASE_NOTES。功能或安全门禁有缺口时到此为止。
-- 从 GitHub Actions 的 Publish DayTrace 选择 main，手动输入 `v0.1.0`。自动重跑编译、JVM、Lint、依赖审计及两个 API 的 Android 测试。审核工作流提交、日志与报告再批准 production。签名任务只处理来自该次运行的 R8 APK。脚本校验对齐、签名、证书、包名、版本、SDK、体积和校验和。
+- 从 GitHub Actions 的 Prepare DayTrace draft 选择 main，手动输入 `v0.1.0`。自动重跑编译、JVM、Lint、依赖审计及两个 API 的 Android 测试。审核工作流提交、日志与报告再批准 production。签名任务只处理来自该次运行的 R8 APK。脚本校验对齐、签名、证书、包名、版本、SDK、体积和校验和。
 - 两个模拟器分别安装签名包、启动和同版本重装。该步骤不能替代跨版本升级测试。下载本次 signed-candidate 并按下方命令验证，在独立 arm64 设备上实测。后续更新必须使用上一正式版创建数据后再覆盖安装，复核解锁、图片、查询和备份。存在任何阻塞均拒绝 publication。
-- 确认所有门禁通过再批准 publication。工作流核对 main 未移动和目标标签不存在，创建草稿，下载并逐字节比较资产，最后转为公开正式版。失败时检查残留草稿和标签，核对状态，不得覆盖或重用已发布标签。发布后重新下载并核对资产、证书和状态，记录 Release 链接及提交。
+- 确认所有门禁通过再批准 publication。工作流核对 main 未移动和目标标签不存在，创建草稿，下载并逐字节比较资产，再次核验仍为草稿后停止。必须另行取得项目所有者最终确认才可手动正式发布。失败时检查残留草稿和标签，核对状态，不得覆盖或重用已发布标签。发布后重新下载并核对资产、证书和状态，记录 Release 链接及提交。
 
 ## 验证下载
 
