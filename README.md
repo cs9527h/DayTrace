@@ -6,11 +6,11 @@
 
 A quiet offline Android journal. Tap the center plus, type a line or choose photos, then save. Pick an earlier date to write about that day. No required title, account, ads, subscriptions or tracking.
 
-**0.1.0 candidate (1).** No public APK or GitHub release is available yet. Use synthetic data to try this build and keep an independent backup. See [release gates](docs/PROJECT_STATUS.md) and [signature verification](docs/RELEASING.md).
+**0.1.0 candidate (1).** There is no stable APK yet. [Releases](https://github.com/cs9527h/DayTrace/releases) · [Installation](docs/INSTALL.md) · [Known limitations](docs/KNOWN_ISSUES.md). Use synthetic data to try this build and keep an independent backup. See [release gates](docs/PROJECT_STATUS.md) and [signature verification](docs/RELEASING.md).
 
 ## A day in the journal
 
-Signed builds on the Android 8.0 x86_64 emulator show the calendar, a recovered draft, the timeline and a full-screen photo. The editor was captured after an earlier in-place update and reboot. The other three views use the current candidate. All data is synthetic. Side bars come from the emulator display override.
+Signed builds on the Android 8.0 x86_64 emulator show the calendar, a recovered draft, the timeline and a full-screen photo. The editor was captured after an earlier in-place update and reboot. The set documents the previous candidate. All data is synthetic. Side bars come from the emulator display override.
 
 <p>
 <img width="24%" src="docs/screens/api26/final-month.png" alt="Calendar">
@@ -33,7 +33,7 @@ These additional windows come from the Compose app running under Robolectric SDK
 - Choose Simplified Chinese, Traditional Chinese or English. Adjust type size, switch themes and optionally enable a PIN or password and strong biometrics.
 - Make a [complete ZIP backup](docs/BACKUP_RESTORE.md), preview merges or schedule folder backups. Export [JSON, Markdown, HTML and CSV](docs/DATA_FORMAT.md) for reading and portability.
 
-Your data stays under your control. The app has no internet permission. A screen lock limits access to the UI. The database, media and ZIP archives have no application-level encryption. Verify a backup before uninstalling. Read [privacy](PRIVACY.md) and [security](SECURITY.md). Cloud sync, update checks and verified third-party imports remain on the [roadmap](ROADMAP.md).
+Your data stays under your control. The app has no internet permission. A screen lock limits access to the UI. The database, media and ZIP archives have no application-level encryption. Verify a backup before uninstalling. Read [privacy](PRIVACY.md) and [security](SECURITY.md). Open the GitHub Releases page manually from Settings to check for updates. You can also batch rename, merge and remove tags in Settings. Cloud sync, automatic update checks and verified third-party imports remain on the [roadmap](ROADMAP.md).
 
 ## Build
 
@@ -48,3 +48,5 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 Debug installs separately as io.daytrace.app.debug. Release builds default to unsigned. Run `./gradlew :app:connectedDebugAndroidTest` on an empty disposable device. See [tests](docs/TEST_REPORT.md), [performance](docs/PERFORMANCE.md), [architecture](docs/ARCHITECTURE.md) and [contributing](CONTRIBUTING.md).
 
 [Apache-2.0](LICENSE) · [Notices](NOTICE) · [Changelog](CHANGELOG.md)
+
+[Asset register](docs/ASSET_REGISTER.md) · [GitHub Actions](https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml)

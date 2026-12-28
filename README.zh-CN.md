@@ -6,11 +6,11 @@
 
 打开月历，点中间的加号，写一句话或选几张照片，点右下角保存。也可以点过去的某一天补记。没有必填标题、账号、广告和打卡提醒。
 
-**0.1.0 候选版，尚未正式发布。** 当前没有公开 APK 下载地址。试用请先用合成内容，保留独立备份。正式分发前的条件见 [项目状态](docs/PROJECT_STATUS.md) 和 [签名核验](docs/RELEASING.md)。
+**0.1.0 候选版，尚未正式发布。** [GitHub 版本页](https://github.com/cs9527h/DayTrace/releases) · [安装与真机验收](docs/INSTALL.md) · [已知限制](docs/KNOWN_ISSUES.md)。尚无正式 APK。试用请先用合成内容，保留独立备份。正式分发前的条件见 [项目状态](docs/PROJECT_STATUS.md) 和 [签名核验](docs/RELEASING.md)。
 
 ## 手机上怎样记录
 
-以下是 Android 8.0 x86_64 模拟器上的签名包实截。从左到右为月历、恢复草稿时的快捷编辑器、同日图文时间轴和全屏原图。第二张取自较早一次同签覆盖并重启后的测试，其余为当前候选版。数据为合成样本，黑边来自模拟器屏幕设置。
+以下是 Android 8.0 x86_64 模拟器上的签名包实截。从左到右为月历、恢复草稿时的快捷编辑器、同日图文时间轴和全屏原图。此组为前一轮候选实测，第二张取自同签覆盖并重启后的测试。数据为合成样本，黑边来自模拟器屏幕设置。
 
 <p>
 <img width="24%" src="docs/screens/api26/final-month.png" alt="月历">
@@ -34,6 +34,7 @@
 - 输入时写入本地草稿。可以展开编辑、撤销、调整时间、拍照或多选图片。原图模式复制到应用私有目录。节省空间模式会有损转码。
 - 简体中文、繁体中文和英文。字号可调，主题可跟随系统。可使用 PIN、密码及设备支持的强生物识别。
 - [完整 ZIP](docs/BACKUP_RESTORE.md) 包含日记、回收站、草稿、附件、外观及摘要。合并前可预览，已有记录冲突时保留本机内容。支持指定目录定期备份。也可以导出 [JSON、Markdown、HTML 或 CSV](docs/DATA_FORMAT.md) 阅读副本。
+- 设置中可批量重命名、合并和移除标签。手动选择「查看版本更新」才会用外部浏览器打开 GitHub。
 - 目前没有云同步、自动检查更新、经过验证的外部日记导入。请查看 [路线图](ROADMAP.md)。
 
 应用没有互联网权限。数据归你，卸载前请先导出并验证备份。应用锁限制界面访问，数据库、照片和普通 ZIP 都没有额外的应用层加密。第三方输入法、相机与存储提供者有各自的隐私政策。详见 [隐私](PRIVACY.md) 与 [安全](SECURITY.md)。
@@ -51,3 +52,5 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 调试版包名带 .debug，与 io.daytrace.app 分开。Release 产物默认未签名。请在独立的空白测试设备上执行 `./gradlew :app:connectedDebugAndroidTest`。详见 [测试报告](docs/TEST_REPORT.md)、[性能记录](docs/PERFORMANCE.md) 和 [贡献指南](CONTRIBUTING.md)。
 
 按 [Apache-2.0](LICENSE) 开源。[第三方说明](NOTICE) · [架构](docs/ARCHITECTURE.md) · [更新记录](CHANGELOG.md)
+
+[资源与授权台账](docs/ASSET_REGISTER.md) · [GitHub Actions](https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml)

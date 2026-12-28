@@ -7,4 +7,8 @@
 - Local gate with optional strong biometrics, screenshot controls, light and dark themes and three interface languages.
 - ZIP preview and merge, scheduled folder backups, photo checks, JSON, Markdown, HTML and CSV exports.
 
+- Keep the first quick-entry request while the saved draft is loading. Protect drafts with a different ID.
+- Retain the calendar month and reading position across tabs. Support batch tag edits and a manual GitHub Releases link.
+- Validate ZIP member sizes and CRCs, refuse reused scheduled backup targets and verify original photo copies.
+
 See docs/PROJECT_STATUS.md for unresolved gates. No published release yet.
