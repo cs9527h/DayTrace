@@ -67,3 +67,5 @@ ZIP 先预检再合并，复核预览摘要。往返断言包括日记属性、�
 前述 b9a9a8 开头的包是中间验证包，禁止分发。Android 8.0 上实测合成 16 位 RGBA PNG（640 × 640，21173 字节，SHA-256 为 `25299988cf8ce67a9e8092f14be225eb712537142b581331dc1605b941b5159d`）。选择、保存、移除外部源文件、强停和重启后，缩略图可见，但点击原图时发生 SIGSEGV。调用栈为系统 libandroid_runtime 的 createBitmap、doDecode 和 BitmapFactory.nativeDecodeStream。之前只覆盖 8 位色的查看器测试未能发现此问题。
 
 0d267e1 将原图、缩略图以及日历图片的加载集中到受尺寸限制的软件位图请求。文件保存及另存路径不转码。1a0e6aa 增加 PhotoDecodeTest，动态生成无元数据的 16 位 RGBA PNG，验证请求配置、实际解码位图类型、尺寸和像素。旧版本构建和测试记录保留用于追溯，不视为修复版的测试结论。
+
+修复后应用代码为 0d267e1，新增测试提交 1a0e6aa。再次运行 testDebugUnitTest、assembleDebug、assembleDebugAndroidTest 全部成功。JVM / Robolectric 共 29 项，0 失败、0 跳过。新增的第 29 项直接检查 Coil 返回的软件位图为 640 × 640 且目标像素为绿色。未移除原 28 项。第二轮性能原始采样见验证包 host-performance.txt。
