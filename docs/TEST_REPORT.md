@@ -68,4 +68,42 @@ ZIP 先预检再合并，复核预览摘要。往返断言包括日记属性、�
 
 0d267e1 将原图、缩略图以及日历图片的加载集中到受尺寸限制的软件位图请求。文件保存及另存路径不转码。1a0e6aa 增加 PhotoDecodeTest，动态生成无元数据的 16 位 RGBA PNG，验证请求配置、实际解码位图类型、尺寸和像素。旧版本构建和测试记录保留用于追溯，不视为修复版的测试结论。
 
-修复后应用代码为 0d267e1，新增测试提交 1a0e6aa。再次运行 testDebugUnitTest、assembleDebug、assembleDebugAndroidTest 全部成功。JVM / Robolectric 共 29 项，0 失败、0 跳过。新增的第 29 项直接检查 Coil 返回的软件位图为 640 × 640 且目标像素为绿色。未移除原 28 项。第二轮性能原始采样见验证包 host-performance.txt。
+修复后应用代码为 0d267e1，新增测试提交 1a0e6aa。再次运行 testDebugUnitTest、assembleDebug、assembleDebugAndroidTest 全部成功。JVM / Robolectric 共 29 项，0 失败、0 跳过。新增的第 29 项直接检查 Coil 返回的软件位图为 640 × 640 且目标像素为绿色。未移除原 28 项。第二轮性能原始采样见验证包 host-1a0e6aa-performance.txt。
+
+## 原图修复包 · 0d267e1
+
+应用代码 0d267e1 经 R8 构建的 APK 为 2,429,364 字节，SHA-256 为 `dc095bcbb10ff07145206deaacce1b9ceda6ce26db3c59b106922494ba5cdb02`。assembleRelease 和 lintDebug 成功，0 错误、33 警告。v2/v3 验签、APK 大小、证书、版本和对齐检查通过。API 26 同签覆盖安装成功，从包管理器位置取回的 base.apk 与交付文件字节相同。覆盖后启动 TotalTime 7208 ms。仍为 versionCode 1，不代表跨版本迁移通过。
+
+在外部原文件已删除的前提下，用修复包打开原先触发崩溃的同一张图片。实测原图全屏、双击放大、另存与返回均成功。通过系统文件提供者另存的 PNG 与初始样本逐字节相同。使用设置中的完整备份写入 ZIP，以独立脚本验证 CRC、清单中日记与附件的摘要、引用关系和图片内容。归档内含 2 条日记、1 张图片。选回原档，应用显示 2 条重复、0 条冲突，确认合并后实际新增 0 条。此操作验证幂等性，向空库恢复及共享附件的行为另见 MediaLifecycleTest。见 [模拟器流程记录](UI_CHECKS.md#修复后的签名包复验)。
+
+## 分轮设备测试
+
+- 首轮 Android 8 Debug 设备用例通过 4 项，耗时 330.734 s。覆盖编辑、浏览、附件往返和百图压力测试。
+- 另一次 Debug 补测使用原图修复前的版本，2 项通过，耗时 1173.07 s。DeviceLockTest 通过 Android Keystore 启用密码锁，检查偏好中不含明文密码，重建 Activity 后拒绝错误密码、接受正确密码并停用。另一次重复运行的 imageIntegrityRoundTripAndSharedOwners 也通过。未验证实际生物识别硬件。上述测试与签名包人工验收分别记录。
+- 原图修复后另跑 PhotoDecodeTest，API 26 通过，10.25 s。动态生成 16 位 RGBA，检查非硬件位图、大小和像素。
+
+## 列表绘制异常
+
+在上述原图修复版再次串行运行 EditorFlowTest、JournalFlowTest 和 MediaLifecycleTest 时，编辑器已通过，第二项发生主线程异常。Compose 1.8.2 在 GlowOverscrollNode 绘制子节点时抛出 IllegalStateException，LayoutNode should be attached to an owner，进程中断，后两项未执行。单独重跑 JournalFlowTest 在 49.116 s 后通过，说明问题间歇出现。首次失败与单独复现日志均在验证包中留存。没有证据表明问题仅发生在测试环境。
+
+4fccabf 将各滚动状态绑定独立的列表组合，避免跨月历、单日、搜索复用相同的惰性布局。查询改变时仅新建结果列表状态，去掉旧结果的强制滚动请求，搜索框保持在列表之外。此项为针对绘制生命周期的防护，调用栈无法唯一证明根因。保留原断言和等待限制。发布前仍需在不同设备快速反复切换与长时间测试。
+
+## 4fccabf 回归验证
+
+离线重新构建 Debug 和 AndroidTest。testDebugUnitTest XML 逐项检查共 29 项通过，0 跳过、0 失败、0 错误。更新主机窗口实截，未放宽断言。Gradle Wrapper 使用预缓存的 8.13 发行 ZIP，先核对固定摘要，运行 `./gradlew --offline --version` 成功。编译使用同一版 Gradle CLI。工作流通过本地 actionlint 语法检查，尚未在 GitHub 运行。
+
+同一 Android 8.0 x86_64 模拟器已替换 Debug 与测试 APK。分组结果如下，日志在验证包 evidence 目录。
+
+|组别|用例|结果|总时间|日志|
+|---|---|---|---:|---|
+|原失败顺序|EditorFlowTest 后运行 JournalFlowTest|2 项通过|218.203 s|navigation-rerun.txt|
+|附件与原图|共享引用和 ZIP 恢复、100 张图片、16 位 RGBA 解码|3 项通过|44.102 s|media-rerun.txt|
+|独立复测|JournalFlowTest|1 项通过|62.401 s|navigation-repeat.txt|
+
+共 5 项不同的用例，导航用例通过两次。DeviceLockTest 已在前一版本单独跑过，这次没有把它计入。原异常未再次出现，仍需长时间重复切换验证。签名候选包构建时 assembleRelease、lintVitalRelease 和 lintDebug 成功，0 错误、33 警告。
+
+### 交付 APK 实测
+
+源码提交 4fccabf，0.1.0（1），io.daytrace.app，签名 APK 2,429,364 字节，SHA-256 为 `0232ada26720367257ac226560a39d7f0b0daf115c1bb1465f61dbd41d1a367b`。项目专用 RSA 4096 证书，APK v2 和 v3 通过。校验包名、最低和目标 API、架构、禁止权限、大小、对齐与 ZIP CRC。覆盖安装成功，设备上 base.apk 经 cmp 与交付包相同。旧日记、时间和照片都保留，原图预览、单日、搜索和新建键盘见 [本次验收](UI_CHECKS.md#交付包实测)。同版本号覆盖没有验证下一版的数据结构升级。
+
+启动模拟器时系统先后报告 com.android.systemui 和 android.process.media 无响应。二者均在安装本次签名包之前发生，保留了日志时间。界面提示点等待后恢复。低速模拟环境下，搜索返回后立即点击加号有一次没有打开编辑器，待时间轴稳定后再点正常，焦点和工具栏位置正确。此环境无法确认触摸延时，仍需真机快速操作测试。

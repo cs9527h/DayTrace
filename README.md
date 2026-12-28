@@ -10,13 +10,13 @@ A quiet offline Android journal. Tap the center plus, type a line or choose phot
 
 ## A day in the journal
 
-Android 8.0 x86_64 emulator captures show a signed build, a recovered draft after an in-place update and reboot, and the saved entry. The last image shows the earlier debug timeline. All data is synthetic. Side bars come from the emulator display override.
+Signed builds on the Android 8.0 x86_64 emulator show the calendar, a recovered draft, the timeline and a full-screen photo. The editor was captured after an earlier in-place update and reboot. The other three views use the current candidate. All data is synthetic. Side bars come from the emulator display override.
 
 <p>
-<img width="24%" src="docs/screens/api26/signed-calendar.png" alt="Calendar">
+<img width="24%" src="docs/screens/api26/final-month.png" alt="Calendar">
 <img width="24%" src="docs/screens/api26/recovered.png" alt="Editor with system keyboard">
-<img width="24%" src="docs/screens/api26/updated-day.png" alt="Saved entry">
-<img width="24%" src="docs/screens/api26/timeline.png" alt="Timeline">
+<img width="24%" src="docs/screens/api26/final-rail.png" alt="Two entries on the timeline">
+<img width="24%" src="docs/screens/api26/final-photo.png" alt="Full-screen photo">
 </p>
 
 These additional windows come from the Compose app running under Robolectric SDK 34 with native graphics and generated entries. [UI checks](docs/UI_CHECKS.md)

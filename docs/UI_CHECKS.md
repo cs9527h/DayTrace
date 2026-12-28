@@ -50,3 +50,25 @@
 [加号输入](screens/api26/photo-entry.png) → [系统文件选择](screens/api26/picker.png) → [仅含照片](screens/api26/photo-only.png) → [同日两条](screens/api26/photo-day.png) → [重启月历](screens/api26/reloaded.png) → [时间轴](screens/api26/latest-timeline.png)
 
 Android 8.0 上选择器回退至系统 OPEN_DOCUMENT。使用原创标志的 640 × 640、16 位 RGBA PNG，关闭节省空间。保存后删除选择器目录中本次生成的文件，强制停止并重新启动签名应用。月历与时间轴仍有缩略图，同日的文字记录仍在。首次全屏预览导致系统图片解码进程内原生崩溃。该包已撤下。后续验收必须验证原文件、全屏、另存后摘要和回到日记页，不能只根据缩略图推断原图可读。
+
+## 修复后的签名包复验
+
+[月历](screens/api26/current.png) → [时间轴](screens/api26/current-timeline.png) → [全屏](screens/api26/fullscreen.png) → [双击放大](screens/api26/zoom.png) → [另存](screens/api26/save-as.png) → [返回](screens/api26/after-preview.png)
+
+对照 01、05–07、10 和 13，Android 8.0 上覆盖安装后，选过的图片仍出现在 28 日的票面与时间轴。点击可进入黑底单图页，顶部显示 1 / 1 与另存入口。放大后主体居中，另存到系统下载目录后字节不变。返回时图片、文字和两条时间仍在原位置，底栏不遮挡内容。本次覆盖系统文件选择器单选，较新系统多选、拍照、不同 EXIF 方向和旋转需单独验证。
+
+[更多](screens/api26/menu.png) → [设置](screens/api26/settings.png) → [备份区域](screens/api26/backup.png) → [写入完成](screens/api26/backup-complete.png) → [导入预览](screens/api26/restore.png) → [重复合并结果](screens/api26/merged.png)
+
+对照 16–17 和 21–25，更多菜单可直接进入设置。向下滚动可看到未加密提示和数据入口。合并前有数量、重复与冲突说明及取消选项，完成后显示实际新增 0 条。尚需覆盖 SAF 权限被收回、用户中途取消与系统异常。
+
+## 英文深色模式下的导航
+
+[时间轴](screens/api26/timeline-en.png) → [详情](screens/api26/detail-en.png) → [月历](screens/api26/calendar-en.png) → [单日](screens/api26/day-en.png) → [搜索](screens/api26/search-en.png)
+
+对照 03–06 与 15。这组来自 Android 8 模拟器，原图修复版独立运行 JournalFlowTest，使用英文、深色、110% 字号和两条合成记录。月历回到时间轴后能够打开搜索，筛选框与日期范围控件可见。这组图未覆盖间歇性绘制异常，详见 [测试报告](TEST_REPORT.md#列表绘制异常)。
+
+## 交付包实测
+
+[月历](screens/api26/final-month.png) → [同日时间轴](screens/api26/final-rail.png) → [全屏原图](screens/api26/final-photo.png) → [单日与周条](screens/api26/final-single.png) → [键盘与检索结果](screens/api26/final-query.png) → [新建](screens/api26/final-editor.png)
+
+以上为 4fccabf 对应签名包在 API 26 上的实截。日期页与时间轴分别显示 09:22 的合成图片和 03:51 的文字。全屏初始空黑帧后原图显示。键盘打开时正文已聚焦，发送按钮位于键盘上方，空内容按钮禁用。搜索 Lake 命中原文。未测真机过渡帧，不能据此认定流畅度通过。

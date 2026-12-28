@@ -10,13 +10,13 @@
 
 ## 手机上怎样记录
 
-以下是 Android 8.0 x86_64 软件模拟器上的签名包实截。第一张为覆盖前的月历，第二、三张为同签安装新版并重启后继续草稿和保存。最后一张为早期 Debug 时间轴。只使用合成数据。黑边来自屏幕尺寸设置。
+以下是 Android 8.0 x86_64 模拟器上的签名包实截。从左到右为月历、恢复草稿时的快捷编辑器、同日图文时间轴和全屏原图。第二张取自较早一次同签覆盖并重启后的测试，其余为当前候选版。数据为合成样本，黑边来自模拟器屏幕设置。
 
 <p>
-<img width="24%" src="docs/screens/api26/signed-calendar.png" alt="月历">
+<img width="24%" src="docs/screens/api26/final-month.png" alt="月历">
 <img width="24%" src="docs/screens/api26/recovered.png" alt="键盘上方的快捷编辑器">
-<img width="24%" src="docs/screens/api26/updated-day.png" alt="保存后的单日页">
-<img width="24%" src="docs/screens/api26/timeline.png" alt="回到时间轴">
+<img width="24%" src="docs/screens/api26/final-rail.png" alt="同日图文时间轴">
+<img width="24%" src="docs/screens/api26/final-photo.png" alt="全屏照片">
 </p>
 
 下方为 SDK 34 Robolectric 原生图形模式运行 Compose 后的窗口图，数据由测试生成，未模拟系统键盘。[逐页核验与差异](docs/UI_CHECKS.md)
