@@ -1,0 +1,50 @@
+<img src="docs/assets/logo.svg" width="88" alt="DayTrace logo">
+
+# DayTrace · 拾光日记
+
+[简体中文](README.zh-CN.md) · 拾起时光，记录日常。
+
+A quiet offline Android journal. Tap the center plus, type a line or choose photos, then save. Pick an earlier date to write about that day. No required title, account, ads, subscriptions or tracking.
+
+**0.1.0 candidate (1).** No public APK or GitHub release is available yet. Use synthetic data to try this build and keep an independent backup. See [release gates](docs/PROJECT_STATUS.md) and [signature verification](docs/RELEASING.md).
+
+## A day in the journal
+
+Direct Android 8.0 x86_64 emulator captures from an early debug build with synthetic text. Side bars come from the emulator display override. The latest layout evenly spaces the three bottom actions.
+
+<p>
+<img width="24%" src="docs/screens/api26/calendar.png" alt="Calendar with stamp">
+<img width="24%" src="docs/screens/api26/editor-ime.png" alt="Editor with system keyboard">
+<img width="24%" src="docs/screens/api26/day.png" alt="Saved entry">
+<img width="24%" src="docs/screens/api26/timeline.png" alt="Timeline">
+</p>
+
+These additional windows come from the Compose app running under Robolectric SDK 34 with native graphics and generated entries. [UI checks](docs/UI_CHECKS.md)
+
+<p>
+<img width="24%" src="docs/screens/jvm/calendar.png" alt="Calendar">
+<img width="24%" src="docs/screens/jvm/timeline.png" alt="Timeline">
+<img width="24%" src="docs/screens/jvm/search.png" alt="Search results">
+<img width="24%" src="docs/screens/jvm/night.png" alt="Dark mode with larger text">
+</p>
+
+- Browse by day, month or timeline. Search text, filter tags and dates, revisit photos, mark favorites and restore entries from trash.
+- Save drafts locally, undo edits and add photos from the system picker or camera. Keep original bytes or choose lossy compression for new imports.
+- Choose Simplified Chinese, Traditional Chinese or English. Adjust type size, switch themes and optionally enable a PIN or password and strong biometrics.
+- Make a [complete ZIP backup](docs/BACKUP_RESTORE.md), preview merges or schedule folder backups. Export [JSON, Markdown, HTML and CSV](docs/DATA_FORMAT.md) for reading and portability.
+
+Your data stays under your control. The app has no internet permission. A screen lock limits access to the UI. The database, media and ZIP archives have no application-level encryption. Verify a backup before uninstalling. Read [privacy](PRIVACY.md) and [security](SECURITY.md). Cloud sync, update checks and verified third-party imports remain on the [roadmap](ROADMAP.md).
+
+## Build
+
+Android 8.0+ (API 26), target 36, arm64-v8a and x86_64. Set ANDROID_HOME with SDK 36 and Build Tools 36.0.0 installed. Use JDK 17.
+
+```sh
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:assembleRelease
+```
+
+Debug installs separately as io.daytrace.app.debug. Release builds default to unsigned. Run `./gradlew :app:connectedDebugAndroidTest` on an empty disposable device. See [tests](docs/TEST_REPORT.md), [performance](docs/PERFORMANCE.md), [architecture](docs/ARCHITECTURE.md) and [contributing](CONTRIBUTING.md).
+
+[Apache-2.0](LICENSE) · [Notices](NOTICE) · [Changelog](CHANGELOG.md)
