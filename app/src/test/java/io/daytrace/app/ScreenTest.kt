@@ -38,6 +38,56 @@ class ScreenTest {
         file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
     }
 
+    @Test fun manageTagsFavoritesTrashAndManualReleases() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val store = Store.get(ctx)
+        val picked = Entry(text = "去看海。", favorite = true, tags = "散步")
+        val removed = Entry(text = "雨停了。", tags = "散步")
+        runBlocking {
+            store.save(picked)
+            store.save(removed)
+            store.trash(setOf(removed.id), true)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { screen ->
+                activity = screen
+                check(screen.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0)
+            }
+            fun menu(value: String) {
+                await(hasContentDescription("更多"))
+                ui.onNodeWithContentDescription("更多").performClick()
+                ui.onNodeWithText(value).performClick()
+            }
+            menu("收藏")
+            await(hasText(picked.text))
+            ui.onNodeWithText(removed.text).assertDoesNotExist()
+            capture("favorites")
+            ui.onNodeWithContentDescription("返回").performClick()
+            menu("回收站")
+            await(hasText(removed.text))
+            capture("trash")
+            ui.onNodeWithText("全部恢复").performClick()
+            await(hasText("回收站是空的"))
+            ui.onNodeWithContentDescription("返回").performClick()
+            menu("设置")
+            ui.onNodeWithText("管理标签").performScrollTo().performClick()
+            await(hasText("#散步"))
+            ui.onNodeWithText("#散步").performClick()
+            ui.onNode(hasSetTextAction()).performTextReplacement("沿途")
+            ui.onNodeWithText("重命名").performClick()
+            await(hasText("已更新日记 · 2"))
+            ui.onNodeWithText("确定").performClick()
+            check(runBlocking { store.snapshot().editableTags() } == mapOf("沿途" to 2))
+            ui.onNodeWithText("禁止截图").performScrollTo().performClick()
+            ui.runOnIdle {
+                check(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+            }
+            ui.onNodeWithText("查看版本更新").performScrollTo().performClick()
+            val intent = org.robolectric.Shadows.shadowOf(activity).nextStartedActivity
+            check(intent.action == android.content.Intent.ACTION_VIEW && intent.dataString == RELEASES_PAGE)
+        }
+    }
+
     @Test fun journalAndEditor() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         ctx.getSharedPreferences("privacy",0).edit().putBoolean("hide",false).commit()

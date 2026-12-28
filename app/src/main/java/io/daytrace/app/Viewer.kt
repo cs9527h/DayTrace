@@ -98,13 +98,7 @@ fun Viewer(
             saving = true
             scope.launch {
                 try {
-                    withContext(Dispatchers.IO) {
-                        store.file(id).inputStream().use { input ->
-                            val output = context.contentResolver.openOutputStream(uri, "wt")
-                                ?: throw IOException("Document unavailable")
-                            output.use { input.copyTo(it) }
-                        }
-                    }
+                    store.savePhotoCopy(id, uri)
                     Toast.makeText(context, saved, Toast.LENGTH_SHORT).show()
                 } catch (e: CancellationException) {
                     throw e

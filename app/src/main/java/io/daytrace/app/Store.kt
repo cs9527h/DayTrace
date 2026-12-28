@@ -313,6 +313,28 @@ class Store internal constructor(context: Context) {
         }
     }
 
+    // A picker result is untrusted. Never open a file:// path with our own UID.
+    // Verify before truncating a destination and after the provider closes it.
+    internal suspend fun savePhotoCopy(id: String, target: Uri) = withContext(Dispatchers.IO) {
+        if (target.scheme != "content" || target.authority.isNullOrBlank())
+            throw SecurityException("Expected a document provider")
+        val expected = database {
+            rawQuery("SELECT sha FROM media WHERE id=?", arrayOf(checkId(id))).use {
+                if (!it.moveToFirst()) throw java.io.IOException("Missing photo")
+                it.getString(0)
+            }
+        }
+        val original = file(id)
+        if (original.length() !in 1..PHOTO_LIMIT || original.sha() != expected)
+            throw java.io.IOException("Original failed verification")
+        val resolver = context.contentResolver
+        val copied = original.inputStream().use { input ->
+            resolver.openOutputStream(target, "wt")?.use { input.transfer(it, PHOTO_LIMIT) }
+        }
+        if (copied != expected || resolver.openInputStream(target)?.use { it.transfer(null, PHOTO_LIMIT) } != expected)
+            throw java.io.IOException("Copy could not be verified")
+    }
+
     internal suspend fun snapshot(): Snapshot = database {
         val all = read(false)
         val draft = read(true).singleOrNull()

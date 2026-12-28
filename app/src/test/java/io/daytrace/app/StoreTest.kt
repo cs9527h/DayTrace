@@ -354,4 +354,31 @@ class StoreTest {
         assertEquals(setOf(keep, row), reopened.entries.first().toSet())
         assertArrayEquals(input.readBytes(), reopened.file(id).readBytes())
     }
+
+    @Test fun exportPhotoRejectsLocalPathsAndVerifiesBytesBeforeWrite() = runBlocking {
+        val store = Store(context)
+        val src = document("raw")
+        val bitmap = android.graphics.Bitmap.createBitmap(12,16,android.graphics.Bitmap.Config.ARGB_8888)
+        src.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)) }
+        val id = store.importPhoto(uri(src), false)
+        val dest = document("copy")
+        dest.writeText("untouched")
+        assertTrue(runCatching {
+            store.savePhotoCopy(id,android.net.Uri.fromFile(dest))
+        }.exceptionOrNull() is SecurityException)
+        assertEquals("untouched",dest.readText())
+        store.savePhotoCopy(id,uri(dest))
+        assertArrayEquals(src.readBytes(),dest.readBytes())
+        store.file(id).appendText("corrupt")
+        assertTrue(runCatching { store.savePhotoCopy(id,uri(dest)) }.isFailure)
+        assertArrayEquals(src.readBytes(),dest.readBytes())
+    }
+
+    @Test fun providerZeroLengthReadFailsWithoutSpinning() {
+        val stalled = object : java.io.InputStream() {
+            override fun read() = -1
+            override fun read(buffer: ByteArray, off: Int, len: Int) = 0
+        }
+        assertTrue(runCatching { stalled.transfer(null, 256) }.exceptionOrNull() is java.io.IOException)
+    }
 }

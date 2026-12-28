@@ -29,6 +29,7 @@ internal fun InputStream.transfer(output: OutputStream?, limit: Long): String {
     while (true) {
         val count = read(buffer)
         if (count == -1) break
+        if (count == 0) throw java.io.IOException("Provider returned no data")
         total += count
         require(total <= limit) { "File too large" }
         digest.update(buffer, 0, count)
