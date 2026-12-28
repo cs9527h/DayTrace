@@ -63,4 +63,55 @@ class EditorFlowTest {
             store.purge(setOf(fresh.id))
         }
     }
+
+    @Test fun consecutiveEntriesKeepDraftMetadataAndDoNotReuseText() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(context.packageName.endsWith(".debug"))
+        val store = Store.get(context)
+        check(runBlocking { store.draft() } == null)
+        val first = Entry()
+        val editing = mutableStateOf<Entry?>(first)
+        val saved = mutableListOf<String>()
+        ui.setContent {
+            JournalTheme(Appearance(2, 1.1f, false, false, "zh-TW")) {
+                editing.value?.let { entry ->
+                    Editor(entry, store, false, { editing.value = null }, {
+                        saved.add(entry.id)
+                        editing.value = null
+                    }, { _, _ -> error("Unexpected viewer") }, { throw it })
+                }
+            }
+        }
+        fun waitForClose() = ui.waitUntil(10_000) { ui.waitForIdle(); editing.value == null }
+        fun more() = ui.onNodeWithTag("editor.more").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("日記內文").assertIsFocused()
+        more()
+        ui.onNodeWithTag("editor.favorite").performClick()
+        more()
+        ui.onNodeWithTag("editor.close").performClick()
+        waitForClose()
+        val resumed = runBlocking { requireNotNull(store.draft()) }
+        assertEquals(first.copy(favorite = true), resumed)
+        val entries = listOf(resumed, Entry(time = first.time + 1), Entry(time = first.time + 2))
+        val lines = listOf("早安", "又下雨了", "A quiet walk")
+        entries.forEachIndexed { index, entry ->
+            ui.runOnIdle { editing.value = entry }
+            ui.onNodeWithTag("editor.save").assertIsNotEnabled()
+            ui.onNodeWithTag("editor.body").assertIsFocused().performTextInput(lines[index])
+            ui.onNodeWithTag("editor.save").assertIsDisplayed().performClick()
+            waitForClose()
+            assertEquals(index + 1, saved.size)
+        }
+        assertEquals(entries.map { it.id }, saved)
+        runBlocking {
+            assertNull(store.draft())
+            val actual = store.entries.first().associateBy { it.id }
+            entries.forEachIndexed { index, entry ->
+                assertEquals(entry.copy(text = lines[index]), actual[entry.id])
+            }
+            val ids = entries.map { it.id }.toSet()
+            store.trash(ids, true)
+            store.purge(ids)
+        }
+    }
 }

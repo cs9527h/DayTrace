@@ -18,6 +18,17 @@ private val LocalLanguage = staticCompositionLocalOf { Locale.SIMPLIFIED_CHINESE
     else -> cn
 }
 
+/** Shared optical sizes. Tap targets stay larger than the visible controls. */
+internal object JournalStyle {
+    val pageInset = 18.dp
+    val photoGap = 5.dp
+    val photoCorner = 7.dp
+    val rail = 58.dp
+    val today = Color(0xfff7b453)
+    val onToday = Color(0xff3f280c)
+    val monthAccent = Color(0xffeda246)
+}
+
 private val light = lightColorScheme(
     background = Color(0xfff3f5f4), surface = Color(0xfffffefb),
     onSurface = Color(0xff262f2c), onBackground = Color(0xff262f2c),

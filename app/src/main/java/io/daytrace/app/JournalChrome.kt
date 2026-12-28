@@ -93,11 +93,13 @@ private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose:
 
 @Composable
 internal fun DayHeader(day: LocalDate, records: List<Entry>, store: Store) {
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(16.dp)) {
-        Postage(day, records, store, Modifier.width(56.dp))
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+        .padding(horizontal = JournalStyle.pageInset, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Postage(day, records, store, Modifier.width(42.dp))
         val pattern = tr("M月d日 EEE", "M月d日 EEE", "MMM d, EEE")
-        Text(day.format(DateTimeFormatter.ofPattern(pattern, uiLocale())), Modifier.padding(start = 22.dp),
-            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+        Text(day.format(DateTimeFormatter.ofPattern(pattern, uiLocale())), Modifier.padding(start = 16.dp),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     }
 }
 

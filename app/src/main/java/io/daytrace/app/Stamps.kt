@@ -44,7 +44,7 @@ internal fun DayStamp(modifier: Modifier) {
 }
 
 /** Cut the paper edge into tiny half circles with a single cached path. */
-private fun Modifier.paper(filled: Boolean) = drawWithCache {
+private fun Modifier.paper(paperColor: Color) = drawWithCache {
     val edge = Path().apply {
         val w = size.width
         val h = size.height
@@ -63,7 +63,7 @@ private fun Modifier.paper(filled: Boolean) = drawWithCache {
     }
     onDrawBehind {
         clipRect {
-            drawPath(edge, if (filled) chalk else Color.White.copy(alpha = .34f))
+            drawPath(edge, paperColor)
         }
     }
 }
@@ -72,13 +72,17 @@ private fun Modifier.paper(filled: Boolean) = drawWithCache {
 internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifier: Modifier) {
     val filled = entries.isNotEmpty()
     val photo = entries.firstNotNullOfOrNull { it.photos.firstOrNull() }
+    var failed by remember(photo) { mutableStateOf(false) }
     val kind = ((day.toEpochDay() * 5 + day.monthValue) and 7).toInt()
     val words = arrayOf("ORCHARD", "NIGHT", "SAIL", "BLOOM", "TEA", "MORNING", "HOME", "FLIGHT")
-    Box(modifier.aspectRatio(.81f).paper(filled).padding(4.dp)) {
+    val paper = if (filled) chalk else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .55f)
+    val sketch = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .23f)
+    Box(modifier.aspectRatio(.81f).paper(paper).padding(4.dp)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val art = Modifier.fillMaxWidth().weight(1f)
-            if (photo != null) {
-                AsyncImage(localPhotoRequest(store.thumb(photo), 180), contentDescription = null, modifier = art, contentScale = ContentScale.Crop)
+            if (photo != null && !failed) {
+                AsyncImage(localPhotoRequest(store.thumb(photo), 180), contentDescription = null, modifier = art, contentScale = ContentScale.Crop,
+                    onError = { failed = true })
             } else {
                 Canvas(art) {
                     val w = size.width
@@ -95,7 +99,7 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
                             Color(0xffffe4de), Color(0xffdbeae1), Color(0xffffeabf), Color(0xffdde7ef),
                             Color(0xffc7e2f5))[kind] else Color(0x128b887e), size = Size(40f, 40f))
                         if (!filled) {
-                            val faint = Color(0x61899590)
+                            val faint = sketch
                             drawCircle(faint, 5f, pt(25, 12), style = Stroke(1f))
                             val arc = Path().apply {
                                 moveTo(1f, 29f)
@@ -163,7 +167,7 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
                 }
             }
             if (filled) {
-                Text(if (photo == null) words[kind] else "PHOTO", fontSize = 6.sp, lineHeight = 8.sp,
+                Text(if (photo == null || failed) words[kind] else "PHOTO", fontSize = 6.sp, lineHeight = 8.sp,
                     maxLines = 1, color = pine, fontWeight = FontWeight.Bold)
             } else Spacer(Modifier.height(3.dp))
         }

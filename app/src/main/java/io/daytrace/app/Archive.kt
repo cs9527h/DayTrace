@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.util.JsonReader
 import android.util.JsonToken
+import androidx.core.content.edit
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -152,11 +154,15 @@ suspend fun Store.export(uri: Uri, format: String = "zip", progress: (Int) -> Un
         val active = data.entries.filterNot { it.deleted }
         val used = active.flatMapTo(mutableSetOf()) { it.photos }
         val visible = Snapshot(active, null, data.hashes.filterKeys { it in used })
+        val update: (Int) -> Unit = { percent ->
+            ensureActive()
+            progress(percent)
+        }
         requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).buffered().use { output ->
             when (format) {
-                "zip" -> zip(data, output, progress)
+                "zip" -> zip(data, output, update)
                 "json" -> output.write(visible.json(context))
-                else -> readable(visible, output, format, progress)
+                else -> readable(visible, output, format, update)
             }
         }
         progress(100)
@@ -223,12 +229,13 @@ private fun JSONObject.parseSnapshot(): Snapshot {
 }
 
 private fun JSONObject.applyAppearance(context: Context) {
-    context.appearance().edit()
-        .putInt("dark", getInt("dark").coerceIn(0, 2))
-        .putFloat("scale", getDouble("scale").toFloat().coerceIn(0.75f, 1.75f))
-        .putBoolean("calendar", getBoolean("calendar"))
-        .putBoolean("compact", getBoolean("compact"))
-        .putString("language", getString("language")).apply()
+    context.appearance().edit {
+        putInt("dark", getInt("dark").coerceIn(0, 2))
+        putFloat("scale", getDouble("scale").toFloat().coerceIn(0.75f, 1.75f))
+        putBoolean("calendar", getBoolean("calendar"))
+        putBoolean("compact", getBoolean("compact"))
+        putString("language", getString("language"))
+    }
 }
 
 private fun JSONObject.validateAppearance() {
@@ -266,19 +273,39 @@ private suspend fun Store.process(
         // different names or files to another reader after this app reports successful validation.
         val central = ZipFile(source).use { archive ->
             require(archive.size() == memberCount)
-            val names = mutableSetOf<String>()
+            val members = mutableMapOf<String, ZipEntry>()
             val entries = archive.entries()
             while (entries.hasMoreElements()) {
                 val item = entries.nextElement()
-                require(!item.isDirectory && names.add(item.name)) { "Duplicate file" }
+                require(!item.isDirectory && members.put(item.name, item) == null) { "Duplicate file" }
+                val cap = when (item.name) {
+                    "manifest.json" -> 4096L
+                    "journal.json" -> JSON_LIMIT
+                    else -> PHOTO_LIMIT
+                }
+                require(item.size in 1..cap && item.compressedSize in 1..source.length()) {
+                    "Invalid member length"
+                }
             }
-            names
+            require(members.values.sumOf { it.size } - members.getValue("manifest.json").size <= TOTAL_LIMIT)
+            members
+        }
+        // ZipInputStream verifies the local CRC, but not a forged central directory.
+        // Compare after EOF, when DEFLATED entries have consumed their data descriptor.
+        fun checkMember(local: ZipEntry) {
+            val listed = central.getValue(local.name)
+            require(listed.crc == local.crc && listed.size == local.size &&
+                listed.compressedSize == local.compressedSize && listed.method == local.method) {
+                "Inconsistent archive member"
+            }
         }
         ZipInputStream(source.inputStream().buffered()).use { zip ->
             fun readJson(name: String, limit: Long, sha: String? = null): JSONObject {
-                require(zip.nextEntry?.name == name) { "Unknown archive layout" }
+                val local = requireNotNull(zip.nextEntry)
+                require(local.name == name) { "Unknown archive layout" }
                 val out = java.io.ByteArrayOutputStream()
                 val actual = zip.transfer(out, limit)
+                checkMember(local)
                 if (sha != null) require(sha == actual) { "Damaged journal" }
                 return strictJson(out.toByteArray())
             }
@@ -287,13 +314,15 @@ private suspend fun Store.process(
             val data = journal.parseSnapshot()
             val appearance = journal.getJSONObject("appearance").also { it.validateAppearance() }
             val preview = data.compare(snapshot(), digest)
-            require(central == data.hashes.keys.map { "images/$it" }.toSet() +
+            require(central.keys == data.hashes.keys.map { "images/$it" }.toSet() +
                 setOf("manifest.json", "journal.json")) { "File list mismatch" }
-            var left = TOTAL_LIMIT
+            var left = TOTAL_LIMIT - central.getValue("journal.json").size
             val images = mutableMapOf<String, Prepared>()
             val seen = mutableSetOf<String>()
             repeat(data.hashes.size) { index ->
-                val name = requireNotNull(zip.nextEntry).name
+                ensureActive()
+                val local = requireNotNull(zip.nextEntry)
+                val name = local.name
                 require(name.startsWith("images/"))
                 val id = checkId(name.removePrefix("images/"))
                 require(seen.add(id) && id in data.hashes) { "Unexpected file" }
@@ -301,6 +330,7 @@ private suspend fun Store.process(
                 require(zip.writeLimited(target, minOf(left, PHOTO_LIMIT)) == data.hashes[id]) {
                     "Damaged attachment"
                 }
+                checkMember(local)
                 left -= target.length()
                 val image = prepare(target, false)
                 if (expected != null) images[id] = image else {
@@ -310,6 +340,7 @@ private suspend fun Store.process(
                 progress(5 + (index + 1) * 93 / data.hashes.size)
             }
             require(zip.nextEntry == null) { "Unexpected file" }
+            ensureActive()
             val inserted = if (expected != null) {
                 merge(data, images, expected).also {
                     if (expected.emptyTarget) appearance.applyAppearance(context)

@@ -1,6 +1,12 @@
 package io.daytrace.app
 
 import android.net.Uri
+import android.content.Intent
+import android.content.ActivityNotFoundException
+import androidx.core.net.toUri
+import androidx.core.content.edit
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,7 +45,9 @@ private fun Group(name:String, content:@Composable ColumnScope.()->Unit) {
 @Composable
 private fun Setting(name:String, subtitle:String?=null, checked:Boolean?=null,
                     value:String?=null, action:()->Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick=action).heightIn(min=54.dp).padding(vertical=7.dp),
+    val control = if (checked == null) Modifier.clickable(role = Role.Button, onClick = action)
+        else Modifier.toggleable(checked, role = Role.Switch) { action() }
+    Row(Modifier.fillMaxWidth().then(control).heightIn(min=54.dp).padding(vertical=7.dp),
         verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end=10.dp)) {
             Text(name,style=MaterialTheme.typography.bodyLarge.copy(fontSize=16.sp,lineHeight=23.sp))
@@ -101,6 +109,9 @@ class Transfer : ViewModel() {
 fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->Unit,
              back:()->Unit, privacy:()->Unit, fail:(Throwable)->Unit) {
     val job:Transfer = viewModel()
+    val context = LocalContext.current
+    var tagsOpen by rememberSaveable { mutableStateOf(false) }
+    val browserError = tr("无法打开浏览器，请检查浏览器设置。","無法開啟瀏覽器，請檢查瀏覽器設定。","Could not open a browser. Check your browser settings.")
     val prefs = guard.prefs
     val backups = LocalContext.current.getSharedPreferences("backups",0)
     var revision by remember { mutableIntStateOf(0) }
@@ -136,7 +147,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         if(uri!=null) job.submit { store.schedule(uri,days,keep); applied }
     }
     fun protect(name:String,enabled:Boolean) {
-        prefs.edit().putBoolean(name,enabled).apply()
+        prefs.edit { putBoolean(name,enabled) }
         revision++
         privacy()
     }
@@ -173,6 +184,10 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                     change(config.copy(compact=!config.compact))
                 }
                 }
+                Group(tr("日记整理","日記整理","Organization")) {
+                    Setting(tr("管理标签","管理標籤","Manage tags"),
+                        tr("批量重命名、合并或移除","批次重新命名、合併或移除","Rename, merge or remove across entries")) { tagsOpen = true }
+                }
                 Group(tr("隐私保护","隱私保護","Privacy")) {
                 key(revision) {
                     Setting(tr("应用锁","應用鎖","App lock"),tr("PIN 或密码","PIN 或密碼","PIN or password"),guard.enabled) { dialog=true }
@@ -180,7 +195,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         val times = listOf(0,30,60,300)
                         Choice(tr("离开后锁定","離開後鎖定","Lock after leaving"),listOf(tr("立即","立即","Immediately"),"30 s","1 min","5 min"),
                             times.indexOf(guard.delay)) {
-                            prefs.edit().putInt("delay",times[it]).apply()
+                            prefs.edit { putInt("delay",times[it]) }
                             revision++
                         }
                         if(guard.available || guard.biometric) Setting(tr("生物识别","生物辨識","Biometrics"),checked=guard.biometric) {
@@ -221,6 +236,17 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                 Group(tr("关于拾光日记","關於拾光日記","About DayTrace")) {
                 Text("DayTrace  ${BuildConfig.VERSION_NAME}  ·  Apache-2.0",Modifier.padding(vertical=12.dp))
                 Text(tr("本地离线版，无广告、无追踪、无自动联网。","本機離線版，無廣告、無追蹤、無自動連網。","Offline. No ads, tracking or automatic network requests."),style=MaterialTheme.typography.bodySmall)
+                Setting(tr("查看版本更新","檢視版本更新","View releases"),
+                    tr("在浏览器打开 GitHub，手动核对正式版本。","在瀏覽器開啟 GitHub，手動核對正式版本。","Open GitHub in your browser to check stable releases.")) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, RELEASES_PAGE.toUri())
+                            .addCategory(Intent.CATEGORY_BROWSABLE))
+                    } catch (_: ActivityNotFoundException) {
+                        job.result = browserError
+                    } catch (_: SecurityException) {
+                        job.result = browserError
+                    }
+                }
                 Setting(tr("开源许可","開源許可","Open-source licenses"),"Apache-2.0") {
                     scope.launch {
                         try {
@@ -238,6 +264,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         }
     }
     }
+    if (tagsOpen) TagManagement(store, job, { tagsOpen=false }, fail)
     license?.let { content ->
         AlertDialog(onDismissRequest={license=null},text={
             Text(content,Modifier.verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)
@@ -284,3 +311,5 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
             confirmButton={TextButton({job.result=null;revision++}){Text(ok)}})
     }
 }
+
+internal const val RELEASES_PAGE = "https://github.com/cs9527h/DayTrace/releases"

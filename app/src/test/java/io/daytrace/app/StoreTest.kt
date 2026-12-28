@@ -289,4 +289,69 @@ class StoreTest {
         assertEquals(item,store.entries.first().single())
         assertTrue(store.verify().isEmpty())
     }
+
+    @Test fun concurrentDraftCannotSilentlyReplaceDifferentId() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val original = Entry(text = "remaining")
+        store.putDraft(original)
+        assertTrue(runCatching { store.putDraft(Entry(text = "other")) }.isFailure)
+        assertEquals(original, Store(context).draft())
+    }
+
+    @Test fun rejectCentralCrcAndSizeMismatchWithIntactLocalMembers() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val original = Entry(text = "keep")
+        store.save(original)
+        val file = document("central.zip")
+        val target = uri(file)
+        store.export(target)
+        assertEquals(1, store.preview(target).duplicates)
+        val bytes = file.readBytes()
+        val end = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val central = end.getInt(bytes.size - 6)
+        assertEquals(0x02014b50, end.getInt(central))
+        // Change just the central CRC, compressed size or original size.
+        for (position in listOf(16, 20, 24)) {
+            val mutated = bytes.clone()
+            val at = central + position
+            mutated[at] = (mutated[at].toInt() xor 1).toByte()
+            file.writeBytes(mutated)
+            assertTrue("central field $position", runCatching { store.preview(target) }.isFailure)
+        }
+        assertEquals(listOf(original), store.entries.first())
+    }
+
+    @Test fun interruptedRestoreRollsBackPublishedMediaAndRowsOnReopen() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val input = document("input.png")
+        val bitmap = android.graphics.Bitmap.createBitmap(16, 12, android.graphics.Bitmap.Config.ARGB_8888)
+        input.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        bitmap.recycle()
+        val id = store.importPhoto(uri(input), false)
+        val row = Entry(text = "restore", photos = listOf(id), zone = "Pacific/Kiritimati")
+        store.save(row)
+        val target = uri(document("with-photo.zip"))
+        store.export(target)
+        store.trash(setOf(row.id), true)
+        store.purge(setOf(row.id))
+        val keep = Entry(text = "existing")
+        store.save(keep)
+        val preview = store.preview(target)
+        context.openOrCreateDatabase("daytrace.db", 0, null).use { db ->
+            db.execSQL("""CREATE TRIGGER interrupted BEFORE INSERT ON links
+                BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+            try {
+                assertTrue(runCatching { store.restore(target, preview) }.isFailure)
+                assertTrue(store.file(id).exists())
+            } finally {
+                db.execSQL("DROP TRIGGER interrupted")
+            }
+        }
+        val reopened = Store(context)
+        assertEquals(listOf(keep), reopened.entries.first())
+        assertFalse(reopened.file(id).exists())
+        assertEquals(1, reopened.restore(target, reopened.preview(target)))
+        assertEquals(setOf(keep, row), reopened.entries.first().toSet())
+        assertArrayEquals(input.readBytes(), reopened.file(id).readBytes())
+    }
 }

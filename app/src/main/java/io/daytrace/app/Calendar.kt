@@ -3,6 +3,8 @@ package io.daytrace.app
 import android.app.DatePickerDialog
 import android.content.Context
 import android.widget.NumberPicker
+import android.view.ContextThemeWrapper
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -44,12 +46,12 @@ internal fun MonthLabel(month: YearMonth, compact: Boolean, onClick: () -> Unit)
     Row(Modifier.clip(MaterialTheme.shapes.small).clickable(onClick = onClick)
         .padding(horizontal = 5.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         if (!compact) {
-            DayStamp(Modifier.size(34.dp))
+            DayStamp(Modifier.size(32.dp))
             Spacer(Modifier.width(9.dp))
         }
         Text(monthName(month), Modifier.weight(1f, fill = false),
-            style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineLarge,
-            fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Icon(Icons.Default.ArrowDropDown, null, Modifier.size(20.dp))
     }
 }
@@ -60,7 +62,7 @@ internal fun MonthHeading(month: YearMonth, underline: Boolean = true) {
     val chinese = names[month.monthValue - 1] + "月"
     Text(tr(chinese, chinese, month.month.getDisplayName(TextStyle.FULL, uiLocale())),
         Modifier.padding(start = 15.dp, top = 8.dp, bottom = 6.dp).drawBehind {
-            if (underline) drawLine(Color(0xffeda246), Offset(0f, size.height - 1.dp.toPx()),
+            if (underline) drawLine(JournalStyle.monthAccent, Offset(0f, size.height - 1.dp.toPx()),
                 Offset(size.width, size.height - 1.dp.toPx()), 3.dp.toPx())
         }, fontWeight = FontWeight.Bold, fontSize = if (underline) 19.sp else 17.sp)
 }
@@ -69,10 +71,11 @@ internal fun MonthHeading(month: YearMonth, underline: Boolean = true) {
 internal fun DateNumber(day: LocalDate, today: LocalDate) {
     val active = today == day
     Box(Modifier.sizeIn(minWidth = 20.dp, minHeight = 20.dp)
-        .background(if (active) Color(0xfff7a22f) else Color.Transparent, CircleShape),
+        .background(if (active) JournalStyle.today else Color.Transparent, CircleShape),
         contentAlignment = Alignment.Center) {
-        Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.labelMedium,
-            color = if (active) Color(0xff3f280c) else MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = if (active) JournalStyle.onToday else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -137,7 +140,7 @@ internal fun MonthGrid(
 }
 
 @Composable
-internal fun WeekStrip(day: LocalDate, choose: (LocalDate) -> Unit) {
+internal fun WeekStrip(day: LocalDate, today: LocalDate, choose: (LocalDate) -> Unit) {
     val start = LocalDate.of(1, 1, 1).minusDays(1)
     val target = ((day.toEpochDay() - start.toEpochDay()) / 7).toInt()
     val pager = rememberPagerState(target) {
@@ -161,10 +164,18 @@ internal fun WeekStrip(day: LocalDate, choose: (LocalDate) -> Unit) {
                     contentAlignment = Alignment.Center) {
                     val colors = MaterialTheme.colorScheme
                     Box(Modifier.sizeIn(minWidth = 34.dp, minHeight = 34.dp)
-                        .background(if (active) colors.primary else Color.Transparent, CircleShape),
+                        .background(when {
+                            active -> colors.primary
+                            date == today -> JournalStyle.today
+                            else -> Color.Transparent
+                        }, CircleShape),
                         contentAlignment = Alignment.Center) {
                         Text(date.dayOfMonth.toString(), fontWeight = FontWeight.Bold,
-                            color = if (active) colors.onPrimary else colors.onSurface)
+                            color = when {
+                                active -> colors.onPrimary
+                                date == today -> JournalStyle.onToday
+                                else -> colors.onSurface
+                            })
                     }
                 }
             }
@@ -177,6 +188,11 @@ internal fun WeekStrip(day: LocalDate, choose: (LocalDate) -> Unit) {
 internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMonth) -> Unit) {
     var year by rememberSaveable { mutableIntStateOf(initial.year) }
     var month by rememberSaveable { mutableIntStateOf(initial.monthValue) }
+    // Native wheels otherwise inherit the Activity theme even if the journal is dark.
+    val wheelStyle = if (MaterialTheme.colorScheme.surface.luminance() < .5f)
+        android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar
+    val yearLabel = tr("年份", "年份", "Year")
+    val monthLabel = tr("月份", "月份", "Month")
     ModalBottomSheet(onDismissRequest = dismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
@@ -186,7 +202,8 @@ internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMo
         }
         Row(Modifier.fillMaxWidth().padding(bottom = 20.dp), horizontalArrangement = Arrangement.Center) {
             AndroidView(factory = { context ->
-                NumberPicker(context).apply {
+                NumberPicker(ContextThemeWrapper(context, wheelStyle)).apply {
+                    contentDescription = yearLabel
                     minValue = 1
                     maxValue = 9999
                     value = year
@@ -195,7 +212,8 @@ internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMo
                 }
             }, modifier = Modifier.width(136.dp).height(174.dp))
             AndroidView(factory = { context ->
-                NumberPicker(context).apply {
+                NumberPicker(ContextThemeWrapper(context, wheelStyle)).apply {
+                    contentDescription = monthLabel
                     minValue = 1
                     maxValue = 12
                     value = month

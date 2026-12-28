@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -74,11 +75,12 @@ fun Editor(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
-    val focus = remember { FocusRequester() }
+    val focus = remember(session) { FocusRequester() }
     val reveal = remember(session) { Animatable(0f) }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var options by rememberSaveable { mutableStateOf(false) }
     var discard by rememberSaveable { mutableStateOf(false) }
+    var preparingCamera by remember(session) { mutableStateOf(false) }
     var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) {
@@ -103,8 +105,8 @@ fun Editor(
         cameraUri = null
     }
 
-    BackHandler { session.finish(Finish.CLOSE) }
-    LaunchedEffect(session.completed) {
+    BackHandler { if (!preparingCamera) session.finish(Finish.CLOSE) }
+    LaunchedEffect(session, session.completed) {
         val action = session.completed
         if (action == null) {
             reveal.animateTo(1f, tween(160))
@@ -125,6 +127,7 @@ fun Editor(
     val entry = session.entry
     val colors = MaterialTheme.colorScheme
     val title = tr("写日记", "寫日記", "Write an entry")
+    val bodyLabel = tr("日记正文", "日記內文", "Entry text")
     val closeLabel = tr("返回并保留草稿", "返回並保留草稿", "Close and keep draft")
     Box(Modifier.fillMaxSize()) {
         Box(
@@ -132,7 +135,7 @@ fun Editor(
                 .background(Color.Black.copy(alpha = .5f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    onClickLabel = closeLabel, enabled = !session.busy
+                    onClickLabel = closeLabel, enabled = !session.busy && !preparingCamera
                 ) { session.finish(Finish.CLOSE) }
         )
         BoxWithConstraints(
@@ -173,15 +176,17 @@ fun Editor(
                     }
                     // Request focus only after the sheet has subcomposed its field.
                     LaunchedEffect(session) {
-                        focus.requestFocus()
-                        keyboard?.show()
+                        if (session.finishing == null && cameraUri == null && !options && !discard) {
+                            focus.requestFocus()
+                            keyboard?.show()
+                        }
                     }
                     BasicTextField(
                         value = session.body,
                         onValueChange = session::edit,
                         modifier = Modifier.fillMaxWidth().weight(1f, fill = expanded)
                             .padding(horizontal = 16.dp, vertical = if (short) 2.dp else 8.dp)
-                            .focusRequester(focus).testTag("editor.body"),
+                            .focusRequester(focus).semantics { contentDescription = bodyLabel }.testTag("editor.body"),
                         readOnly = session.finishing != null,
                         minLines = when {
                             short -> 3
@@ -191,7 +196,20 @@ fun Editor(
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                             fontSize = 18.sp, lineHeight = 28.sp, color = colors.onSurface
                         ),
-                        cursorBrush = SolidColor(colors.primary)
+                        cursorBrush = SolidColor(colors.primary),
+                        decorationBox = { field ->
+                            Box {
+                                if (session.body.text.isEmpty() && entry.photos.isEmpty()) {
+                                    Text(
+                                        tr("写下这一刻…", "寫下這一刻…", "Write about this moment…"),
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp),
+                                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.clearAndSetSemantics { }
+                                    )
+                                }
+                                field()
+                            }
+                        }
                     )
                     if (!short) {
                         val details = listOf(entry.mood, entry.weather, entry.tags).filter { it.isNotBlank() }
@@ -248,7 +266,7 @@ fun Editor(
                             Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val enabled = !session.busy && entry.photos.size < 256
+                            val enabled = !session.busy && !preparingCamera && cameraUri == null && entry.photos.size < 256
                             EditorTool(Tool.Photo, tr("选择照片", "選取相片", "Add photos"), enabled) {
                                 try {
                                     picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -257,6 +275,10 @@ fun Editor(
                                 }
                             }
                             EditorTool(Tool.Camera, tr("拍照", "拍照", "Take a photo"), enabled) {
+                                // Reserve this request before dispatching I/O. Two rapid taps
+                                // must never let one camera callback consume another file.
+                                if (preparingCamera || cameraUri != null || session.busy) return@EditorTool
+                                preparingCamera = true
                                 scope.launch {
                                     try {
                                         val uri = withContext(Dispatchers.IO) {
@@ -272,6 +294,8 @@ fun Editor(
                                     } catch (e: Exception) {
                                         cameraUri = null
                                         onError(e)
+                                    } finally {
+                                        preparingCamera = false
                                     }
                                 }
                             }
@@ -285,12 +309,12 @@ fun Editor(
                                     session.edit(prefixLines(session.body, "• "))
                                 }
                             }
-                            MoreEditorActions(session) { discard = true }
+                            MoreEditorActions(session, preparingCamera) { discard = true }
                         }
                         if (session.finishing == Finish.SAVE) {
                             CircularProgressIndicator(Modifier.padding(14.dp).size(20.dp), strokeWidth = 2.dp)
                         } else {
-                            EditorTool(Tool.Save, tr("保存", "儲存", "Save"), session.canSave && !session.busy) {
+                            EditorTool(Tool.Save, tr("保存", "儲存", "Save"), session.canSave && !session.busy && !preparingCamera) {
                                 session.finish(Finish.SAVE)
                             }
                         }
@@ -391,10 +415,10 @@ private fun Formatting(session: EditorSession) {
 }
 
 @Composable
-private fun MoreEditorActions(session: EditorSession, onDiscard: () -> Unit) {
+private fun MoreEditorActions(session: EditorSession, preparingCamera: Boolean, onDiscard: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }, enabled = !session.busy, modifier = Modifier.testTag("editor.more")) {
+        IconButton(onClick = { open = true }, enabled = !session.busy && !preparingCamera, modifier = Modifier.testTag("editor.more")) {
             Icon(Icons.Default.MoreVert, tr("更多", "更多", "More"), tint = MaterialTheme.colorScheme.primary)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -411,7 +435,8 @@ private fun MoreEditorActions(session: EditorSession, onDiscard: () -> Unit) {
             val favorite = session.entry.favorite
             DropdownMenuItem(
                 text = { Text(if (favorite) tr("取消收藏", "取消收藏", "Unfavorite") else tr("收藏", "收藏", "Favorite")) },
-                onClick = { open = false; session.update(session.entry.copy(favorite = !favorite)) }
+                onClick = { open = false; session.update(session.entry.copy(favorite = !favorite)) },
+                modifier = Modifier.testTag("editor.favorite")
             )
             DropdownMenuItem(
                 text = { Text(tr("放弃草稿", "放棄草稿", "Discard draft"), color = MaterialTheme.colorScheme.error) },

@@ -126,6 +126,11 @@ private fun SQLiteDatabase.read(draft: Boolean): List<Entry> {
 private fun SQLiteDatabase.write(entry: Entry, draft: Boolean) {
     entry.validate(draft)
     val slot = if (draft) "draft" else entry.id
+    if (draft) {
+        rawQuery("SELECT id FROM records WHERE slot='draft'", null).use { current ->
+            check(!current.moveToFirst() || current.getString(0) == entry.id) { "Another draft exists" }
+        }
+    }
     delete("records", "slot=?", arrayOf(slot))
     execSQL("INSERT INTO records VALUES (?,?,?,?,?,?,?,?,?,?)", arrayOf<Any>(
         slot, entry.id, entry.time, entry.text, entry.tags, entry.mood, entry.weather,
@@ -225,6 +230,35 @@ class Store internal constructor(context: Context) {
         revision.value += 1
     }
 
+    internal suspend fun replaceTag(old: String, replacement: String, expected: Int): Int = database {
+        require(expected >= 0 && old != replacement)
+        require(Entry(tags = old).tagList() == listOf(old))
+        require(replacement.isEmpty() || Entry(tags = replacement).tagList() == listOf(replacement))
+        val changed = transaction {
+            // Collect only metadata before updating. Never mutate an open cursor's result set.
+            val updates = mutableMapOf<String, String>()
+            rawQuery("""SELECT slot,tags FROM records WHERE deleted=0 AND slot!='draft'
+                AND slot NOT IN (SELECT id FROM records WHERE slot='draft') AND tags!=''""", null).use { c ->
+                while (c.moveToNext()) {
+                    val slot = c.getString(0)
+                    val tags = Entry(id = slot, tags = c.getString(1)).tagList()
+                    if (old !in tags) continue
+                    val merged = tags.map { if (it == old) replacement else it }
+                        .filter(String::isNotEmpty).distinct().joinToString(" ")
+                    require(merged.toByteArray().size <= 8192) { "Tags too long" }
+                    updates[slot] = merged
+                }
+            }
+            check(updates.size == expected) { "Tag selection changed" }
+            updates.forEach { (slot, tags) ->
+                execSQL("UPDATE records SET tags=? WHERE slot=?", arrayOf(tags, slot))
+            }
+            updates.size
+        }
+        if (changed != 0) revision.value += 1
+        changed
+    }
+
     suspend fun trash(ids: Set<String>, deleted: Boolean) = database {
         transaction {
             ids.forEach {
@@ -283,7 +317,9 @@ class Store internal constructor(context: Context) {
         val all = read(false)
         val draft = read(true).singleOrNull()
         val used = (all + listOfNotNull(draft)).flatMapTo(mutableSetOf()) { it.photos }
-        Snapshot(all, draft, hashes().filterKeys { it in used })
+        val linked = hashes().filterKeys { it in used }
+        check(linked.keys == used) { "Missing attachment metadata" }
+        Snapshot(all, draft, linked)
     }
 
     suspend fun verify(): List<String> = withContext(Dispatchers.IO) {

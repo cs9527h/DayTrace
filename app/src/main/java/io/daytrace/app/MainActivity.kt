@@ -53,7 +53,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         val previous = session.stopped
-        if (guard.enabled && previous != null && SystemClock.elapsedRealtime()-previous >= guard.delay*1000L)
+        if (lockDue(guard.enabled, previous, SystemClock.elapsedRealtime(), guard.delay))
             session.locked = true
         session.stopped = null
         secure()
@@ -79,7 +79,13 @@ class MainActivity : FragmentActivity() {
                     secure()
                 }
                 Surface(Modifier.fillMaxSize()) {
-                    if (session.locked) Unlock(guard) { session.locked = false }
+                    if (session.locked) Unlock(guard) {
+                        // A late biometric or password callback must not unlock a stopped app.
+                        if (session.stopped == null && !isFinishing && !isDestroyed &&
+                            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                            session.locked = false
+                        }
+                    }
                     else holder.SaveableStateProvider("journal") {
                         Diary(session, store, guard, config, {
                             it.write(prefs)
@@ -104,24 +110,21 @@ private fun Diary(
     val entries by remember(retry) { store.entries.catch { fail(it) } }.collectAsState(null)
     var draft by remember { mutableStateOf<Entry?>(null) }
     var conflict by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(false) }
-    fun readDraft(then:(Entry?)->Unit = {}) {
-        if (loading) return
-        loading = true
-        scope.launch {
-            try { draft = store.draft(); then(draft) }
-            catch (e:Exception) { fail(e) }
-            finally { loading = false }
-        }
+    val drafts = remember(store, scope) {
+        DraftGate(scope, store::draft, { draft = it }, fail)
     }
-    LaunchedEffect(retry) { readDraft() }
+    LaunchedEffect(retry) { drafts.read() }
     val view:(List<String>,Int)->Unit = { ids, index -> session.viewer = ids to index }
     val pages = rememberSaveableStateHolder()
     Box(Modifier.fillMaxSize()) {
         if (entries != null) pages.SaveableStateProvider("timeline") {
             Journal(entries!!, store, appearance.calendar, draft != null,
-                { time -> readDraft { session.editing = it ?: Entry(time=time) } },
-                { entry -> readDraft {
+                { time -> drafts.read {
+                    if (!session.settings && session.editing == null && session.viewer == null)
+                        session.editing = it ?: Entry(time=time)
+                } },
+                { entry -> drafts.read {
+                    if (session.settings || session.editing != null || session.viewer != null) return@read
                     if (it != null && it.id != entry.id) conflict = true
                     else session.editing = it ?: entry
                 } },
@@ -130,11 +133,11 @@ private fun Diary(
         if (session.settings) Settings(store,guard,appearance,change,{
             session.settings = false
             reload()
-            readDraft()
+            drafts.read()
         },privacy,fail)
         session.editing?.let { initial ->
             Editor(initial,store,appearance.compact,
-                { session.editing = null; readDraft() },
+                { session.editing = null; drafts.read() },
                 { session.editing = null; draft = null },view,fail)
         }
         session.viewer?.let { Viewer(it.first,it.second,store,{ session.viewer=null },fail) }

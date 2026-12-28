@@ -51,6 +51,7 @@ internal class EditorSession(
     var draftWritten by mutableStateOf(false)
         private set
 
+    private val initialTime = initial.time
     private var changed = false
     private var writing = false
     private var pending = false
@@ -72,7 +73,7 @@ internal class EditorSession(
     }
 
     fun edit(value: TextFieldValue) {
-        if (finishing != null) return
+        if (finishing != null || value == body) return
         if (body.text != value.text) {
             if (body.composition == null || undo.isEmpty()) rememberText(undo)
             redo.clear()
@@ -105,9 +106,13 @@ internal class EditorSession(
     }
 
     fun attach(uris: List<Uri>, compact: Boolean, onComplete: () -> Unit = {}) {
-        if (busy || uris.isEmpty()) return
+        if (busy || uris.isEmpty()) {
+            onComplete()
+            return
+        }
         if (uris.size + entry.photos.size > 256) {
             error = IllegalArgumentException("At most 256 photos per entry")
+            onComplete()
             return
         }
         importing = 1 to uris.size
@@ -160,7 +165,7 @@ internal class EditorSession(
                             Finish.DISCARD -> store.putDraft(null)
                             Finish.CLOSE -> if (changed) {
                                 store.putDraft(snapshot.takeIf {
-                                    canSave || it.tags.isNotBlank() ||
+                                    canSave || it.favorite || it.time != initialTime || it.tags.isNotBlank() ||
                                         it.mood.isNotBlank() || it.weather.isNotBlank()
                                 })
                             }

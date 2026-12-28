@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import androidx.exifinterface.media.ExifInterface
+import androidx.core.graphics.scale
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -85,9 +86,9 @@ internal fun prepare(input: File, compact: Boolean): Prepared {
     val thumbnail = File(input.path + ".thumb")
     try {
         if (compact) upright.jpeg(original, 90)
-        val scale = minOf(1f, 480f / maxOf(upright.width, upright.height))
-        val small = Bitmap.createScaledBitmap(upright, maxOf(1, (upright.width * scale).toInt()),
-            maxOf(1, (upright.height * scale).toInt()), true)
+        val ratio = minOf(1f, 480f / maxOf(upright.width, upright.height))
+        val small = upright.scale(maxOf(1, (upright.width * ratio).toInt()),
+            maxOf(1, (upright.height * ratio).toInt()), true)
         try {
             small.jpeg(thumbnail, 83)
         } finally {
