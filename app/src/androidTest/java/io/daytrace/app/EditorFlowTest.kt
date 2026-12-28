@@ -46,7 +46,7 @@ class EditorFlowTest {
         ui.onNodeWithTag("editor.collapse").performClick()
         ui.onNodeWithTag("editor.more").performScrollTo().performClick()
         ui.onNodeWithTag("editor.close").performClick()
-        ui.waitUntil(10_000) { editing.value == null }
+        ui.waitUntil(10_000) { ui.waitForIdle(); editing.value == null }
         assertFalse(saved)
         val draft = runBlocking { requireNotNull(store.draft()) }
         assertEquals("River", draft.text)
@@ -54,7 +54,7 @@ class EditorFlowTest {
         ui.runOnIdle { editing.value = draft }
         ui.onNodeWithTag("editor.body").assertTextEquals("River").performTextInput(" bank")
         ui.onNodeWithTag("editor.save").performClick()
-        ui.waitUntil(10_000) { editing.value == null }
+        ui.waitUntil(10_000) { ui.waitForIdle(); editing.value == null }
         assertTrue(saved)
         runBlocking {
             assertNull(store.draft())

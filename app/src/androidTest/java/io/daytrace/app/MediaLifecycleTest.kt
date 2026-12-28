@@ -18,6 +18,12 @@ import java.util.UUID
 /** Run on a disposable emulator. No shared storage or real photos required. */
 @RunWith(AndroidJUnit4::class)
 class MediaLifecycleTest {
+    @org.junit.Before fun attachProvider() {
+        check(context.packageName.endsWith(".debug"))
+        val info = requireNotNull(context.packageManager.resolveContentProvider(
+            "${context.packageName}.files",android.content.pm.PackageManager.GET_META_DATA))
+        FileProvider().attachInfo(context,info)
+    }
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
     private fun uri(file: File) = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
     private fun picture(index: Int): File {

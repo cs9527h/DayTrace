@@ -118,7 +118,10 @@ fun Journal(
     val filter = { indexEntries(entries, page, reviewDay, today, period, search, tag, from, to) }
     val index by key(page) {
         produceState<JournalIndex?>(null, entries, page, reviewDay, today, period, search, tag, from, to) {
-            if (page == Section.Search && search.isNotBlank()) delay(110)
+            if (page == Section.Search) {
+                subpage.requestScrollToItem(0)
+                if (search.isNotBlank()) delay(100)
+            }
             val old = value
             val (next, added) = withContext(Dispatchers.Default) {
                 val next = filter()
@@ -142,6 +145,7 @@ fun Journal(
             }
         }
     }
+    val emptySearch = page == Section.Search && search.isBlank() && tag.isBlank() && from == null && to == null
     val days = index?.days.orEmpty()
     val rows = index?.rows.orEmpty()
     val dayEntries = days[selected].orEmpty()
@@ -293,6 +297,17 @@ fun Journal(
                                 Text(tr("清空回收站", "清空回收筒", "Empty trash"), color = MaterialTheme.colorScheme.error)
                             }
                         }
+                    }
+                    if (emptySearch) {
+                        item("hint") {
+                            Column(Modifier.fillMaxWidth().padding(top=68.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.Search, null,Modifier.size(36.dp),tint=MaterialTheme.colorScheme.outline)
+                                Spacer(Modifier.height(12.dp))
+                                Text(tr("输入关键词，或选择日期与标签","輸入關鍵詞，或選擇日期與標籤","Enter a word or choose a filter"),
+                                    style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        return@LazyColumn
                     }
                     if (index != null && groups.isEmpty()) item("empty") {
                         Column(Modifier.fillMaxWidth().padding(top = if (page == Section.Home) 96.dp else 32.dp),
@@ -522,7 +537,14 @@ private fun SearchBarFields(
         Modifier.fillMaxWidth().padding(horizontal = 18.dp).focusRequester(focus),
         placeholder = { Text(tr("搜索日记、标签、心情…", "搜尋日記、標籤、心情…", "Search entries, tags, moods…")) },
         singleLine = true,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(28.dp),
+        colors=OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor=MaterialTheme.colorScheme.surface,
+            focusedContainerColor=MaterialTheme.colorScheme.surface,
+            unfocusedBorderColor=Color.Transparent,
+            focusedBorderColor=Color.Transparent
+        ),
+        leadingIcon = { Icon(Icons.Default.Search,null) },
         trailingIcon = {
             if (search.isNotEmpty()) IconButton(onClick = { setSearch("") }) {
                 Icon(Icons.Default.Close, tr("清除", "清除", "Clear"))

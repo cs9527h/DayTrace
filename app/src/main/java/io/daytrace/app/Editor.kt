@@ -104,10 +104,6 @@ fun Editor(
     }
 
     BackHandler { session.finish(Finish.CLOSE) }
-    LaunchedEffect(session) {
-        focus.requestFocus()
-        keyboard?.show()
-    }
     LaunchedEffect(session.completed) {
         val action = session.completed
         if (action == null) {
@@ -174,6 +170,11 @@ fun Editor(
                                 tint = colors.onSurfaceVariant
                             ) { expanded = !expanded }
                         }
+                    }
+                    // Request focus only after the sheet has subcomposed its field.
+                    LaunchedEffect(session) {
+                        focus.requestFocus()
+                        keyboard?.show()
                     }
                     BasicTextField(
                         value = session.body,

@@ -47,7 +47,8 @@ class JournalFlowTest {
         ui.onNodeWithText("Cancel").performClick()
         val day = "$now · Show day · 1"
         ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(day).fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithContentDescription(day).performScrollTo().performClick()
+        ui.onNodeWithContentDescription(day).performScrollTo().assertIsDisplayed().performClick()
+        ui.waitForIdle()
         awaitText("River walk")
         ui.onNodeWithContentDescription("New entry").assertIsDisplayed()
         ui.onNodeWithContentDescription("Back").performClick()

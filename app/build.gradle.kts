@@ -29,6 +29,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    sourceSets["test"].java.srcDir("src/androidTest/java")
     testOptions { unitTests.isIncludeAndroidResources = true }
     lint { abortOnError = true }
 }
