@@ -29,3 +29,5 @@ sha256sum --check SHA256SUMS.txt
 ```
 
 只在核对通过后手动确认安装。签名不匹配时停止操作，保留现有数据。
+
+也可在源码根目录运行 `scripts/verify-apk.sh /path/to/DayTrace-v0.1.0.apk`。同时检查证书固定指纹、v2、16 KiB ZIP 对齐、核心权限、ABI、包名、版本信息、APK 完整性与体积。此脚本依赖 Build Tools 36.0.0、GNU coreutils 和 Python 3。校验摘要须另外通过可信渠道获得。

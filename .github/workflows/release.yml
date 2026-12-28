@@ -45,6 +45,7 @@ jobs:
           CERT_SHA256: ${{ vars.CERT_SHA256 }}
         run: |
           scripts/sign.sh incoming/app-release-unsigned.apk dist
+          scripts/verify-apk.sh dist/DayTrace-v0.1.0.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: signed-candidate
