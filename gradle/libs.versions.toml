@@ -19,7 +19,7 @@ runtime = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref
 viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 coil = "io.coil-kt:coil-compose:2.7.0"
 exif = "androidx.exifinterface:exifinterface:1.4.1"
-document = "androidx.documentfile:documentfile:1.0.1"
+document = "androidx.documentfile:documentfile:1.1.0"
 work = "androidx.work:work-runtime-ktx:2.10.1"
 coroutines = "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"
 junit = "junit:junit:4.13.2"
