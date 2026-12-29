@@ -15,10 +15,21 @@ fetch() {
         return
     fi
     mkdir -p "$root/$version"
-    curl --fail --silent --show-error --retry 3 --retry-max-time 150 --max-time 120 \
-        "https://repo.maven.apache.org/maven2/$group/$path" --output "$tmp/part"
-    printf '%s  %s\n' "$expected" "$tmp/part" | sha256sum --check -
-    mv "$tmp/part" "$root/$path"
+    # Central may redirect binary downloads or rate-limit a runner. Never
+    # move a redirect body or a partial response into the local repository.
+    local host
+    for host in repo.maven.apache.org maven-central.storage-download.googleapis.com repo1.maven.org; do
+        if curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error \
+            --retry 2 --retry-max-time 90 --max-time 120 --output "$tmp/part" \
+            --write-out "$host %{response_code} %{size_download} bytes\n" \
+            "https://$host/maven2/$group/$path" &&
+            printf '%s  %s\n' "$expected" "$tmp/part" | sha256sum --check -; then
+            mv "$tmp/part" "$root/$path"
+            return
+        fi
+    done
+    echo "Cannot verify $path" >&2
+    return 1
 }
 
 fetch 14-robolectric-10818077-i7 pom 66fd972dda30382c94afc84414cdb62bfdd7a43ddd558ccda0f04a92ab9aea1a
