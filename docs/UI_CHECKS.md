@@ -6,15 +6,28 @@
 - **窗口** 为 Robolectric API 34 原生图形模式下 MainActivity 的 decorView 绘制。无系统栏和真实软键盘，支持检查同一提交的 Compose 排版。窗口样本见 [ScreenTest](../app/src/test/java/io/daytrace/app/ScreenTest.kt)，运行后输出在 app/build/reports/screens。
 - **待测** 为代码已有路径但缺少相应设备证据。无入口表示当前范围未实现。不可据此表推断动作耗时或所有机型均通过。
 
-## 本次签名候选 90b8eff
+## 本次签名候选 abebef8
 
-API 26 x86_64、240 dpi、系统输入法、浅色。照片为项目图标合成样本，文字由测试输入。照片另存、ZIP、应用锁和深色模式的早期设备图仍按历史版本标记，本轮未在签名包逐一重拍。
+Android 8 系统为浅色，应用独立选择深色。旧包只改变系统键亮度，系统导航背景仍偏白。修复后按应用主题设置 AndroidX EdgeToEdge 的背景及图标亮度。对[旧深色](screens/api26/prebar-night-month.png)、[新深色](screens/api26/rc-night-month.png)和[新浅色](screens/api26/rc-month.png)运行回归。三键中最低实测比值分别为 1.20、14.81、6.03，阈值 3。仅适用于此模拟器的三键布局，不代表手势导航或 TalkBack 已验收。
+
+使用 Python 3 和 Pillow，在仓库根目录执行以下命令。旧包的 dark 检查预期失败。
+
+```sh
+python3 scripts/check-navigation.py dark docs/screens/api26/rc-night-month.png
+python3 scripts/check-navigation.py light docs/screens/api26/rc-month.png
+```
+
+从深色月历第一次打开[昨日记录](screens/api26/rc-dark-day.png)，再用浅色简体中文复测以下主路径。下表 rc 图片均已更新为 abebef8。以下补充图保留自系统栏调整前的 90b8eff 签名包。[繁体中文](screens/api26/prebar-tw.png)、[锁设置](screens/api26/prebar-lock.png)、[备份回读](screens/api26/prebar-backup-end.png)、[预览](screens/api26/prebar-restore.png)、[重复合并](screens/api26/prebar-merged.png)、[照片完整性](screens/api26/prebar-integrity.png)。
+
+## 单日与快记路径
+
+API 26 x86_64、240 dpi、系统输入法、浅色。照片为项目图标合成样本，文字由测试输入。历史截图按版本标记。
 
 |动作|实测结果|仍需确认|
 |---|---|---|
 |打开[月历](screens/api26/rc-month.png)，选有两篇的昨天|[第一次进入](screens/api26/rc-day.png)可见两条时间和内容。被选日期与今天分色，日期轨不遮正文|异常版本 f80e288 首次显示空白，旧证据留在验收包 before。需在真机继续复测|
 |点照片并关闭|[预览](screens/api26/rc-photo.png)保留比例，单图可回到当天。缩略格使用裁剪|系统相册多选和厂商 HEIC 解码|
-|回时间轴，点加号，输入并保存|[系统键盘](screens/api26/rc-write.png)上方可见正文、工具与发送键。[保存后](screens/api26/rc-saved.png)当天两条同组，前一天的原图和旧记录仍在|软件模拟器有明显延迟，不能证明真实输入速度或动画流畅|
+|回时间轴，点加号，输入并保存|[系统键盘](screens/api26/rc-write.png)上方可见正文、工具与发送键。[保存后](screens/api26/rc-saved.png)当天多条同组，前一天的原图和旧记录仍在|软件模拟器有明显延迟，不能证明真实输入速度或动画流畅|
 |输入关键词|[搜索](screens/api26/rc-results.png)显示匹配项，键盘未盖住结果首行|大字体、候选栏切换及第三方输入法|
 |打开更多、设置、管理标签|[设置](screens/api26/rc-settings.png)中找到[标签管理](screens/api26/rc-tags.png)，不占用常驻导航。批量更改由主机回归覆盖|超长标签和屏幕阅读器|
 |三轮强停和切回后重进|[再次点昨天](screens/api26/rc-after-cold.png)，核对旧文字和旧照片。切换周条，复查今天刚保存的文字|后台长期回收、密集点击、真实满盘|

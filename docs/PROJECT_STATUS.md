@@ -1,12 +1,12 @@
 # 拾光日记 0.1.0 (1) · 候选交接
 
-[公开 main](https://github.com/cs9527h/DayTrace/tree/main) 的本轮应用提交为 [90b8eff](https://github.com/cs9527h/DayTrace/commit/90b8eff59e7290ea6d9488bccdf243fad93353a4)。最新交接提交可用 `git log -1 --oneline -- docs/PROJECT_STATUS.md` 获取。文档、截图更新不改变构建输入。未打发布标签，未建立 Release 或草稿。正式发布须等项目所有者明确确认。
+[公开 main](https://github.com/cs9527h/DayTrace/tree/main) 的本轮应用提交为 [abebef8](https://github.com/cs9527h/DayTrace/commit/abebef8fba2aaf899474bbfd7334fbeb527f9e58)。最新交接提交可用 `git log -1 --oneline -- docs/PROJECT_STATUS.md` 获取。文档、截图更新不改变构建输入。未打发布标签，未建立 Release 或草稿。正式发布须等项目所有者明确确认。
 
 ## 构建与校验
 
-- io.daytrace.app，Android 8.0（API 26）至目标 SDK 36，arm64-v8a、x86_64。DayTrace-v0.1.0.apk 为 2,445,748 字节，SHA-256 为 `ff778e23682c223529ef1718af4118e23f0fa25aa771318331721e6956bfae7e`。
+- io.daytrace.app，Android 8.0（API 26）至目标 SDK 36，arm64-v8a、x86_64。DayTrace-v0.1.0.apk 为 2,445,748 字节，SHA-256 为 `a50ad70fc3a28765d9e59c316de9b531ec9c49be6ba2fdeea2036e28e0b0460d`。
 - 既有 RSA-4096 证书，v2、v3 签名均通过。证书 SHA-256 为 `fd92fda4bcea233677ab8b9efe2debe4634ef43f8e9c0cd8ddbf390c3d303ef9`。参见 [安装](INSTALL.md) 与 [签名恢复步骤](RELEASING.md)。
-- [远程 CI](https://github.com/cs9527h/DayTrace/actions/runs/52425786407) 的构建及两个模拟器任务通过。API 26 和 API 36 各 10 项 Debug 测试。主机 JVM/Robolectric 47 项通过。Lint 0 错误、23 警告。[测试明细](TEST_REPORT.md)、[视觉核验](UI_CHECKS.md) 和 [性能样本](PERFORMANCE.md) 分别区分版本和环境。
+- [远程 CI](https://github.com/cs9527h/DayTrace/actions/runs/52427552804) 的构建及两个模拟器任务通过。API 26 和 API 36 各 10 项 Debug 测试。主机 JVM/Robolectric 47 项通过。Lint 0 错误、23 警告。[测试明细](TEST_REPORT.md)、[视觉核验](UI_CHECKS.md) 和 [性能样本](PERFORMANCE.md) 分别区分版本和环境。
 - 保留单模块 Kotlin、Compose 和 SQLiteOpenHelper v1。事务、外键、串行写入、Flow 刷新。原图在应用私有目录，ZIP 可迁移。SharedPreferences 存偏好，WorkManager 按授权调度。Keystore 支持应用锁。数据库、照片、普通 ZIP 均未做应用层加密。
 
 ## 已实现
@@ -18,6 +18,7 @@
 
 ## 本轮修改
 
+- 处理 Android 8 设备浅色、应用深色时系统三键栏对比不足的问题，保持图标亮度和底色同步。新增 scripts/check-navigation.py 和签名包实测，见 [视觉核验](UI_CHECKS.md)。
 - 复现并修正冷启动首次打开单日只见日期的现象。单日独立布局直接观察浏览索引。API 26 签名包覆盖后核验文字和原图，再次强停重开后复查。
 
 - 保留首次点击意图，改善快速连续记录、草稿恢复与输入焦点。调整月历、时间轴层级和照片留白，复用浏览索引，保留阅读位置。搜索输入框与结果列表分离。标签管理用全高页面，确认影响数后可批量重命名、合并或移除，避开回收站与正在编辑的记录。
