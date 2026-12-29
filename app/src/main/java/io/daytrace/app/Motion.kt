@@ -50,7 +50,7 @@ internal fun arrival(from: Place, to: Place): Arrival = when {
 private class History(var last: Place)
 
 @Composable
-internal fun pageMotion(place: Place): Modifier {
+internal fun Modifier.pageMotion(place: Place): Modifier {
     val history = remember { History(place) }
     val spec = remember(place) { arrival(history.last, place) }
     SideEffect { history.last = place }
@@ -58,7 +58,7 @@ internal fun pageMotion(place: Place): Modifier {
     LaunchedEffect(progress) {
         if (spec != Arrival.Still) progress.animateTo(1f, tween(spec.duration, easing = Motion.Ease))
     }
-    return Modifier.graphicsLayer {
+    return graphicsLayer {
         val left = 1f - progress.value
         translationX = spec.x.dp.toPx() * left
         translationY = spec.y.dp.toPx() * left

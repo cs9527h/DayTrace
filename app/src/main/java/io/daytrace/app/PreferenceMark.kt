@@ -22,11 +22,11 @@ internal enum class PreferenceMark {
 
 /** Original marks on a 24-unit grid. Decorative only; the row supplies the accessible label. */
 @Composable
-internal fun PreferenceIcon(mark: PreferenceMark, modifier: Modifier = Modifier.size(22.dp)) {
+internal fun PreferenceIcon(mark: PreferenceMark, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val ink = if (mark == PreferenceMark.Next) colors.outline else colors.primary
     val accent = colors.tertiary
-    Canvas(modifier) {
+    Canvas(modifier.size(22.dp)) {
         val line = Stroke(1.65f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         fun point(x: Int, y: Int) = Offset(x.toFloat(), y.toFloat())
         fun path(block: Path.() -> Unit) = drawPath(Path().apply(block), ink, style = line)

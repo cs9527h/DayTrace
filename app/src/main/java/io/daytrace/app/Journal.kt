@@ -192,7 +192,7 @@ fun Journal(
     }
     val collapsed by remember(state) { derivedStateOf { state.firstVisibleItemIndex > 0 } }
     if (picking) MonthSheet(visibleMonth, { picking = false }, ::jump)
-    val motion = pageMotion(Place(page, selected.takeIf { dayOpen }, detail != null))
+    val motion = Modifier.pageMotion(Place(page, selected.takeIf { dayOpen }, detail != null))
     if (detail != null) {
         Box(Modifier.fillMaxSize().then(motion)) {
             DetailPage(detail, store, { back() }, { onEdit(detail) },
