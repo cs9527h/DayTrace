@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.*
@@ -16,7 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
+import androidx.compose.ui.graphics.toArgb
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.*
@@ -71,13 +72,17 @@ class MainActivity : FragmentActivity() {
             var config by remember { mutableStateOf(Appearance(prefs)) }
             val holder = rememberSaveableStateHolder()
             JournalTheme(config) { dark ->
-                SideEffect {
-                    WindowCompat.getInsetsController(window,window.decorView).apply {
-                        isAppearanceLightStatusBars = !dark
-                        isAppearanceLightNavigationBars = !dark
-                    }
-                    secure()
+                // API 26–28 draws a navigation scrim. Set its color and icon
+                // brightness together when the journal overrides system night mode.
+                val bar = MaterialTheme.colorScheme.background.toArgb()
+                DisposableEffect(dark, bar) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.auto(0, 0) { dark },
+                        navigationBarStyle = SystemBarStyle.auto(bar, bar) { dark }
+                    )
+                    onDispose { }
                 }
+                SideEffect { secure() }
                 Surface(Modifier.fillMaxSize()) {
                     if (session.locked) Unlock(guard) {
                         // A late biometric or password callback must not unlock a stopped app.
