@@ -167,6 +167,52 @@ class ScreenTest {
         }
     }
 
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h540dp-port-xhdpi")
+    fun narrowEditorKeepsFocusAndText() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity = it }
+            await(hasContentDescription("新建日记"))
+            capture("empty")
+            ui.onNodeWithContentDescription("新建日记").performClick()
+            await(hasTestTag("editor.body"))
+            val text = "黄昏的路上，梧桐叶落在自行车篮里。".repeat(80)
+            ui.onNodeWithTag("editor.body").assertIsFocused().performTextInput(text)
+            for (label in listOf("展开", "收起")) {
+                ui.onNodeWithContentDescription(label).performClick()
+                ui.onNodeWithTag("editor.body").assertIsFocused().assertTextEquals(text)
+                ui.onNodeWithTag("editor.save").assertIsDisplayed().assertIsEnabled()
+            }
+            capture("narrow")
+        }
+    }
+
+    @Test fun mixedDatesAndShortEntries() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = Store.get(context)
+        val day = LocalDate.now()
+        val lines = listOf("雨停了。", "路过花店，买了一把小雏菊。", "午后在窗边看了两页书，没过多久就睡着了。", "天台上风很大，远处有几盏灯。", "海风有一点咸。")
+        runBlocking {
+            lines.forEachIndexed { index, line ->
+                val date = when (index) {
+                    in 0..2 -> day
+                    3 -> day.minusDays(1)
+                    else -> day.minusMonths(1)
+                }
+                val instant = date.atTime(19 - index, 23).atZone(ZoneId.systemDefault()).toInstant()
+                store.save(Entry(time = instant.toEpochMilli(), text = line, favorite = index == 1,
+                    tags = if (index % 2 == 0) "散步" else "在家"))
+            }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity = it }
+            await(hasContentDescription("时间轴"))
+            ui.onNodeWithContentDescription("时间轴").performClick()
+            await(hasText(lines[0]))
+            lines.take(3).forEach { ui.onNodeWithText(it).assertIsDisplayed() }
+            capture("mixed")
+        }
+    }
+
     @Test fun gallery() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences("appearance",0).edit().putBoolean("calendar",false).commit()

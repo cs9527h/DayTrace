@@ -5,6 +5,8 @@ import android.content.Context
 import android.widget.NumberPicker
 import android.view.ContextThemeWrapper
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -44,45 +46,55 @@ internal fun monthName(month: YearMonth) = month.format(
 @Composable
 internal fun MonthLabel(month: YearMonth, compact: Boolean, onClick: () -> Unit) {
     Row(Modifier.clip(MaterialTheme.shapes.small).clickable(onClick = onClick)
-        .padding(horizontal = 5.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (!compact) {
-            DayStamp(Modifier.size(32.dp))
-            Spacer(Modifier.width(9.dp))
+        .heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        val expanded by androidx.compose.animation.core.animateFloatAsState(
+            if (compact) 0f else 1f, androidx.compose.animation.core.tween(Motion.State, easing = Motion.Ease),
+            label = "month mark")
+        if (expanded > 0f) {
+            DayStamp(Modifier.size(28.dp * expanded))
+            Spacer(Modifier.width(10.dp * expanded))
         }
         Text(monthName(month), Modifier.weight(1f, fill = false),
-            style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Icon(Icons.Default.ArrowDropDown, null, Modifier.size(20.dp))
+            style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Canvas(Modifier.padding(start = 7.dp).size(11.dp, 8.dp)) {
+            val line = 1.6.dp.toPx()
+            val mid = Offset(size.width * .5f, size.height * .77f)
+            val ink = androidx.compose.ui.graphics.Color(0xff84948b)
+            drawLine(ink, Offset(line / 2, line), mid, line, StrokeCap.Round)
+            drawLine(ink, mid, Offset(size.width - line / 2, line), line, StrokeCap.Round)
+        }
     }
 }
 
 @Composable
-internal fun MonthHeading(month: YearMonth, underline: Boolean = true) {
-    val names = listOf("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
-    val chinese = names[month.monthValue - 1] + "月"
-    Text(tr(chinese, chinese, month.month.getDisplayName(TextStyle.FULL, uiLocale())),
-        Modifier.padding(start = 15.dp, top = 8.dp, bottom = 6.dp).drawBehind {
-            if (underline) drawLine(JournalStyle.monthAccent, Offset(0f, size.height - 1.dp.toPx()),
-                Offset(size.width, size.height - 1.dp.toPx()), 3.dp.toPx())
-        }, fontWeight = FontWeight.Bold, fontSize = if (underline) 19.sp else 17.sp)
+internal fun MonthHeading(month: YearMonth) {
+    Text(monthName(month), Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary)
 }
 
 @Composable
-internal fun DateNumber(day: LocalDate, today: LocalDate) {
+internal fun DateNumber(day: LocalDate, today: LocalDate, filled: Boolean = true) {
     val active = today == day
-    Box(Modifier.sizeIn(minWidth = 20.dp, minHeight = 20.dp)
+    val ink = MaterialTheme.colorScheme
+    Box(Modifier.sizeIn(minWidth = 25.dp, minHeight = 25.dp)
         .background(if (active) JournalStyle.today else Color.Transparent, CircleShape),
         contentAlignment = Alignment.Center) {
         Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            color = if (active) JournalStyle.onToday else MaterialTheme.colorScheme.onSurfaceVariant)
+            fontWeight = if (filled || active) FontWeight.SemiBold else FontWeight.Normal,
+            color = when {
+                active -> JournalStyle.onToday
+                filled -> ink.onSurface
+                else -> ink.onSurfaceVariant
+            })
     }
 }
 
 @Composable
 internal fun MonthGrid(
     selected: LocalDate, today: LocalDate, days: Map<LocalDate, List<Entry>>,
-    store: Store, onSelect: (LocalDate) -> Unit, open: (LocalDate) -> Unit
+    store: Store, weekGap: androidx.compose.ui.unit.Dp, onSelect: (LocalDate) -> Unit, open: (LocalDate) -> Unit
 ) {
     val locale = uiLocale()
     val start = YearMonth.of(1, 1)
@@ -98,20 +110,26 @@ internal fun MonthGrid(
         }
     }
     val action = tr("查看当天", "檢視當天", "Show day")
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         repeat(7) { n ->
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                val weekday = DayOfWeek.of(if (n == 0) 7 else n)
-                Text(weekday.getDisplayName(TextStyle.SHORT, locale), maxLines = 1,
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val name = DayOfWeek.of(if (n == 0) 7 else n).getDisplayName(TextStyle.SHORT, locale)
+                Text(tr("日一二三四五六"[n].toString(), "日一二三四五六"[n].toString(), name),
+                    maxLines = 1, style = MaterialTheme.typography.labelMedium,
+                    color = if (n == 0 || n == 6) colors.tertiary else colors.onSurfaceVariant)
             }
         }
     }
-    HorizontalPager(state = pager, verticalAlignment = Alignment.Top) { page ->
+    HorizontalDivider(Modifier.padding(horizontal = 18.dp), .7.dp, colors.outlineVariant)
+    HorizontalPager(state = pager, verticalAlignment = Alignment.Top, pageSpacing = 10.dp) { page ->
         val month = start.plusMonths(page.toLong())
         val shift = month.atDay(1).dayOfWeek.value % 7
-        Column {
-            MonthHeading(month)
+        // Keep a constant row rhythm across page boundaries, including February.
+        Column(Modifier.padding(top = 9.dp).graphicsLayer {
+            val distance = kotlin.math.abs(pager.getOffsetDistanceInPages(page)).coerceIn(0f, 1f)
+            alpha = 1f - distance * .3f
+        }) {
             repeat((shift + month.lengthOfMonth() + 6) / 7) { week ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     repeat(7) { col ->
@@ -121,15 +139,23 @@ internal fun MonthGrid(
                         } else {
                             val date = month.atDay(d)
                             val entries = days[date].orEmpty()
+                            val chosen = date == selected && date != today
                             Column(
                                 Modifier.weight(1f).clip(MaterialTheme.shapes.small)
                                     .clickable { open(date) }
-                                    .semantics(mergeDescendants = true) { contentDescription = "$date · $action · ${entries.size}" }
-                                    .padding(start = 2.dp, end = 2.dp, bottom = 6.dp),
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = "$date · $action · ${entries.size}"
+                                        this.selected = chosen
+                                    }
+                                    .padding(start = 2.dp, end = 2.dp, bottom = weekGap),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                DateNumber(date, today)
-                                Postage(date, entries, store, Modifier.widthIn(max = 68.dp).fillMaxWidth())
+                                Box(Modifier.drawBehind {
+                                    if (chosen) drawLine(colors.primary, Offset(4.dp.toPx(), size.height),
+                                        Offset(size.width - 4.dp.toPx(), size.height), 1.5.dp.toPx(), StrokeCap.Round)
+                                }) { DateNumber(date, today, entries.isNotEmpty()) }
+                                Spacer(Modifier.height(3.dp))
+                                Postage(date, entries, store, Modifier.widthIn(max = 66.dp).fillMaxWidth())
                             }
                         }
                     }

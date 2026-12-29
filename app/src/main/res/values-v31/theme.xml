@@ -1,0 +1,7 @@
+<resources>
+    <style name="JournalTheme" parent="JournalBase">
+        <item name="android:windowSplashScreenBackground">@color/launch_paper</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/daytrace_launcher</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/pine</item>
+    </style>
+</resources>

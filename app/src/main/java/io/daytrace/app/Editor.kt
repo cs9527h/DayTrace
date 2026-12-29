@@ -9,7 +9,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
@@ -33,7 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -43,6 +52,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,6 +69,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import kotlin.math.roundToInt
 
 @Composable
 fun Editor(
@@ -78,6 +89,9 @@ fun Editor(
     val focus = remember(session) { FocusRequester() }
     val reveal = remember(session) { Animatable(0f) }
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val expansion = animateFloatAsState(
+        if (expanded) 1f else 0f, tween(Motion.Page, easing = Motion.Ease), label = "writing space"
+    )
     var options by rememberSaveable { mutableStateOf(false) }
     var discard by rememberSaveable { mutableStateOf(false) }
     var preparingCamera by remember(session) { mutableStateOf(false) }
@@ -109,11 +123,11 @@ fun Editor(
     LaunchedEffect(session, session.completed) {
         val action = session.completed
         if (action == null) {
-            reveal.animateTo(1f, tween(160))
+            reveal.animateTo(1f, tween(Motion.Sheet, easing = Motion.Ease))
             return@LaunchedEffect
         }
         keyboard?.hide()
-        reveal.animateTo(0f, tween(100))
+        reveal.animateTo(0f, tween(Motion.State, easing = Motion.Ease))
         holder.release(session)
         if (action == Finish.SAVE) onSaved() else onClose()
     }
@@ -132,41 +146,53 @@ fun Editor(
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value }
-                .background(Color.Black.copy(alpha = .5f))
+                .background(colors.scrim.copy(alpha = .36f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null,
                     onClickLabel = closeLabel, enabled = !session.busy && !preparingCamera
                 ) { session.finish(Finish.CLOSE) }
         )
         BoxWithConstraints(
-            Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+            // safeDrawing already follows the IME and consumes navigation/cutout
+            // insets. A second animated bottom offset would lag the keyboard.
+            Modifier.fillMaxSize().safeDrawingPadding(),
             contentAlignment = Alignment.BottomCenter
         ) {
-            val short = maxHeight < 340.dp
-            val tiny = maxHeight < 150.dp
-            val showPhotos = maxHeight >= 220.dp
+            val short = maxHeight < 280.dp
+            val tiny = maxHeight < 156.dp
+            val showPhotos = maxHeight >= 228.dp
             val wideToolbar = maxWidth >= 360.dp
+            val tray = animateDpAsState(
+                when {
+                    !showPhotos || entry.photos.isEmpty() -> 0.dp
+                    short -> 66.dp
+                    else -> 88.dp
+                },
+                tween(Motion.State, easing = Motion.Ease), label = "photo row"
+            )
             Surface(
                 modifier = Modifier.widthIn(max = 740.dp).fillMaxWidth()
                     .graphicsLayer {
                         alpha = reveal.value
-                        translationY = (1f - reveal.value) * 64.dp.toPx()
+                        translationY = (1f - reveal.value) * 18.dp.toPx()
                     }
                     .semantics { paneTitle = title }.testTag("editor.sheet"),
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
                 color = colors.surface
             ) {
-                Column(if (expanded) Modifier.fillMaxHeight() else Modifier) {
+                Column {
                     if (!tiny) {
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 3.dp),
+                            Modifier.fillMaxWidth().padding(start = 14.dp, end = 5.dp, top = if (short) 0.dp else 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            EditorDate(entry, Modifier.weight(1f)) { session.update(session.entry.copy(time = it)) }
+                            EditorDate(entry.time, entry.zone, wideToolbar, Modifier.weight(1f)) {
+                                session.update(session.entry.copy(time = it))
+                            }
                             EditorTool(Tool.Undo, tr("撤销", "復原", "Undo"), session.canUndo,
-                                colors.onSurfaceVariant, session::undoText)
+                                colors.onSurfaceVariant, action = session::undoText)
                             EditorTool(Tool.Redo, tr("重做", "重做", "Redo"), session.canRedo,
-                                colors.onSurfaceVariant, session::redoText)
+                                colors.onSurfaceVariant, action = session::redoText)
                             EditorTool(
                                 if (expanded) Tool.Collapse else Tool.Expand,
                                 if (expanded) tr("收起", "收合", "Collapse") else tr("展开", "展開", "Expand"),
@@ -181,29 +207,38 @@ fun Editor(
                             keyboard?.show()
                         }
                     }
+                    // Only the writing space grows. Measure against the current
+                    // IME-constrained height, keeping the footer anchored and the
+                    // same focus target through expansion and interruption.
+                    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 18.sp, lineHeight = 28.sp, color = colors.onSurface
+                    )
                     BasicTextField(
                         value = session.body,
                         onValueChange = session::edit,
-                        modifier = Modifier.fillMaxWidth().weight(1f, fill = expanded)
-                            .padding(horizontal = 16.dp, vertical = if (short) 2.dp else 8.dp)
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
+                            .padding(horizontal = 20.dp, vertical = if (short) 2.dp else 9.dp)
+                            .layout { measurable, limits ->
+                                val trayHeight = if (showPhotos) tray.value.toPx() else 0f
+                                val folded = (114.dp.toPx() - trayHeight * .55f)
+                                    .coerceIn(0f, limits.maxHeight.toFloat())
+                                val height = folded + (limits.maxHeight - folded) * expansion.value
+                                val placeable = measurable.measure(limits.copy(
+                                    minHeight = height.roundToInt().coerceIn(limits.minHeight, limits.maxHeight)
+                                ))
+                                layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                            }
                             .focusRequester(focus).semantics { contentDescription = bodyLabel }.testTag("editor.body"),
                         readOnly = session.finishing != null,
-                        minLines = when {
-                            short -> 3
-                            entry.photos.isNotEmpty() -> 4
-                            else -> 6
-                        },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 18.sp, lineHeight = 28.sp, color = colors.onSurface
-                        ),
+                        textStyle = bodyStyle,
                         cursorBrush = SolidColor(colors.primary),
                         decorationBox = { field ->
-                            Box {
+                            Box(Modifier.fillMaxWidth()) {
                                 if (session.body.text.isEmpty() && entry.photos.isEmpty()) {
                                     Text(
                                         tr("写下这一刻…", "寫下這一刻…", "Write about this moment…"),
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp),
-                                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = bodyStyle, color = colors.onSurfaceVariant.copy(alpha = .82f),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.clearAndSetSemantics { }
                                     )
                                 }
@@ -211,7 +246,7 @@ fun Editor(
                             }
                         }
                     )
-                    if (!short) {
+                    if (!short && (entry.photos.isEmpty() || this@BoxWithConstraints.maxHeight >= 344.dp)) {
                         val details = listOf(entry.mood, entry.weather, entry.tags).filter { it.isNotBlank() }
                         if (details.isNotEmpty()) {
                             Text(
@@ -222,14 +257,24 @@ fun Editor(
                             )
                         }
                     }
-                    if (entry.photos.isNotEmpty() && showPhotos) {
+                    if (showPhotos) {
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (short) 4.dp else 10.dp)
+                            modifier = Modifier.fillMaxWidth().layout { measurable, limits ->
+                                val h = tray.value.roundToPx().coerceIn(limits.minHeight, limits.maxHeight)
+                                val row = measurable.measure(limits.copy(minHeight = h, maxHeight = h))
+                                layout(row.width, h) { row.placeRelative(0, 0) }
+                            },
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             itemsIndexed(entry.photos, key = { _, id -> id }) { index, id ->
-                                Box {
-                                    Photo(store, id, Modifier.size(if (short) 56.dp else 84.dp).clip(RoundedCornerShape(10.dp))
+                                Box(Modifier.animateItem(
+                                    fadeInSpec = tween(Motion.Photo, easing = Motion.Ease),
+                                    placementSpec = tween(Motion.State, easing = Motion.Ease),
+                                    fadeOutSpec = tween(Motion.Press)
+                                )) {
+                                    Photo(store, id, Modifier.size(if (short) 56.dp else 74.dp).clip(RoundedCornerShape(9.dp))
                                         .clickable { keyboard?.hide(); onView(entry.photos, index) })
                                     IconButton(
                                         onClick = { session.update(session.entry.copy(photos = session.entry.photos - id)) },
@@ -258,8 +303,14 @@ fun Editor(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+                    if (!tiny && progress == null) {
+                        HorizontalDivider(
+                            Modifier.padding(horizontal = 18.dp), thickness = .7.dp,
+                            color = colors.outlineVariant.copy(alpha = .68f)
+                        )
+                    }
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = if (short) 0.dp else 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
@@ -302,7 +353,10 @@ fun Editor(
                             EditorTool(Tool.Tag, tr("标签、心情和天气", "標籤、心情和天氣", "Tags, mood and weather")) {
                                 options = true
                             }
-                            VerticalDivider(Modifier.height(18.dp).padding(horizontal = 4.dp))
+                            VerticalDivider(
+                                Modifier.height(17.dp).padding(horizontal = 4.dp),
+                                color = colors.outlineVariant
+                            )
                             Formatting(session)
                             if (wideToolbar) {
                                 EditorTool(Tool.Bullet, tr("项目符号", "項目符號", "Bullet")) {
@@ -311,13 +365,12 @@ fun Editor(
                             }
                             MoreEditorActions(session, preparingCamera) { discard = true }
                         }
-                        if (session.finishing == Finish.SAVE) {
-                            CircularProgressIndicator(Modifier.padding(14.dp).size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            EditorTool(Tool.Save, tr("保存", "儲存", "Save"), session.canSave && !session.busy && !preparingCamera) {
-                                session.finish(Finish.SAVE)
-                            }
-                        }
+                        EditorTool(
+                            Tool.Save, tr("保存", "儲存", "Save"),
+                            enabled = session.canSave && !session.busy && !preparingCamera,
+                            sending = session.finishing == Finish.SAVE,
+                            saved = session.completed == Finish.SAVE
+                        ) { session.finish(Finish.SAVE) }
                     }
                 }
             }
@@ -345,30 +398,51 @@ fun Editor(
 }
 
 @Composable
-private fun EditorDate(entry: Entry, modifier: Modifier, onPick: (Long) -> Unit) {
+private fun EditorDate(time: Long, zone: String, withIcon: Boolean, modifier: Modifier, onPick: (Long) -> Unit) {
     val context = LocalContext.current
     val locale = uiLocale()
-    val date = remember(entry.time, entry.zone) {
-        Instant.ofEpochMilli(entry.time).atZone(ZoneId.of(entry.zone))
-    }
+    val date = remember(time, zone) { Instant.ofEpochMilli(time).atZone(ZoneId.of(zone)) }
     var picker by remember { mutableStateOf<String?>(null) }
     Row(
         modifier, horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val pattern = tr("yyyy年M月d日", "yyyy年M月d日", "d MMM yyyy")
-        Text(
-            date.format(DateTimeFormatter.ofPattern(pattern, locale)),
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false).clickable { picker = "date" }
-                .padding(vertical = 14.dp, horizontal = 4.dp)
-        )
-        Text(
-            date.format(DateTimeFormatter.ofPattern("HH:mm", locale)),
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.clickable { picker = "time" }.padding(vertical = 14.dp, horizontal = 4.dp)
-        )
+        val colors = MaterialTheme.colorScheme
+        val sameYear = remember(date) { date.year == LocalDate.now(date.zone).year }
+        val pattern = if (sameYear) tr("M月d日", "M月d日", "d MMM")
+            else tr("yyyy年M月d日", "yyyy年M月d日", "d MMM yyyy")
+        val day = remember(date, pattern, locale) { date.format(DateTimeFormatter.ofPattern(pattern, locale)) }
+        val hour = remember(date, locale) { date.format(DateTimeFormatter.ofPattern("HH:mm", locale)) }
+        Row(
+            Modifier.weight(1f, fill = false).clickable { picker = "date" }
+                .heightIn(min = 44.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (withIcon) {
+                Canvas(Modifier.size(17.dp)) {
+                    val u = size.width / 20
+                    drawRoundRect(colors.primary, Offset(2*u, 4*u), Size(16*u, 14*u), CornerRadius(3*u),
+                        style = Stroke(1.5f*u))
+                    for (x in listOf(6*u, 14*u)) {
+                        drawLine(colors.primary, Offset(x, 2*u), Offset(x, 6*u), 1.6f*u, StrokeCap.Round)
+                    }
+                    drawCircle(colors.tertiary, 2*u, Offset(10*u, 12*u))
+                }
+                Spacer(Modifier.width(7.dp))
+            }
+            Text(
+                day, style = MaterialTheme.typography.labelLarge, color = colors.onSurface,
+                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        Box(Modifier.padding(horizontal = 3.dp).size(3.dp).background(colors.outline, CircleShape))
+        Box(
+            Modifier.clickable { picker = "time" }.heightIn(min = 44.dp).padding(horizontal = 5.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Text(hour, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
     if (picker != null) {
         DisposableEffect(picker, context) {

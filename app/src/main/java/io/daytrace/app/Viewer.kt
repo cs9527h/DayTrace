@@ -161,6 +161,9 @@ fun Viewer(
 
 @Composable
 private fun ZoomPhoto(store: Store, id: String, current: Boolean) {
+    val zoomScope = rememberCoroutineScope()
+    var zoomJob by remember(id, current) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    DisposableEffect(id, current) { onDispose { zoomJob?.cancel() } }
     var scale by remember(id, current) { mutableFloatStateOf(1f) }
     var pan by remember(id, current) { mutableStateOf(Offset.Zero) }
     var bounds by remember(id) { mutableStateOf(IntSize.Zero) }
@@ -191,14 +194,21 @@ private fun ZoomPhoto(store: Store, id: String, current: Boolean) {
                 model = request, contentDescription = tr("照片", "相片", "Photo"),
                 modifier = Modifier.fillMaxSize()
                     .onSizeChanged { bounds = it }
-                    .pointerInput(id) {
-                        detectTapGestures(onDoubleTap = {
-                            zoom(if (scale > 1f) 1f / scale else 2.5f, it, Offset.Zero)
+                    .pointerInput(id, current) {
+                        detectTapGestures(onDoubleTap = { pivot ->
+                            zoomJob?.cancel()
+                            zoomJob = zoomScope.launch {
+                                val target = if (scale > 1f) 1f else 2.5f
+                                androidx.compose.animation.core.animate(scale, target,
+                                    animationSpec = androidx.compose.animation.core.tween(Motion.Photo, easing = Motion.Ease)
+                                ) { value, _ -> zoom(value / scale, pivot, Offset.Zero) }
+                            }
                         })
                     }
-                    .pointerInput(id) {
+                    .pointerInput(id, current) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
+                            zoomJob?.cancel()
                             do {
                                 val event = awaitPointerEvent()
                                 if (event.changes.size > 1 || scale > 1f) {

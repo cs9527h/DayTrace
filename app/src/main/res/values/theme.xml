@@ -1,9 +1,11 @@
 <resources>
     <string name="app_name">拾光日记</string>
-    <color name="pine">#275D54</color>
-    <style name="JournalTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+    <color name="pine">#204B49</color>
+    <color name="launch_paper">#F6F3EC</color>
+    <style name="JournalBase" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">@color/pine</item>
-        <item name="android:windowBackground">#FAF8F2</item>
+        <item name="android:windowBackground">@color/launch_paper</item>
     </style>
+    <style name="JournalTheme" parent="JournalBase"/>
 </resources>

@@ -135,17 +135,33 @@ private fun Diary(
                 } },
                 { session.settings = true }, view, fail)
         } else CircularProgressIndicator(Modifier.align(Alignment.Center))
-        if (session.settings) Settings(store,guard,appearance,change,{
-            session.settings = false
-            reload()
-            drafts.read()
-        },privacy,fail)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = session.settings,
+            enter = slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } + fadeIn(tween(Motion.State)),
+            exit = slideOutHorizontally(tween(Motion.State)) { it / 8 } + fadeOut(tween(Motion.State))
+        ) {
+            Settings(store,guard,appearance,change,{
+                session.settings = false
+                reload()
+                drafts.read()
+            },privacy,fail)
+        }
         session.editing?.let { initial ->
             Editor(initial,store,appearance.compact,
                 { session.editing = null; drafts.read() },
                 { session.editing = null; draft = null },view,fail)
         }
-        session.viewer?.let { Viewer(it.first,it.second,store,{ session.viewer=null },fail) }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = session.viewer != null,
+            enter = scaleIn(tween(Motion.Photo, easing = Motion.Ease), .92f) + fadeIn(tween(Motion.State)),
+            exit = scaleOut(tween(Motion.State), .96f) + fadeOut(tween(Motion.State))
+        ) {
+            // Preserve only the IDs during exit. Disposal releases the image subtree.
+            var previous by remember { mutableStateOf(session.viewer) }
+            val target = session.viewer
+            if (target != null) SideEffect { previous = target }
+            (target ?: previous)?.let { Viewer(it.first,it.second,store,{ session.viewer=null },fail) }
+        }
     }
     if (conflict) AlertDialog(onDismissRequest={conflict=false},
         title={ Text(tr("有一篇未完成的草稿","有一篇未完成的草稿","Unfinished draft")) },

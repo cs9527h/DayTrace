@@ -8,6 +8,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -20,7 +27,9 @@ internal fun Snapshot.editableTags(): Map<String, Int> =
         .flatMap { it.tagList().distinct() }.groupingBy { it }.eachCount().toSortedMap()
 
 @Composable
-internal fun TagManagement(store: Store, job: Transfer, close: () -> Unit, fail: (Throwable) -> Unit) {
+internal fun TagManagement(
+    store: Store, job: Transfer, close: () -> Unit, fail: (Throwable) -> Unit, active: Boolean = true
+) {
     var tags by remember { mutableStateOf<Map<String, Int>?>(null) }
     var source by remember { mutableStateOf("") }
     var dest by remember { mutableStateOf("") }
@@ -44,44 +53,76 @@ internal fun TagManagement(store: Store, job: Transfer, close: () -> Unit, fail:
     fun back() {
         if (source.isEmpty()) close() else { source = ""; dest = "" }
     }
-    BackHandler { back() }
-    Surface(Modifier.fillMaxSize()) {
+    BackHandler(enabled = active) { back() }
+    val list = rememberLazyListState()
+    val colors = MaterialTheme.colorScheme
+    val overlay = if (active) Modifier else Modifier.clearAndSetSemantics {}
+    Surface(overlay.fillMaxSize(), color = colors.surface) {
         Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = 640.dp).fillMaxSize().padding(horizontal = 16.dp)) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    BackAction { back() }
-                    Text(name, style = MaterialTheme.typography.titleMedium)
-                }
+            Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
+                PreferencesHeader(name) { if (active) back() }
+                HorizontalDivider(color = colors.outlineVariant.copy(alpha = .45f))
                 if (source.isNotEmpty()) {
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(tr("将修改 $n 篇日记中的 #$source","將修改 $n 篇日記中的 #$source",
-                            "Change #$source in $n entries"), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    // Move only this layer. The editor and IME have a stable height contract.
+                    val entrance = remember { Animatable(0f) }
+                    LaunchedEffect(entrance) {
+                        entrance.animateTo(1f, tween(Motion.State, easing = Motion.Ease))
+                    }
+                    Column(Modifier.graphicsLayer {
+                        translationX = (1f - entrance.value) * 18.dp.toPx()
+                        alpha = .55f + entrance.value * .45f
+                    }.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PreferenceIcon(PreferenceMark.Tag)
+                            Spacer(Modifier.width(12.dp))
+                            Text(tr("将修改 $n 篇日记中的 #$source","將修改 $n 篇日記中的 #$source",
+                                "Change #$source in $n entries"), maxLines = 3,
+                                style = MaterialTheme.typography.bodyMedium, overflow = TextOverflow.Ellipsis)
+                        }
                         OutlinedTextField(dest, { dest = it }, Modifier.fillMaxWidth(), singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             isError = !valid, label = { Text(tr("新标签","新標籤","New tag")) },
                             supportingText = { Text(if (valid) tr("留空仅移除标签，保留日记。",
                                 "留空只移除標籤，保留日記。","Leave blank to remove only the tag.")
                                 else tr("请输入单个标签","請輸入單一標籤","Enter one tag")) })
-                        Button(enabled = valid && dest != source && n > 0, onClick = {
+                        Button(enabled = active && valid && dest != source && n > 0, onClick = {
                             val old = source
                             val newName = dest
                             close()
                             job.submit { "$done · ${store.replaceTag(old, newName, n)}" }
-                        }, modifier = Modifier.align(Alignment.End)) { Text(action) }
+                        }, colors = ButtonDefaults.buttonColors(
+                            containerColor = if (dest.isEmpty()) colors.error else colors.primary,
+                            contentColor = if (dest.isEmpty()) colors.onError else colors.onPrimary
+                        ), shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) { Text(action) }
                     }
-                } else if (counts == null) LinearProgressIndicator()
+                } else if (counts == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else {
                     Text(tr("不含回收站及有草稿的日记。","不含回收筒及有草稿的日記。",
-                        "Excludes trash and entries with drafts."), Modifier.padding(10.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    if (counts.isEmpty()) Text(tr("暂无可整理的标签","尚無可整理的標籤","No editable tags yet"))
-                    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                        "Excludes trash and entries with drafts."),
+                        Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    if (counts.isEmpty()) {
+                        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 50.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            PreferenceIcon(PreferenceMark.Tag, Modifier.size(44.dp))
+                            Text(tr("暂无可整理的标签","尚無可整理的標籤","No editable tags yet"),
+                                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                        }
+                    } else LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list) {
                         items(counts.keys.toList(), key = { it }) { tag ->
-                            Row(Modifier.fillMaxWidth().clickable { source = tag; dest = tag }
-                                .padding(horizontal = 10.dp, vertical = 14.dp)) {
-                                Text("#$tag", Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(counts.getValue(tag).toString(), color = MaterialTheme.colorScheme.primary)
+                            Row(Modifier.fillMaxWidth()
+                                .clickable(enabled = active, role = Role.Button) { source = tag; dest = tag }
+                                .heightIn(min = 54.dp).padding(horizontal = 20.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text("#$tag", Modifier.weight(1f), maxLines = 2,
+                                    style = MaterialTheme.typography.bodyLarge, overflow = TextOverflow.Ellipsis)
+                                Text(counts.getValue(tag).toString(), Modifier.padding(horizontal = 8.dp),
+                                    style = MaterialTheme.typography.bodyMedium, color = colors.primary)
+                                PreferenceIcon(PreferenceMark.Next, Modifier.size(16.dp))
                             }
                         }
                     }
