@@ -1,6 +1,10 @@
 package io.daytrace.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -35,26 +39,47 @@ internal fun TagManagement(store: Store, job: Transfer, close: () -> Unit, fail:
         counts?.containsKey(dest) == true && dest != source -> tr("合并标签","合併標籤","Merge tags")
         else -> tr("重命名","重新命名","Rename")
     }
-    AlertDialog(onDismissRequest = close, title = { Text(name) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // Keep list and input in the activity window. Changing the intrinsic
+    // height of a dialog during IME negotiation can leave layout unsettled.
+    fun back() {
+        if (source.isEmpty()) close() else { source = ""; dest = "" }
+    }
+    BackHandler { back() }
+    Surface(Modifier.fillMaxSize()) {
+        Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = 640.dp).fillMaxSize().padding(horizontal = 16.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    BackAction { back() }
+                    Text(name, style = MaterialTheme.typography.titleMedium)
+                }
                 if (source.isNotEmpty()) {
-                    Text(tr("将修改 $n 篇日记中的 #$source","將修改 $n 篇日記中的 #$source",
-                        "Change #$source in $n entries"), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    OutlinedTextField(dest, { dest = it }, singleLine = true, isError = !valid,
-                        label = { Text(tr("新标签","新標籤","New tag")) },
-                        supportingText = { Text(if (valid) tr("留空仅移除标签，保留日记。","留空只移除標籤，保留日記。",
-                            "Leave blank to remove only the tag.")
-                            else tr("请输入单个标签","請輸入單一標籤","Enter one tag")) })
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text(tr("将修改 $n 篇日记中的 #$source","將修改 $n 篇日記中的 #$source",
+                            "Change #$source in $n entries"), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        OutlinedTextField(dest, { dest = it }, Modifier.fillMaxWidth(), singleLine = true,
+                            isError = !valid, label = { Text(tr("新标签","新標籤","New tag")) },
+                            supportingText = { Text(if (valid) tr("留空仅移除标签，保留日记。",
+                                "留空只移除標籤，保留日記。","Leave blank to remove only the tag.")
+                                else tr("请输入单个标签","請輸入單一標籤","Enter one tag")) })
+                        Button(enabled = valid && dest != source && n > 0, onClick = {
+                            val old = source
+                            val newName = dest
+                            close()
+                            job.submit { "$done · ${store.replaceTag(old, newName, n)}" }
+                        }, modifier = Modifier.align(Alignment.End)) { Text(action) }
+                    }
                 } else if (counts == null) LinearProgressIndicator()
                 else {
                     Text(tr("不含回收站及有草稿的日记。","不含回收筒及有草稿的日記。",
-                        "Excludes trash and entries with drafts."), style = MaterialTheme.typography.bodySmall)
+                        "Excludes trash and entries with drafts."), Modifier.padding(10.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     if (counts.isEmpty()) Text(tr("暂无可整理的标签","尚無可整理的標籤","No editable tags yet"))
-                    LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                         items(counts.keys.toList(), key = { it }) { tag ->
                             Row(Modifier.fillMaxWidth().clickable { source = tag; dest = tag }
-                                .padding(vertical = 14.dp)) {
+                                .padding(horizontal = 10.dp, vertical = 14.dp)) {
                                 Text("#$tag", Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(counts.getValue(tag).toString(), color = MaterialTheme.colorScheme.primary)
                             }
@@ -62,13 +87,6 @@ internal fun TagManagement(store: Store, job: Transfer, close: () -> Unit, fail:
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (n > 0) TextButton(enabled = valid && dest != source, onClick = {
-                val old = source
-                val newName = dest
-                close()
-                job.submit { "$done · ${store.replaceTag(old, newName, n)}" }
-            }) { Text(action) }
-        }, dismissButton = { TextButton(onClick = close) { Text(tr("取消","取消","Cancel")) } })
+        }
+    }
 }
