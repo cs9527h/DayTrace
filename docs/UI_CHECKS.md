@@ -6,6 +6,23 @@
 - **窗口** 为 Robolectric API 34 原生图形模式下 MainActivity 的 decorView 绘制。无系统栏和真实软键盘，支持检查同一提交的 Compose 排版。窗口样本见 [ScreenTest](../app/src/test/java/io/daytrace/app/ScreenTest.kt)，运行后输出在 app/build/reports/screens。
 - **待测** 为代码已有路径但缺少相应设备证据。无入口表示当前范围未实现。不可据此表推断动作耗时或所有机型均通过。
 
+## 本次签名候选 90b8eff
+
+API 26 x86_64、240 dpi、系统输入法、浅色。照片为项目图标合成样本，文字由测试输入。照片另存、ZIP、应用锁和深色模式的早期设备图仍按历史版本标记，本轮未在签名包逐一重拍。
+
+|动作|实测结果|仍需确认|
+|---|---|---|
+|打开[月历](screens/api26/rc-month.png)，选有两篇的昨天|[第一次进入](screens/api26/rc-day.png)可见两条时间和内容。被选日期与今天分色，日期轨不遮正文|异常版本 f80e288 首次显示空白，旧证据留在验收包 before。需在真机继续复测|
+|点照片并关闭|[预览](screens/api26/rc-photo.png)保留比例，单图可回到当天。缩略格使用裁剪|系统相册多选和厂商 HEIC 解码|
+|回时间轴，点加号，输入并保存|[系统键盘](screens/api26/rc-write.png)上方可见正文、工具与发送键。[保存后](screens/api26/rc-saved.png)当天两条同组，前一天的原图和旧记录仍在|软件模拟器有明显延迟，不能证明真实输入速度或动画流畅|
+|输入关键词|[搜索](screens/api26/rc-results.png)显示匹配项，键盘未盖住结果首行|大字体、候选栏切换及第三方输入法|
+|打开更多、设置、管理标签|[设置](screens/api26/rc-settings.png)中找到[标签管理](screens/api26/rc-tags.png)，不占用常驻导航。批量更改由主机回归覆盖|超长标签和屏幕阅读器|
+|三轮强停和切回后重进|[再次点昨天](screens/api26/rc-after-cold.png)，核对旧文字和旧照片。切换周条，复查今天刚保存的文字|后台长期回收、密集点击、真实满盘|
+
+[主机收藏窗口](screens/jvm/favorites.png)与[主机回收站窗口](screens/jvm/trash.png)展示有内容的状态。下方原有逐帧表及历史截图继续保留作路径索引。
+
+## 历史逐帧对照
+
 |帧|已核验的结果|仍需检查或保留差异|
 |---|---|---|
 |01|[模拟器月历](screens/api26/calendar.png) 和 [多日窗口](screens/jvm/calendar.png) 均为七列，今日杏色。底部改为三等分|窄屏六周月份与系统超大字号|

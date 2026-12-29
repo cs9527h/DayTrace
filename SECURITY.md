@@ -15,3 +15,9 @@ Use private vulnerability reporting in the project repository when enabled. Unti
 ## Release identity
 
 Candidate certificate SHA-256 is `fd92fda4bcea233677ab8b9efe2debe4634ef43f8e9c0cd8ddbf390c3d303ef9`. Owner custody and offline restore verification are required before first publication. Never check signing files, passwords, base64 encodings or private test data into Git.
+
+## Offline candidate audit
+
+For the signed build from 90b8eff, the merged manifest disables platform backup and cleartext traffic. It requests no network, camera or general media access. The launcher is public. WorkManager's exported job service requires BIND_JOB_SERVICE, and its diagnostics receiver and the profile installer receiver require DUMP. The app's FileProvider is private and grants temporary access for camera output. The verification package includes the final manifest dump and native library alignment results.
+
+An explicit tap can open GitHub Releases in another app. That browser and user-selected document providers operate under their own privacy policies. Use synthetic journals in all test reports.

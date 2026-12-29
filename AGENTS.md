@@ -8,3 +8,9 @@
 - 使用 JDK 17、SDK 36 和 Gradle Wrapper。执行 `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease`。在空白测试设备上执行 `./gradlew :app:connectedDebugAndroidTest`。测试目录的合成图片和文字不得替换为真实数据。
 - 工作按小步提交，更新状态与验证证据。禁止跳过失败用例、放宽签名或发布门禁。发布操作与秘密管理见 docs/RELEASING.md。无权限时只交付候选资产和阻塞报告。
 - S3 同步工作只在独立分支进行。未经脱敏真实样本验证，不可宣称兼容外部应用导出。
+
+## 交接与公开历史
+
+- 版本锁定为 0.1.0 (1)。保留现有证书。签名候选只供验收，所有门禁通过后才能准备草稿。正式发布需所有者另行确认。未经许可不得新增网络权限。
+- 常规贡献从 GitHub 的 main 克隆。交接环境中原始本地历史和公开历史的提交身份不同。不得从保存原始历史的仓库直接推 main、推全部引用或镜像。公开副本仅使用所有者批准的 GitHub noreply 身份。发布前检查祖先关系、代码树、历史敏感文件及元数据，禁止强推。
+- 本轮应用基准见 docs/PROJECT_STATUS.md。参考材料按现有分析复用。保留导航、快速输入、草稿、16 位 PNG、满盘和中断恢复回归。报告区分签名包、Debug 仪器化和 Robolectric 窗口。

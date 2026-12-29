@@ -20,3 +20,7 @@
 ## 名称
 
 检索发现 [DayTrace Android 产品](https://daytrace.indostra.com/) 和 [拾光日记 iOS 应用](https://apps.apple.com/cn/app/id6826778339)，均与本项目无关联。软件名称存在混淆风险。沿用所有者指定的中英文名称和包名。上线推广前仍需按目标市场核对商标登记、类似标识、应用商店及相关类别。
+
+## 90b8eff 打包检查
+
+从签名 APK 读回 assets/LICENSE、assets/libraries.txt，分别与根目录 LICENSE 和应用声明文件逐字节比对。两个 ABI 的 libandroidx.graphics.path.so 均有三个 LOAD 段，对齐值均为 0x4000（16 KiB）。APK 也通过 zipalign -P 16 -c 4 检查。未在 16 KiB 页大小的 arm64 真机验证。
