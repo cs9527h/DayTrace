@@ -123,7 +123,7 @@ fun Journal(
     }
     // Keep the browsing index alive across tabs and search. Replacing it with an
     // empty list first would clamp LazyListState and lose the reading position.
-    val browsing by produceState<JournalIndex?>(null, entries) {
+    val browsing = produceState<JournalIndex?>(null, entries) {
         val old = value
         val (next, added) = withContext(Dispatchers.Default) {
             val next = indexEntries(entries, Section.Home, today, today, ReviewPeriod.Day, "", "", null, null)
@@ -145,7 +145,7 @@ fun Journal(
             }
         }
     }
-    val index = if (main) browsing else key(page) {
+    val index = if (main) browsing.value else key(page) {
         val query = JournalQuery(page, selected, today, period, search, tag, from, to)
         produceState<JournalIndex?>(null, entries, query) {
             if (query.section == Section.Search && query.text.isNotBlank()) delay(100)
@@ -166,8 +166,6 @@ fun Journal(
         }
         pendingMonth = null
     }
-    val dayEntries = days[selected].orEmpty()
-    val groups = if (dayOpen) mapOf(selected to dayEntries) else days
     val visibleMonth by remember(page, home, rows, selected, today, dayOpen) {
         derivedStateOf {
             if (page == Section.Calendar || dayOpen) YearMonth.from(selected)
@@ -286,24 +284,12 @@ fun Journal(
                 // Give each scroll owner its own lazy layout. Reusing one layout
                 // across the pager, day and results can keep detached item layers
                 // in the draw pass during rapid navigation on Android 8.
-                key(state) {
+                if (dayOpen) {
+                    DayList(selected, today, browsing, dayState, store, onView,
+                        { detailId = it.id }, { add(selected) })
+                } else key(state) {
                     LazyColumn(Modifier.fillMaxWidth(), state,
-                        contentPadding = PaddingValues(bottom = if (dayOpen) 100.dp else 18.dp)) {
-                        if (dayOpen) {
-                            item("date") { DayHeader(selected, dayEntries, store) }
-                            if (dayEntries.isEmpty() && index != null) item("blank") {
-                                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-                                    TextButton(onClick = { add(selected) }) {
-                                        Text(tr("写下这一天", "寫下這一天", "Write about this day"))
-                                    }
-                                }
-                            }
-                            items(dayEntries, key = { it.id }) { entry ->
-                                RailEntry(entry, store, selected, today, null, onView,
-                                    { detailId = entry.id }, { openDay(selected) })
-                            }
-                            return@LazyColumn
-                        }
+                        contentPadding = PaddingValues(bottom = 18.dp)) {
                         if (main) item("month") {
                             Box(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
                                 MonthLabel(visibleMonth, false) { picking = true }
@@ -319,12 +305,12 @@ fun Journal(
                             ReviewFields(period, { period = it }, selected, { selected = it },
                                 days.size, index?.count ?: 0)
                         }
-                        if (page == Section.Trash && groups.isNotEmpty()) item("batch") {
+                        if (page == Section.Trash && days.isNotEmpty()) item("batch") {
                             Row(Modifier.padding(horizontal = 12.dp)) {
-                                TextButton(onClick = { move(groups.values.flatten().map { it.id }.toSet(), false) }) {
+                                TextButton(onClick = { move(days.values.flatten().map { it.id }.toSet(), false) }) {
                                     Text(tr("全部恢复", "全部還原", "Restore all"))
                                 }
-                                TextButton(onClick = { purge = groups.values.flatten().map { it.id }.toSet() }) {
+                                TextButton(onClick = { purge = days.values.flatten().map { it.id }.toSet() }) {
                                     Text(tr("清空回收站", "清空回收筒", "Empty trash"), color = MaterialTheme.colorScheme.error)
                                 }
                             }
@@ -340,7 +326,7 @@ fun Journal(
                             }
                             return@LazyColumn
                         }
-                        if (index != null && groups.isEmpty()) item("empty") {
+                        if (index != null && days.isEmpty()) item("empty") {
                             Column(Modifier.fillMaxWidth().padding(top = if (page == Section.Home) 96.dp else 32.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally) {
                                 if (page == Section.Home) {
@@ -398,6 +384,38 @@ fun Journal(
             },
             dismissButton = { TextButton(onClick = { purge = emptySet() }) { Text(tr("取消", "取消", "Cancel")) } }
         )
+    }
+}
+
+// Read the live index in the day composition itself. A calendar can be drawn
+// before the first background read finishes. Do not carry an initially empty
+// list through its lazy content lambda into the newly opened date.
+@Composable
+private fun DayList(
+    date: LocalDate, today: LocalDate, browsing: State<JournalIndex?>,
+    state: LazyListState, store: Store, onView: (List<String>, Int) -> Unit,
+    detail: (Entry) -> Unit, add: () -> Unit
+) {
+    val index = browsing.value
+    if (index == null) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
+    }
+    val records = index.days[date].orEmpty()
+    key(date) {
+        LazyColumn(Modifier.fillMaxWidth(), state, contentPadding = PaddingValues(bottom = 100.dp)) {
+            item("date") { DayHeader(date, records, store) }
+            if (records.isEmpty()) item("blank") {
+                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                    TextButton(onClick = add) {
+                        Text(tr("写下这一天", "寫下這一天", "Write about this day"))
+                    }
+                }
+            }
+            items(records, key = { it.id }) { entry ->
+                RailEntry(entry, store, date, today, null, onView, { detail(entry) }, {})
+            }
+        }
     }
 }
 

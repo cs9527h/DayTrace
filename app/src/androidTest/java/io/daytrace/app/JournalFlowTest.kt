@@ -21,6 +21,27 @@ class JournalFlowTest {
         ui.waitUntil(15_000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    @Test fun firstCalendarTapShowsBothEntriesWhenTodayIsEmpty() {
+        val store = Store.get(InstrumentationRegistry.getInstrumentation().targetContext)
+        val today = LocalDate.now()
+        val date = if (today.dayOfMonth == 1) today.plusDays(1) else today.minusDays(1)
+        val noon = date.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val entries = listOf(Entry(text = "Lake", time = noon), Entry(text = "Hill", time = noon + 60_000))
+        ui.setContent {
+            JournalTheme(Appearance(2, 1.1f, false, true, "en")) {
+                Journal(entries, store, true, false, {}, {}, {}, { _, _ -> }, { throw it })
+            }
+        }
+        val cell = "$date · Show day · 2"
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(cell).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription(cell).performScrollTo().performClick()
+        awaitText("Hill")
+        ui.onNodeWithText("Lake").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Today").performClick()
+        awaitText("Write about this day")
+        ui.onNodeWithText("Hill").assertDoesNotExist()
+    }
+
     @Test fun timelineCalendarAndSearch() {
         val store = Store.get(InstrumentationRegistry.getInstrumentation().targetContext)
         val now = LocalDate.now()
