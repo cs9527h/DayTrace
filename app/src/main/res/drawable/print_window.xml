@@ -2,7 +2,7 @@
     android:width="40dp" android:height="50dp"
     android:viewportWidth="80" android:viewportHeight="100">
     <path android:fillColor="#EDE8DF" android:pathData="M0,0H80V100H0Z"/>
-    <path android:fillColor="none" android:strokeColor="#7A6F5F" android:strokeWidth="1" android:strokeAlpha="0.45" android:pathData="M7,7H73V93H7Z"/>
-    <path android:fillColor="none" android:strokeColor="#7A6F5F" android:strokeWidth="2.4" android:pathData="M26,26H54V66H26Z M40,26V66 M26,46H54"/><path android:fillColor="#A8B8A5" android:pathData="M30,62Q35,52 40,62Q45,52 50,62Z"/>
-    <path android:fillColor="none" android:strokeColor="#7A6F5F" android:strokeWidth="1.6" android:strokeLineCap="round" android:strokeAlpha="0.7" android:pathData="M24,80H56"/>
+    <path android:fillColor="#00000000" android:strokeColor="#7A6F5F" android:strokeWidth="1" android:strokeAlpha="0.45" android:pathData="M7,7H73V93H7Z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#7A6F5F" android:strokeWidth="2.4" android:pathData="M26,26H54V66H26Z M40,26V66 M26,46H54"/><path android:fillColor="#A8B8A5" android:pathData="M30,62Q35,52 40,62Q45,52 50,62Z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#7A6F5F" android:strokeWidth="1.6" android:strokeLineCap="round" android:strokeAlpha="0.7" android:pathData="M24,80H56"/>
 </vector>
