@@ -154,10 +154,12 @@ internal val plateNames = listOf(
     "飞鸟" to "CRANE", "冬日" to "WINTER", "橙子" to "ORANGE", "热气球" to "BALLOON"
 )
 
+private val stampVersion = mutableStateOf(0)
+
 @Composable
 internal fun stampOverride(day: LocalDate): Int {
     val context = androidx.compose.ui.platform.LocalContext.current
-    return remember(day) {
+    return remember(day, stampVersion.value) {
         context.getSharedPreferences("day-stamps", android.content.Context.MODE_PRIVATE)
             .getInt(day.toString(), -1)
     }
@@ -174,6 +176,7 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
         val prefs = context.getSharedPreferences("day-stamps", android.content.Context.MODE_PRIVATE)
         if (value < 0) prefs.edit().remove(day.toString()).apply()
         else prefs.edit().putInt(day.toString(), value).apply()
+        stampVersion.value++
     }
     androidx.compose.ui.window.Dialog(onDismissRequest = dismiss) {
         androidx.compose.material3.Surface(shape = JournalStyle.panel,

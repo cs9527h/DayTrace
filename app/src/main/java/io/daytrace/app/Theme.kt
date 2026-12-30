@@ -31,7 +31,7 @@ internal object JournalStyle {
     val monthRow = 56.dp
     val panel = RoundedCornerShape(20.dp)
     val group = RoundedCornerShape(18.dp)
-    val field = RoundedCornerShape(12.dp)
+    val field = RoundedCornerShape(14.dp)
     val today = Color(0xfff59e0b)
     val onToday = Color.White
     val rule = .5.dp
@@ -55,9 +55,9 @@ internal val light = lightColorScheme(
     inverseOnSurface = Color.White, inversePrimary = Color(0xff8fe3bd)
 )
 internal val night = darkColorScheme(
-    background = Color(0xff131619), surface = Color(0xff1e2226),
+    background = Color(0xff121614), surface = Color(0xff1c211e),
     onSurface = Color(0xffebeeef), onBackground = Color(0xffebeeef),
-    primary = Color(0xff79d9aa), onPrimary = Color(0xff103827),
+    primary = Color(0xff4cc96f), onPrimary = Color(0xff0c2b16),
     secondary = Color(0xffb7cec2), tertiary = Color(0xffffa578),
     secondaryContainer = Color(0xff2c4139), onSecondaryContainer = Color(0xffd6f1e0),
     primaryContainer = Color(0xff204b3c), onPrimaryContainer = Color(0xffbaf4d7),
