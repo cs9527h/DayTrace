@@ -213,6 +213,37 @@ class ScreenTest {
         }
     }
 
+    @Test @Config(qualifiers = "en-rUS-w340dp-h740dp-port-xhdpi")
+    fun oneMonthTitleFollowsScrollAndKeepsItsTapTarget() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("appearance", 0).edit()
+            .putBoolean("calendar", false).putString("language", "en").putFloat("scale", 1.15f).commit()
+        val store = Store.get(context)
+        val base = LocalDate.of(2024, 9, 12).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        runBlocking {
+            repeat(18) { i -> store.save(Entry(time = base + i * 60000L, text = "Late summer, $i")) }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity = it }
+            await(hasText("Late summer, 17"))
+            val title = ui.onNodeWithText("September 2024")
+            val top = title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+            capture("tall-title")
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(9)
+            ui.waitForIdle()
+            val compact = title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val today = ui.onNodeWithText("Today").fetchSemanticsNode().boundsInRoot
+            check(compact.top < top && compact.right <= today.left && compact.height > 0)
+            capture("reading")
+            title.performTouchInput { click() }
+            await(hasText("Choose month"))
+            ui.onNodeWithText("Cancel").performClick()
+            ui.onNodeWithContentDescription("Timeline").performClick()
+            await(hasText("Late summer, 17"))
+            check(title.fetchSemanticsNode().boundsInRoot.top == top)
+        }
+    }
+
     @Test fun gallery() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences("appearance",0).edit().putBoolean("calendar",false).commit()

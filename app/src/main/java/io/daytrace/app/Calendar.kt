@@ -9,7 +9,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalDensity
@@ -43,20 +48,72 @@ internal fun monthName(month: YearMonth) = month.format(
     DateTimeFormatter.ofPattern(tr("uuuu年M月", "uuuu年M月", "MMMM uuuu"), uiLocale())
 )
 
-/** The large month lives on the first list row. A compact title takes its place on scroll. */
+/** One title moves with the finger, from the first list row into the toolbar.
+ * The scroll offset is read only during measurement/placement. In particular no
+ * second month, clickable target, animation clock or lazy layout has to survive
+ * switching tabs. The label never intersects the actual measured toolbar actions.
+ */
 @Composable
-internal fun MonthLabel(month: YearMonth, compact: Boolean, onClick: () -> Unit) {
-    val type = MaterialTheme.typography
+internal fun MonthMasthead(
+    month: YearMonth, state: LazyListState, toolbarSpace: State<Int>, insets: WindowInsets, pick: () -> Unit
+) {
+    val density = LocalDensity.current
+    val travel = with(density) { JournalStyle.monthRow.toPx() }
+    fun collapse() = if (state.firstVisibleItemIndex > 0) 1f
+        else (state.firstVisibleItemScrollOffset / travel).coerceIn(0f, 1f)
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+        contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.widthIn(max = 740.dp).fillMaxWidth().height(112.dp).padding(horizontal = 13.dp)) {
+            Layout(
+                modifier = Modifier.offset {
+                    IntOffset(0, (54.dp.toPx() - 51.dp.toPx() * collapse()).roundToInt())
+                }.clip(JournalStyle.field).clickable(onClick = pick),
+                content = {
+                    DayStamp(Modifier.size(32.dp))
+                    Text(monthName(month), style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Ink(Glyph.Arrow, modifier = Modifier.size(16.dp))
+                }
+            ) { parts, constraints ->
+                val free = constraints.copy(minWidth = 0, minHeight = 0)
+                val logo = parts[0].measure(free)
+                val arrow = parts[2].measure(free)
+                val indent = logo.width + 9.dp.roundToPx()
+                val ends = 14.dp.roundToPx() + arrow.width
+                val title = parts[1].measure(free.copy(maxWidth = (free.maxWidth - indent - ends).coerceAtLeast(1)))
+                val compactRoom = (toolbarSpace.value - ends - 4.dp.roundToPx()).coerceAtLeast(1)
+                val scaleTo = minOf(16f / 26f, compactRoom.toFloat() / title.width.coerceAtLeast(1))
+                val t = collapse()
+                val scale = 1f - (1f - scaleTo) * t
+                val x = 4.dp.roundToPx() + (indent * (1f - t)).roundToInt()
+                val w = (title.width * scale).roundToInt()
+                val h = maxOf(48.dp.roundToPx(), (title.height * scale).roundToInt())
+                layout(x + w + ends - 4.dp.roundToPx(), h) {
+                    logo.placeRelativeWithLayer(4.dp.roundToPx(), (h - logo.height)/2) {
+                        scaleX = 1f - t
+                        scaleY = scaleX
+                        transformOrigin = TransformOrigin(0f, .5f)
+                        alpha = (1f - 1.45f * t).coerceAtLeast(0f)
+                    }
+                    title.placeRelativeWithLayer(x, (h - title.height)/2) {
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0f, .5f)
+                    }
+                    arrow.placeRelative(x + w + 6.dp.roundToPx(), (h - arrow.height)/2)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MonthLabel(month: YearMonth, onClick: () -> Unit) {
     Row(Modifier.clip(JournalStyle.field).clickable(onClick = onClick)
         .heightIn(min = 48.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        if (!compact) {
-            DayStamp(Modifier.size(32.dp))
-            Spacer(Modifier.width(9.dp))
-        }
         Text(monthName(month), Modifier.weight(1f, fill = false),
-            style = if (compact) type.titleMedium else type.headlineSmall,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+            style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(6.dp))
         Ink(Glyph.Arrow, modifier = Modifier.size(16.dp))
     }

@@ -3,6 +3,7 @@ package io.daytrace.app
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -225,7 +226,8 @@ fun Journal(
     // The list behind an editor stays at full height. Only its foreground window follows the keyboard.
     val stableInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val journalInsets = if (page == Section.Search) WindowInsets.safeDrawing else stableInsets
-    val stackedTitle = LocalConfiguration.current.screenHeightDp >= 646
+    val stackedTitle = LocalConfiguration.current.screenHeightDp >= 646 && LocalDensity.current.fontScale < 1.65f
+    val toolbarSpace = remember { mutableIntStateOf(Int.MAX_VALUE) }
     val paper = MaterialTheme.colorScheme
     val homeBackdrop = if (dayOpen) paper.surface else paper.background
     Scaffold(
@@ -239,7 +241,7 @@ fun Journal(
                         verticalAlignment = Alignment.CenterVertically) {
                         BackAction { back() }
                         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            MonthLabel(visibleMonth, true) { picking = true }
+                            MonthLabel(visibleMonth) { picking = true }
                         }
                         if (showToday) TextButton(onClick = { openDay(today) }) { Text(todayLabel) }
                         else Spacer(Modifier.width(48.dp))
@@ -248,9 +250,9 @@ fun Journal(
                 } else if (main) {
                     Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            if (!stackedTitle || collapsed) {
-                                MonthLabel(visibleMonth, true) { picking = true }
+                        Box(Modifier.weight(1f).onSizeChanged { toolbarSpace.intValue = it.width }) {
+                            if (!stackedTitle) {
+                                MonthLabel(visibleMonth) { picking = true }
                             }
                         }
                         if (hasDraft && !showToday) {
@@ -301,7 +303,7 @@ fun Journal(
     ) { padding ->
         BoxWithConstraints(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             // Reserve space for six rows. Switching months cannot change the baseline.
-            val available = maxHeight - if (stackedTitle) 48.dp else 0.dp
+            val available = maxHeight - if (stackedTitle) JournalStyle.monthRow else 0.dp
             val cellWidth = ((maxWidth.coerceAtMost(740.dp) - 26.dp) / 7 - 4.dp).coerceIn(0.dp, 66.dp)
             val label = with(LocalDensity.current) { 17.sp.toDp() }
             val row = (available - 26.dp - label) / 6
@@ -329,9 +331,8 @@ fun Journal(
                         contentPadding = PaddingValues(bottom = if (page == Section.Calendar) 0.dp else 24.dp)) {
                         // Index zero is the collapsible month. All date offsets retain the same mapping.
                         if (main) item("month") {
-                            if (stackedTitle) Box(Modifier.fillMaxWidth().background(paper.background).padding(start = 13.dp, end = 13.dp, bottom = 8.dp)) {
-                                MonthLabel(visibleMonth, false) { picking = true }
-                            } else Spacer(Modifier.height(1.dp))
+                            val height = if (stackedTitle) JournalStyle.monthRow else 1.dp
+                            Spacer(Modifier.fillMaxWidth().height(height).background(paper.background))
                         }
                         if (page == Section.Calendar) {
                             item("calendar") {
@@ -394,6 +395,9 @@ fun Journal(
                 }
             }
         }
+    }
+    if (main && !dayOpen && stackedTitle) {
+        MonthMasthead(visibleMonth, state, toolbarSpace, stableInsets) { picking = true }
     }
     if (purge.isNotEmpty()) {
         PaperDialog(onDismissRequest = { purge = emptySet() },

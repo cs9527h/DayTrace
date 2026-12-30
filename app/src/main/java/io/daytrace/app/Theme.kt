@@ -28,6 +28,7 @@ internal object JournalStyle {
     val photoGap = 4.dp
     val photoCorner = 8.dp
     val rail = 56.dp
+    val monthRow = 56.dp
     val panel = RoundedCornerShape(16.dp)
     val group = RoundedCornerShape(15.dp)
     val field = RoundedCornerShape(12.dp)
