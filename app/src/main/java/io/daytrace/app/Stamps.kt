@@ -189,8 +189,8 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                 Spacer(Modifier.padding(6.dp))
                 androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                     columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(4),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     items(plates.size) { index ->
@@ -198,20 +198,22 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                             horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .then(if (chosen == index) Modifier
-                                    .border(2.dp,
+                                    .border(1.5.dp,
                                         MaterialTheme.colorScheme.primary,
                                         androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                                    .padding(3.dp) else Modifier.padding(5.dp))
+                                    .padding(4.dp) else Modifier.padding(4.dp))
                                 .clickable { save(index) }
                         ) {
                             Image(painterResource(plates[index]), plateNames[index].first,
                                 Modifier.fillMaxWidth().aspectRatio(.8f),
                                 contentScale = ContentScale.Crop)
-                            androidx.compose.material3.Text(plateNames[index].second,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            androidx.compose.material3.Text(plateNames[index].first,
-                                style = MaterialTheme.typography.labelMedium)
+                            Spacer(Modifier.padding(3.dp))
+                            androidx.compose.material3.Text(
+                                tr(plateNames[index].first, plateNames[index].first,
+                                    plateNames[index].second.lowercase()
+                                        .replaceFirstChar { it.uppercase() }),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1)
                         }
                     }
                 }
