@@ -39,10 +39,15 @@ internal fun DayStamp(modifier: Modifier) {
 // Authored color plates, drawn at the final display size. The date alone determines
 // the illustration, so editing, sorting or removing one record cannot shuffle a month.
 private val plates = intArrayOf(
-    R.drawable.print_alpine, R.drawable.print_window, R.drawable.print_beacon,
-    R.drawable.print_spring, R.drawable.print_sail, R.drawable.print_coffee,
-    R.drawable.print_camp, R.drawable.print_tram, R.drawable.print_crane,
-    R.drawable.print_winter, R.drawable.print_orange, R.drawable.print_balloon
+    R.drawable.stamp_01, R.drawable.stamp_02, R.drawable.stamp_03, R.drawable.stamp_04,
+    R.drawable.stamp_05, R.drawable.stamp_06, R.drawable.stamp_07, R.drawable.stamp_08,
+    R.drawable.stamp_09, R.drawable.stamp_10, R.drawable.stamp_11, R.drawable.stamp_12,
+    R.drawable.stamp_13, R.drawable.stamp_14, R.drawable.stamp_15, R.drawable.stamp_16,
+    R.drawable.stamp_17, R.drawable.stamp_18, R.drawable.stamp_19, R.drawable.stamp_20,
+    R.drawable.stamp_21, R.drawable.stamp_22, R.drawable.stamp_23, R.drawable.stamp_24,
+    R.drawable.stamp_25, R.drawable.stamp_26, R.drawable.stamp_27, R.drawable.stamp_28,
+    R.drawable.stamp_29, R.drawable.stamp_30, R.drawable.stamp_31, R.drawable.stamp_32,
+    R.drawable.stamp_33, R.drawable.stamp_34, R.drawable.stamp_35, R.drawable.stamp_36
 )
 
 /** One contour per size. Inward notches leave a continuous, uncut margin around the image. */
@@ -148,11 +153,7 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
 
 /** User-chosen day marks. Stored outside the journal database so existing
  * backups and migrations stay untouched; a mark is decoration, not data. */
-internal val plateNames = listOf(
-    "高山" to "ALPINE", "窗边" to "WINDOW", "灯塔" to "BEACON", "春日" to "SPRING",
-    "远航" to "SAIL", "咖啡" to "COFFEE", "露营" to "CAMP", "电车" to "TRAM",
-    "飞鸟" to "CRANE", "冬日" to "WINTER", "橙子" to "ORANGE", "热气球" to "BALLOON"
-)
+internal val plateNames = listOf("早餐" to "BREAKFAST", "阅读" to "READING", "学习" to "STUDY", "做饭" to "COOKING", "买菜" to "MARKET", "跑步" to "RUNNING", "瑜伽" to "YOGA", "骑行" to "CYCLING", "猫咪" to "CAT", "遛狗" to "DOG", "浇花" to "PLANTS", "生日" to "BIRTHDAY", "雨天" to "RAIN", "野餐" to "PICNIC", "雪天" to "SNOW", "秋叶" to "AUTUMN", "春樱" to "SAKURA", "海边" to "BEACH", "火车" to "TRAIN", "飞行" to "FLIGHT", "露营" to "CAMP", "钓鱼" to "FISHING", "摄影" to "PHOTO", "画画" to "PAINTING", "聚餐" to "DINNER", "电影" to "MOVIE", "音乐" to "MUSIC", "吉他" to "GUITAR", "游戏" to "GAMING", "奶茶" to "TEA", "冰淇淋" to "ICE CREAM", "火锅" to "HOTPOT", "加班" to "OVERTIME", "睡觉" to "SLEEP", "泡澡" to "BATH", "日记" to "DIARY")
 
 private val stampVersion = mutableStateOf(0)
 
