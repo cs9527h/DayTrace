@@ -44,14 +44,14 @@ internal fun NewEntryButton(draft: Boolean, action: () -> Unit) {
     val down by source.collectIsPressedAsState()
     val amount by animateFloatAsState(if (down) .92f else 1f, tween(Motion.Press), label = "write press")
     Surface(onClick = action, shape = CircleShape, color = MaterialTheme.colorScheme.primary,
-        interactionSource = source, modifier = Modifier.size(49.dp).graphicsLayer {
+        interactionSource = source, modifier = Modifier.size(56.dp).graphicsLayer {
             scaleX = amount; scaleY = amount
         }) {
         Box(contentAlignment = Alignment.Center) {
             if (draft) Ink(Glyph.Pen, label, Modifier.size(22.dp))
             else {
                 val ink = LocalContentColor.current
-                Canvas(Modifier.size(23.dp).semantics { contentDescription = label }) {
+                Canvas(Modifier.size(26.dp).semantics { contentDescription = label }) {
                     drawLine(ink, Offset(0f, center.y), Offset(size.width, center.y), 2.15.dp.toPx(), StrokeCap.Round)
                     drawLine(ink, Offset(center.x, 0f), Offset(center.x, size.height), 2.15.dp.toPx(), StrokeCap.Round)
                 }
@@ -83,7 +83,7 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
         }
     }, contentAlignment = Alignment.TopCenter) {
         Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().windowInsetsPadding(insets.only(
-            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).height(66.dp),
+            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).height(72.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) { TabSymbol(true, calendar, tr("日历", "月曆", "Calendar")) { choose(Section.Calendar) } }
             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) { NewEntryButton(draft, add) }
@@ -130,7 +130,7 @@ private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose:
 
 @Composable
 internal fun DayHeader(day: LocalDate, records: List<Entry>, store: Store) {
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
         .padding(horizontal = JournalStyle.pageInset, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Postage(day, records, store, Modifier.width(41.dp))

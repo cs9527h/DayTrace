@@ -26,23 +26,23 @@ internal object JournalStyle {
     val pageInset = 16.dp
     val readingInset = 22.dp
     val photoGap = 4.dp
-    val photoCorner = 8.dp
+    val photoCorner = 10.dp
     val rail = 56.dp
     val monthRow = 56.dp
-    val panel = RoundedCornerShape(16.dp)
-    val group = RoundedCornerShape(15.dp)
+    val panel = RoundedCornerShape(20.dp)
+    val group = RoundedCornerShape(18.dp)
     val field = RoundedCornerShape(12.dp)
-    val today = Color(0xffd45b19)
+    val today = Color(0xfff59e0b)
     val onToday = Color.White
     val rule = .5.dp
 }
 
 // Neutral ground for browsing, untinted paper for the text itself.
 internal val light = lightColorScheme(
-    background = Color(0xfff3f5f7), surface = Color.White,
+    background = Color(0xfff1f4f3), surface = Color.White,
     onSurface = Color(0xff202628), onBackground = Color(0xff202628),
-    primary = Color(0xff137953), onPrimary = Color.White,
-    secondary = Color(0xff496558), tertiary = Color(0xffbd512d),
+    primary = Color(0xff2e9e4f), onPrimary = Color.White,
+    secondary = Color(0xff4c7a5b), tertiary = Color(0xffe07b24),
     secondaryContainer = Color(0xffe9f1ed), onSecondaryContainer = Color(0xff275b41),
     primaryContainer = Color(0xffddf3e7), onPrimaryContainer = Color(0xff12593f),
     tertiaryContainer = Color(0xffffe5cd), onTertiaryContainer = Color(0xff86370f),
@@ -72,7 +72,7 @@ internal val night = darkColorScheme(
 )
 
 private val journalType = Typography(
-    headlineSmall = TextStyle(fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.55).sp),
+    headlineSmall = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-.4).sp),
     titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold),
     titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
     titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),

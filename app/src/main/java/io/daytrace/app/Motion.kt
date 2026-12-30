@@ -12,8 +12,8 @@ import java.time.LocalDate
 internal object Motion {
     const val Press = 100
     const val State = 155
-    const val Page = 235
-    const val Sheet = 265
+    const val Page = 260
+    const val Sheet = 300
     const val Photo = 285
     val Ease = CubicBezierEasing(.22f, .75f, .22f, 1f)
 }

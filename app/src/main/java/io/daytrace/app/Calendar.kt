@@ -121,9 +121,16 @@ internal fun MonthLabel(month: YearMonth, onClick: () -> Unit) {
 
 @Composable
 internal fun MonthHeading(month: YearMonth) {
-    Text(monthName(month), Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
-        .padding(start = 17.dp, top = 18.dp, bottom = 12.dp),
-        style = MaterialTheme.typography.titleMedium)
+    val cn = arrayOf("一月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","十二月")
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+        .padding(start = 17.dp, top = 16.dp, bottom = 10.dp)) {
+        Text(tr(cn[month.monthValue - 1], cn[month.monthValue - 1],
+                month.month.getDisplayName(TextStyle.FULL, uiLocale())),
+            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(3.dp))
+        Box(Modifier.width(38.dp).height(4.dp)
+            .background(JournalStyle.today, CircleShape))
+    }
 }
 
 @Composable
@@ -177,7 +184,7 @@ internal fun MonthGrid(
                     else "周" + "日一二三四五六"[n]
                 Text(tr(title, title, name),
                     maxLines = 1, style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant)
+                    color = if (n == 0 || n == 6) JournalStyle.today else colors.onSurfaceVariant)
             }
         }
     }

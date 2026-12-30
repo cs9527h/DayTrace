@@ -638,7 +638,7 @@ private fun SearchBarFields(
     Row(Modifier.fillMaxWidth().padding(start = 15.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).shadow(3.dp, CircleShape, spotColor = Color(0x44677c87),
-            ambientColor = Color(0x33677c87)).background(colors.surface)
+            ambientColor = Color(0x33677c87)).clip(CircleShape).background(colors.surface)
             .padding(start = 14.dp, end = 1.dp).heightIn(min = 46.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Ink(Glyph.Search, modifier = Modifier.size(18.dp), color = colors.onSurfaceVariant)
