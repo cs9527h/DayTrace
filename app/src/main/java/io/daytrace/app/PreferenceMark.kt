@@ -31,13 +31,13 @@ internal fun PreferenceBadge(mark: PreferenceMark) {
     val dark = MaterialTheme.colorScheme.background.luminance() < .35f
     val ink = when (mark) {
         PreferenceMark.Theme, PreferenceMark.Type, PreferenceMark.Globe ->
-            if (dark) Color(0xffcdb6ff) else Color(0xff7656bd)
+            if (dark) Color(0xffcdb6ff) else Color(0xff7d7390)
         PreferenceMark.Screen, PreferenceMark.Lock, PreferenceMark.Timer,
         PreferenceMark.Recent, PreferenceMark.Fingerprint ->
-            if (dark) Color(0xffffc787) else Color(0xffb46326)
+            if (dark) Color(0xffffc787) else Color(0xffa97c50)
         PreferenceMark.Archive, PreferenceMark.Export, PreferenceMark.Restore,
         PreferenceMark.Schedule, PreferenceMark.Verify ->
-            if (dark) Color(0xff90c9ff) else Color(0xff3074b6)
+            if (dark) Color(0xff90c9ff) else Color(0xff5d7d99)
         else -> MaterialTheme.colorScheme.primary
     }
     Box(Modifier.size(29.dp).background(ink.copy(alpha = if (dark) .16f else .105f),
