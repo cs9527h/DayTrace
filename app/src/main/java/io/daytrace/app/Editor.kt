@@ -25,15 +25,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
+
+
+
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -138,30 +142,43 @@ fun Editor(
         }
     }
 
-    val entry = session.entry
+    // IME composition updates belong to WritingField. A changing syllable should
+    // not invalidate the photo tray, date picker and every tool in the sheet.
+    val entry by remember(session) { derivedStateOf { session.entry.copy(text = "") } }
+    val canUndo by remember(session) { derivedStateOf { session.canUndo } }
+    val canRedo by remember(session) { derivedStateOf { session.canRedo } }
+    val canSave by remember(session) { derivedStateOf { session.canSave } }
     val colors = MaterialTheme.colorScheme
     val title = tr("写日记", "寫日記", "Write an entry")
     val bodyLabel = tr("日记正文", "日記內文", "Entry text")
     val closeLabel = tr("返回并保留草稿", "返回並保留草稿", "Close and keep draft")
     Box(Modifier.fillMaxSize()) {
         Box(
-            Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value }
-                .background(colors.scrim.copy(alpha = .36f))
+            Modifier.fillMaxSize().drawBehind {
+                drawRect(colors.scrim, alpha = .40f * reveal.value)
+            }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null,
                     onClickLabel = closeLabel, enabled = !session.busy && !preparingCamera
                 ) { session.finish(Finish.CLOSE) }
         )
-        BoxWithConstraints(
-            // safeDrawing already follows the IME and consumes navigation/cutout
-            // insets. A second animated bottom offset would lag the keyboard.
-            Modifier.fillMaxSize().safeDrawingPadding(),
-            contentAlignment = Alignment.BottomCenter
-        ) {
-            val short = maxHeight < 280.dp
-            val tiny = maxHeight < 156.dp
-            val showPhotos = maxHeight >= 228.dp
-            val wideToolbar = maxWidth >= 360.dp
+        val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        val keyboardInsets = WindowInsets.ime
+        val density = LocalDensity.current
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(bars)) {
+            // Only the layout node inside these stable window bounds consumes IME.
+            // Avoid subcomposing the whole editor on every keyboard animation frame.
+            val height = constraints.maxHeight
+            val room by remember(height, density, keyboardInsets, bars) {
+                derivedStateOf {
+                    val keyboardHeight = (keyboardInsets.getBottom(density) - bars.getBottom(density)).coerceAtLeast(0)
+                    with(density) { writingRoom((height - keyboardHeight).toDp()) }
+                }
+            }
+            val short = room < WritingRoom.Normal
+            val tiny = room == WritingRoom.Minimal
+            val showPhotos = room >= WritingRoom.Photos
+            val wideToolbar = maxWidth >= 384.dp
             val tray = animateDpAsState(
                 when {
                     !showPhotos || entry.photos.isEmpty() -> 0.dp
@@ -170,207 +187,175 @@ fun Editor(
                 },
                 tween(Motion.State, easing = Motion.Ease), label = "photo row"
             )
-            Surface(
-                modifier = Modifier.widthIn(max = 740.dp).fillMaxWidth()
-                    .graphicsLayer {
-                        alpha = reveal.value
-                        translationY = (1f - reveal.value) * 18.dp.toPx()
-                    }
-                    .semantics { paneTitle = title }.testTag("editor.sheet"),
-                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                color = colors.surface
-            ) {
-                Column {
-                    if (!tiny) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 14.dp, end = 5.dp, top = if (short) 0.dp else 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            EditorDate(entry.time, entry.zone, wideToolbar, Modifier.weight(1f)) {
-                                session.update(session.entry.copy(time = it))
-                            }
-                            EditorTool(Tool.Undo, tr("撤销", "復原", "Undo"), session.canUndo,
-                                colors.onSurfaceVariant, action = session::undoText)
-                            EditorTool(Tool.Redo, tr("重做", "重做", "Redo"), session.canRedo,
-                                colors.onSurfaceVariant, action = session::redoText)
-                            EditorTool(
-                                if (expanded) Tool.Collapse else Tool.Expand,
-                                if (expanded) tr("收起", "收合", "Collapse") else tr("展开", "展開", "Expand"),
-                                tint = colors.onSurfaceVariant
-                            ) { expanded = !expanded }
+            Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
+                Surface(
+                    modifier = Modifier.widthIn(max = 740.dp).fillMaxWidth()
+                        .graphicsLayer {
+                            // Anchor the bottom edge to the system keyboard throughout the reveal.
+                            transformOrigin = TransformOrigin(.5f, 1f)
+                            scaleY = .94f + .06f * reveal.value
+                            alpha = if (session.completed != null) reveal.value else .78f + .22f * reveal.value
                         }
-                    }
-                    // Request focus only after the sheet has subcomposed its field.
-                    LaunchedEffect(session) {
-                        if (session.finishing == null && cameraUri == null && !options && !discard) {
-                            focus.requestFocus()
-                            keyboard?.show()
-                        }
-                    }
-                    // Only the writing space grows. Measure against the current
-                    // IME-constrained height, keeping the footer anchored and the
-                    // same focus target through expansion and interruption.
-                    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 18.sp, lineHeight = 28.sp, color = colors.onSurface
-                    )
-                    BasicTextField(
-                        value = session.body,
-                        onValueChange = session::edit,
-                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
-                            .padding(horizontal = 20.dp, vertical = if (short) 2.dp else 9.dp)
-                            .layout { measurable, limits ->
-                                val trayHeight = if (showPhotos) tray.value.toPx() else 0f
-                                val folded = (114.dp.toPx() - trayHeight * .55f)
-                                    .coerceIn(0f, limits.maxHeight.toFloat())
-                                val height = folded + (limits.maxHeight - folded) * expansion.value
-                                val placeable = measurable.measure(limits.copy(
-                                    minHeight = height.roundToInt().coerceIn(limits.minHeight, limits.maxHeight)
-                                ))
-                                layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
-                            }
-                            .focusRequester(focus).semantics { contentDescription = bodyLabel }.testTag("editor.body"),
-                        readOnly = session.finishing != null,
-                        textStyle = bodyStyle,
-                        cursorBrush = SolidColor(colors.primary),
-                        decorationBox = { field ->
-                            Box(Modifier.fillMaxWidth()) {
-                                if (session.body.text.isEmpty() && entry.photos.isEmpty()) {
-                                    Text(
-                                        tr("写下这一刻…", "寫下這一刻…", "Write about this moment…"),
-                                        style = bodyStyle, color = colors.onSurfaceVariant.copy(alpha = .82f),
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.clearAndSetSemantics { }
-                                    )
+                        .semantics { paneTitle = title }.testTag("editor.sheet"),
+                    shape = RoundedCornerShape(topStart = 21.dp, topEnd = 21.dp),
+                    color = colors.surface
+                ) {
+                    Column {
+                        if (!tiny) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 15.dp, end = 6.dp, top = if (short) 0.dp else 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                EditorDate(entry.time, entry.zone, this@BoxWithConstraints.maxWidth >= 354.dp && density.fontScale <= 1.15f, Modifier.weight(1f)) {
+                                    session.update(session.entry.copy(time = it))
                                 }
-                                field()
+                                EditorTool(Tool.Undo, tr("撤销", "復原", "Undo"), canUndo,
+                                    colors.onSurfaceVariant, action = session::undoText)
+                                EditorTool(Tool.Redo, tr("重做", "重做", "Redo"), canRedo,
+                                    colors.onSurfaceVariant, action = session::redoText)
+                                EditorTool(
+                                    if (expanded) Tool.Collapse else Tool.Expand,
+                                    if (expanded) tr("收起", "收合", "Collapse") else tr("展开", "展開", "Expand"),
+                                    tint = colors.onSurfaceVariant
+                                ) { expanded = !expanded }
                             }
                         }
-                    )
-                    if (!short && (entry.photos.isEmpty() || this@BoxWithConstraints.maxHeight >= 344.dp)) {
-                        val details = listOf(entry.mood, entry.weather, entry.tags).filter { it.isNotBlank() }
-                        if (details.isNotEmpty()) {
-                            Text(
-                                details.joinToString("  ·  "), color = colors.primary,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable { options = true }.padding(horizontal = 24.dp, vertical = 8.dp)
-                            )
-                        }
-                    }
-                    if (showPhotos) {
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth().layout { measurable, limits ->
-                                val h = tray.value.roundToPx().coerceIn(limits.minHeight, limits.maxHeight)
-                                val row = measurable.measure(limits.copy(minHeight = h, maxHeight = h))
-                                layout(row.width, h) { row.placeRelative(0, 0) }
-                            },
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            itemsIndexed(entry.photos, key = { _, id -> id }) { index, id ->
-                                Box(Modifier.animateItem(
-                                    fadeInSpec = tween(Motion.Photo, easing = Motion.Ease),
-                                    placementSpec = tween(Motion.State, easing = Motion.Ease),
-                                    fadeOutSpec = tween(Motion.Press)
-                                )) {
-                                    Photo(store, id, Modifier.size(if (short) 56.dp else 74.dp).clip(RoundedCornerShape(9.dp))
-                                        .clickable { keyboard?.hide(); onView(entry.photos, index) })
-                                    IconButton(
-                                        onClick = { session.update(session.entry.copy(photos = session.entry.photos - id)) },
-                                        modifier = Modifier.align(Alignment.TopEnd).size(40.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Close, tr("移除照片", "移除相片", "Remove photo"),
-                                            modifier = Modifier.size(24.dp).background(colors.surface, CircleShape).padding(4.dp)
-                                        )
-                                    }
-                                }
+                        // Request focus only after the sheet has subcomposed its field.
+                        LaunchedEffect(session) {
+                            if (session.finishing == null && cameraUri == null && !options && !discard) {
+                                focus.requestFocus()
+                                keyboard?.show()
                             }
                         }
-                    }
-                    val progress = session.importing
-                    if (session.draftFailed) {
-                        Text(
-                            tr("草稿写入失败 · 重试", "草稿寫入失敗 · 重試", "Draft failed · Retry"),
-                            color = colors.error, style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.clickable { session.persist() }.padding(horizontal = 16.dp)
-                        )
-                    } else if (progress != null) {
-                        if (progress.second == 1) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        else LinearProgressIndicator(
-                            progress = { (progress.first - 1f) / progress.second },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (!tiny && progress == null) {
-                        HorizontalDivider(
-                            Modifier.padding(horizontal = 18.dp), thickness = .7.dp,
-                            color = colors.outlineVariant.copy(alpha = .68f)
-                        )
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = if (short) 0.dp else 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val enabled = !session.busy && !preparingCamera && cameraUri == null && entry.photos.size < 256
-                            EditorTool(Tool.Photo, tr("选择照片", "選取相片", "Add photos"), enabled) {
-                                try {
-                                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                } catch (e: Exception) {
-                                    onError(e)
-                                }
+                        WritingField(session, focus, bodyLabel, entry.photos.isEmpty(),
+                            short, showPhotos, tray, expansion)
+                        if (!short && (entry.photos.isEmpty() || room == WritingRoom.Full)) {
+                            val details = listOf(entry.mood, entry.weather, entry.tags).filter { it.isNotBlank() }
+                            if (details.isNotEmpty()) {
+                                Text(
+                                    details.joinToString("  ·  "), color = colors.primary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { options = true }.padding(horizontal = 24.dp, vertical = 8.dp)
+                                )
                             }
-                            EditorTool(Tool.Camera, tr("拍照", "拍照", "Take a photo"), enabled) {
-                                // Reserve this request before dispatching I/O. Two rapid taps
-                                // must never let one camera callback consume another file.
-                                if (preparingCamera || cameraUri != null || session.busy) return@EditorTool
-                                preparingCamera = true
-                                scope.launch {
-                                    try {
-                                        val uri = withContext(Dispatchers.IO) {
-                                            val dir = File(context.cacheDir, "camera")
-                                            check(dir.isDirectory || dir.mkdirs())
-                                            val target = File(dir, "${UUID.randomUUID()}.jpg")
-                                            FileProvider.getUriForFile(context, "${context.packageName}.files", target)
+                        }
+                        if (showPhotos) {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth().layout { measurable, limits ->
+                                    val h = tray.value.roundToPx().coerceIn(limits.minHeight, limits.maxHeight)
+                                    val row = measurable.measure(limits.copy(minHeight = h, maxHeight = h))
+                                    layout(row.width, h) { row.placeRelative(0, 0) }
+                                },
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                itemsIndexed(entry.photos, key = { _, id -> id }) { index, id ->
+                                    Box(Modifier.animateItem(
+                                        fadeInSpec = tween(Motion.Photo, easing = Motion.Ease),
+                                        placementSpec = tween(Motion.State, easing = Motion.Ease),
+                                        fadeOutSpec = tween(Motion.Press)
+                                    )) {
+                                        Photo(store, id, Modifier.size(if (short) 56.dp else 74.dp).clip(RoundedCornerShape(9.dp))
+                                            .clickable { keyboard?.hide(); onView(entry.photos, index) })
+                                        IconButton(
+                                            onClick = { session.update(session.entry.copy(photos = session.entry.photos - id)) },
+                                            modifier = Modifier.align(Alignment.TopEnd).size(40.dp)
+                                        ) {
+                                            Ink(
+                                                Glyph.Close, tr("移除照片", "移除相片", "Remove photo"),
+                                                modifier = Modifier.size(24.dp).background(colors.surface, CircleShape).padding(4.dp)
+                                            )
                                         }
-                                        cameraUri = uri
-                                        camera.launch(uri)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        cameraUri = null
-                                        onError(e)
-                                    } finally {
-                                        preparingCamera = false
                                     }
                                 }
                             }
-                            EditorTool(Tool.Tag, tr("标签、心情和天气", "標籤、心情和天氣", "Tags, mood and weather")) {
-                                options = true
-                            }
-                            VerticalDivider(
-                                Modifier.height(17.dp).padding(horizontal = 4.dp),
-                                color = colors.outlineVariant
-                            )
-                            Formatting(session)
-                            if (wideToolbar) {
-                                EditorTool(Tool.Bullet, tr("项目符号", "項目符號", "Bullet")) {
-                                    session.edit(prefixLines(session.body, "• "))
-                                }
-                            }
-                            MoreEditorActions(session, preparingCamera) { discard = true }
                         }
-                        EditorTool(
-                            Tool.Save, tr("保存", "儲存", "Save"),
-                            enabled = session.canSave && !session.busy && !preparingCamera,
-                            sending = session.finishing == Finish.SAVE,
-                            saved = session.completed == Finish.SAVE
-                        ) { session.finish(Finish.SAVE) }
+                        val progress = session.importing
+                        if (session.draftFailed) {
+                            Text(
+                                tr("草稿写入失败 · 重试", "草稿寫入失敗 · 重試", "Draft failed · Retry"),
+                                color = colors.error, style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.clickable { session.persist() }.padding(horizontal = 16.dp)
+                            )
+                        } else if (progress != null) {
+                            if (progress.second == 1) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            else LinearProgressIndicator(
+                                progress = { (progress.first - 1f) / progress.second },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (!tiny && progress == null) {
+                            HorizontalDivider(
+                                Modifier.padding(horizontal = 18.dp), thickness = JournalStyle.rule,
+                                color = colors.outlineVariant.copy(alpha = .68f)
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 8.dp, end = 11.dp, top = if (short) 0.dp else 4.dp,
+                                bottom = if (short) 0.dp else 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val enabled = !session.busy && !preparingCamera && cameraUri == null && entry.photos.size < 256
+                                EditorTool(Tool.Photo, tr("选择照片", "選取相片", "Add photos"), enabled) {
+                                    try {
+                                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    } catch (e: Exception) {
+                                        onError(e)
+                                    }
+                                }
+                                EditorTool(Tool.Camera, tr("拍照", "拍照", "Take a photo"), enabled) {
+                                    // Reserve this request before dispatching I/O. Two rapid taps
+                                    // must never let one camera callback consume another file.
+                                    if (preparingCamera || cameraUri != null || session.busy) return@EditorTool
+                                    preparingCamera = true
+                                    scope.launch {
+                                        try {
+                                            val uri = withContext(Dispatchers.IO) {
+                                                val dir = File(context.cacheDir, "camera")
+                                                check(dir.isDirectory || dir.mkdirs())
+                                                val target = File(dir, "${UUID.randomUUID()}.jpg")
+                                                FileProvider.getUriForFile(context, "${context.packageName}.files", target)
+                                            }
+                                            cameraUri = uri
+                                            camera.launch(uri)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            cameraUri = null
+                                            onError(e)
+                                        } finally {
+                                            preparingCamera = false
+                                        }
+                                    }
+                                }
+                                EditorTool(Tool.Tag, tr("标签、心情和天气", "標籤、心情和天氣", "Tags, mood and weather")) {
+                                    options = true
+                                }
+                                VerticalDivider(
+                                    Modifier.height(17.dp).padding(horizontal = 4.dp),
+                                    color = colors.outlineVariant
+                                )
+                                Formatting(session)
+                                if (wideToolbar) {
+                                    EditorTool(Tool.Bullet, tr("项目符号", "項目符號", "Bullet")) {
+                                        session.edit(prefixLines(session.body, "• "))
+                                    }
+                                }
+                                MoreEditorActions(session, preparingCamera) { discard = true }
+                            }
+                            EditorTool(
+                                Tool.Save, tr("保存", "儲存", "Save"),
+                                enabled = canSave && !session.busy && !preparingCamera,
+                                sending = session.finishing == Finish.SAVE,
+                                saved = session.completed == Finish.SAVE
+                            ) { session.finish(Finish.SAVE) }
+                        }
                     }
                 }
             }
@@ -378,7 +363,7 @@ fun Editor(
     }
     if (options) DetailsDialog(session) { options = false }
     if (discard) {
-        AlertDialog(
+        PaperDialog(
             onDismissRequest = { discard = false },
             title = { Text(tr("放弃草稿？", "放棄草稿？", "Discard draft?")) },
             text = {
@@ -419,15 +404,7 @@ private fun EditorDate(time: Long, zone: String, withIcon: Boolean, modifier: Mo
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (withIcon) {
-                Canvas(Modifier.size(17.dp)) {
-                    val u = size.width / 20
-                    drawRoundRect(colors.primary, Offset(2*u, 4*u), Size(16*u, 14*u), CornerRadius(3*u),
-                        style = Stroke(1.5f*u))
-                    for (x in listOf(6*u, 14*u)) {
-                        drawLine(colors.primary, Offset(x, 2*u), Offset(x, 6*u), 1.6f*u, StrokeCap.Round)
-                    }
-                    drawCircle(colors.tertiary, 2*u, Offset(10*u, 12*u))
-                }
+                Ink(Glyph.Calendar, modifier = Modifier.size(17.dp), color = colors.primary)
                 Spacer(Modifier.width(7.dp))
             }
             Text(
@@ -471,9 +448,9 @@ private fun Formatting(session: EditorSession) {
     Box {
         val label = tr("文字格式", "文字格式", "Formatting")
         IconButton(onClick = { open = true }, modifier = Modifier.semantics { contentDescription = label }) {
-            Text("Aa", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Text("Aa", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.primary)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        PaperMenu(expanded = open, onDismissRequest = { open = false }) {
             for ((prefix, title) in listOf(
                 "• " to tr("项目符号", "項目符號", "Bullet"),
                 "☐ " to tr("方框", "方框", "Box"),
@@ -493,9 +470,9 @@ private fun MoreEditorActions(session: EditorSession, preparingCamera: Boolean, 
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }, enabled = !session.busy && !preparingCamera, modifier = Modifier.testTag("editor.more")) {
-            Icon(Icons.Default.MoreVert, tr("更多", "更多", "More"), tint = MaterialTheme.colorScheme.primary)
+            MoreInk(tr("更多", "更多", "More"), MaterialTheme.colorScheme.primary)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        PaperMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(
                 text = {
                     Text(
@@ -522,7 +499,7 @@ private fun MoreEditorActions(session: EditorSession, preparingCamera: Boolean, 
 
 @Composable
 private fun DetailsDialog(session: EditorSession, done: () -> Unit) {
-    AlertDialog(
+    PaperDialog(
         onDismissRequest = done,
         title = { Text(tr("更多细节", "更多細節", "Details")) },
         text = {
@@ -544,5 +521,62 @@ private fun DetailsDialog(session: EditorSession, done: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = done) { Text(tr("完成", "完成", "Done")) } }
+    )
+}
+
+internal enum class WritingRoom { Minimal, Short, Photos, Normal, Full }
+
+internal fun writingRoom(available: Dp) = when {
+    available < 156.dp -> WritingRoom.Minimal
+    available < 228.dp -> WritingRoom.Short
+    available < 280.dp -> WritingRoom.Photos
+    available < 344.dp -> WritingRoom.Normal
+    else -> WritingRoom.Full
+}
+
+@Composable
+private fun ColumnScope.WritingField(
+    session: EditorSession, focus: FocusRequester, bodyLabel: String, noPhotos: Boolean,
+    short: Boolean, showPhotos: Boolean, tray: State<Dp>, expansion: State<Float>
+) {
+    val colors = MaterialTheme.colorScheme
+    // Only the writing space grows. Measure against the current
+    // IME-constrained height, keeping the footer anchored and the
+    // same focus target through expansion and interruption.
+    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = 17.sp, lineHeight = 28.sp, color = colors.onSurface
+    )
+    BasicTextField(
+        value = session.body,
+        onValueChange = session::edit,
+        modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
+            .padding(horizontal = 20.dp, vertical = if (short) 2.dp else 9.dp)
+            .layout { measurable, limits ->
+                val trayHeight = if (showPhotos) tray.value.toPx() else 0f
+                val folded = (122.dp.toPx() - trayHeight * .55f)
+                    .coerceIn(0f, limits.maxHeight.toFloat())
+                val height = folded + (limits.maxHeight - folded) * expansion.value
+                val placeable = measurable.measure(limits.copy(
+                    minHeight = height.roundToInt().coerceIn(limits.minHeight, limits.maxHeight)
+                ))
+                layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+            }
+            .focusRequester(focus).semantics { contentDescription = bodyLabel }.testTag("editor.body"),
+        readOnly = session.finishing != null,
+        textStyle = bodyStyle,
+        cursorBrush = SolidColor(colors.primary),
+        decorationBox = { field ->
+            Box(Modifier.fillMaxWidth()) {
+                if (session.body.text.isEmpty() && noPhotos) {
+                    Text(
+                        tr("写下这一刻…", "寫下這一刻…", "Write about this moment…"),
+                        style = bodyStyle, color = colors.onSurfaceVariant.copy(alpha = .82f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clearAndSetSemantics { }
+                    )
+                }
+                field()
+            }
+        }
     )
 }

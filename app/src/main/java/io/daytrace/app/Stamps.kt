@@ -29,42 +29,7 @@ import java.time.LocalDate
 /** One mark at two scales. Keep the small silhouette clear of lettering and hairlines. */
 @Composable
 internal fun DayStamp(modifier: Modifier) {
-    val ink = MaterialTheme.colorScheme.primary
-    val light = Color(0xFFE99C4F)
-    Spacer(modifier.drawWithCache {
-        val u = size.minDimension / 40f
-        val large = size.minDimension >= 56.dp.toPx()
-        val pages = Path().apply {
-            moveTo(2*u, 15*u)
-            cubicTo(10*u, 15*u, 15*u, 18*u, 19*u, 22*u)
-            lineTo(19*u, 34*u)
-            cubicTo(15*u, 30*u, 9*u, 28*u, 2*u, 28*u)
-            close()
-            moveTo(38*u, 15*u)
-            cubicTo(30*u, 15*u, 25*u, 18*u, 21*u, 22*u)
-            lineTo(21*u, 34*u)
-            cubicTo(25*u, 30*u, 31*u, 28*u, 38*u, 28*u)
-            close()
-        }
-        val edge = Path().apply {
-            moveTo(3*u, 31*u)
-            quadraticTo(12*u, 31*u, 18*u, 36*u)
-            moveTo(37*u, 31*u)
-            quadraticTo(28*u, 31*u, 22*u, 36*u)
-        }
-        val ray = Stroke(width = .85f*u, cap = StrokeCap.Round)
-        onDrawBehind {
-            drawCircle(light, 6.4f*u, Offset(20*u, 11*u))
-            drawPath(pages, ink)
-            drawPath(edge, ink, style = Stroke(width = 1.65f*u, cap = StrokeCap.Round))
-            if (large) {
-                drawArc(light, 170f, 190f, false, Offset(11*u, 2*u),
-                    androidx.compose.ui.geometry.Size(18*u, 18*u), style = ray)
-                drawLine(light, Offset(3*u, 11*u), Offset(8*u, 11*u), ray.width, StrokeCap.Round)
-                drawLine(light, Offset(32*u, 11*u), Offset(37*u, 11*u), ray.width, StrokeCap.Round)
-            }
-        }
-    })
+    Image(painterResource(R.drawable.mark), null, modifier)
 }
 
 // Authored color plates, drawn at the final display size. The date alone determines
@@ -100,30 +65,41 @@ private fun Modifier.perforated(face: Color, rim: Color) = drawWithCache {
         side(0f, h, 0f, -h, 11)
         close()
     }
-    val hairline = Stroke(.5.dp.toPx())
+    val hairline = Stroke(.42.dp.toPx())
+    val bottom = .85.dp.toPx()
     onDrawBehind {
+        if (face.alpha == 1f) {
+            drawContext.transform.translate(0f, bottom)
+            drawPath(border, Color.Black.copy(alpha = .09f))
+            drawContext.transform.translate(0f, -bottom)
+        }
         drawPath(border, face)
         drawPath(border, rim, style = hairline)
     }
 }
 
-/** A postmark in pale ink, drawn far below the salience of a dated print. */
-private fun Modifier.postmark(seed: Int, ink: Color) = drawWithCache {
+/** Unused stock. A small engraved sunrise and two low banks above a silent margin. */
+private fun Modifier.postmark(ink: Color) = drawWithCache {
     val w = size.width
     val h = size.height
-    val offset = (seed - 1) * .045f
-    val center = Offset((.41f + offset)*w, (.46f - offset)*h)
-    val waves = Path().apply {
-        repeat(3) { n ->
-            val y = h*(.52f + n*.078f + offset)
-            moveTo(.37f*w, y)
-            cubicTo(.58f*w, y - .115f*h, .62f*w, y + .08f*h, .85f*w, y - .025f*h)
-        }
+    val etching = Path().apply {
+        moveTo(.1f*w,.59f*h)
+        cubicTo(.4f*w,.55f*h, .52f*w,.35f*h, .9f*w,.36f*h)
+        moveTo(.39f*w,.51f*h)
+        cubicTo(.6f*w,.55f*h, .71f*w,.64f*h, .9f*w,.65f*h)
+        moveTo(.1f*w,.67f*h)
+        cubicTo(.4f*w,.67f*h, .47f*w,.56f*h, .64f*w,.57f*h)
+        moveTo(.63f*w,.26f*h)
+        quadraticTo(.69f*w,.26f*h,.72f*w,.29f*h)
+        quadraticTo(.74f*w,.25f*h,.8f*w,.24f*h)
     }
-    val pen = Stroke(width = .8.dp.toPx(), cap = StrokeCap.Round)
+    val pen = Stroke(width = .77.dp.toPx(), cap = StrokeCap.Round)
     onDrawBehind {
-        drawCircle(ink, .19f*w, center, style = pen)
-        drawPath(waves, ink, style = pen)
+        drawRect(ink.copy(alpha = ink.alpha*.72f), Offset(w*.10f, h*.088f),
+            androidx.compose.ui.geometry.Size(.8f*w, .68f*h), style = pen)
+        drawCircle(ink, .095f*w, Offset(.34f*w,.32f*h), style = pen)
+        drawPath(etching, ink, style = pen)
+        drawLine(ink,Offset(w*.35f,h*.866f),Offset(w*.65f,h*.866f), .95.dp.toPx(),StrokeCap.Round)
     }
 }
 
@@ -134,21 +110,21 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
     val date = day.toEpochDay()
     val shape = modifier.aspectRatio(.8f)
     if (entries.isEmpty()) {
-        val paper = if (dark) Color(0xFF232F2C) else Color(0xFFF0EDE5)
-        val quiet = colors.onSurface.copy(alpha = if (dark) .145f else .115f)
-        Spacer(shape.perforated(paper, quiet.copy(alpha = .062f))
-            .postmark(Math.floorMod(date, 3L).toInt(), quiet))
+        val paper = if (dark) Color(0xBE23292E) else Color(0xCCFFFFFF)
+        val quiet = if (dark) Color(0x475E798D) else Color(0x5F91A3B6)
+        Spacer(shape.perforated(paper, quiet.copy(alpha = .17f))
+            .postmark(quiet))
         return
     }
     val photo = entries.firstNotNullOfOrNull { it.photos.firstOrNull() }
-    var failed by remember(photo) { mutableStateOf(false) }
-    val rim = if (dark) Color(0x66FFFAEA) else Color(0x402C443B)
-    val paper = if (dark) Color(0xFFE3DCC8) else Color(0xFFFFFDF5)
-    Box(shape.perforated(paper, rim).padding(2.5.dp)) {
-        if (photo != null && !failed) {
+    var failure by remember(photo) { mutableStateOf(0) }
+    val rim = if (dark) Color(0x66FFFAEA) else Color(0x248195A1)
+    val paper = if (dark) Color(0xFFD5DDE0) else Color.White
+    Box(shape.perforated(paper, rim).padding(3.1.dp)) {
+        if (photo != null && failure < 2) {
             AsyncImage(
-                localPhotoRequest(store.thumb(photo), 256), null, Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop, onError = { failed = true }
+                localPhotoRequest(if (failure == 0) store.thumb(photo) else store.file(photo), 160), null, Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop, onError = { failure++ }
             )
         } else {
             val index = Math.floorMod(date * 5L + day.monthValue, plates.size.toLong()).toInt()

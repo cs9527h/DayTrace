@@ -1,6 +1,12 @@
 package io.daytrace.app
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -20,12 +26,32 @@ internal enum class PreferenceMark {
     Recent, Archive, Restore, Export, Verify, Schedule, Release, License, Next
 }
 
+@Composable
+internal fun PreferenceBadge(mark: PreferenceMark) {
+    val dark = MaterialTheme.colorScheme.background.luminance() < .35f
+    val ink = when (mark) {
+        PreferenceMark.Theme, PreferenceMark.Type, PreferenceMark.Globe ->
+            if (dark) Color(0xffcdb6ff) else Color(0xff7656bd)
+        PreferenceMark.Screen, PreferenceMark.Lock, PreferenceMark.Timer,
+        PreferenceMark.Recent, PreferenceMark.Fingerprint ->
+            if (dark) Color(0xffffc787) else Color(0xffb46326)
+        PreferenceMark.Archive, PreferenceMark.Export, PreferenceMark.Restore,
+        PreferenceMark.Schedule, PreferenceMark.Verify ->
+            if (dark) Color(0xff90c9ff) else Color(0xff3074b6)
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Box(Modifier.size(29.dp).background(ink.copy(alpha = if (dark) .16f else .105f),
+        RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+        PreferenceIcon(mark, Modifier.size(19.dp), ink)
+    }
+}
+
 /** Original marks on a 24-unit grid. Decorative only; the row supplies the accessible label. */
 @Composable
-internal fun PreferenceIcon(mark: PreferenceMark, modifier: Modifier = Modifier) {
+internal fun PreferenceIcon(mark: PreferenceMark, modifier: Modifier = Modifier, tint: Color? = null) {
     val colors = MaterialTheme.colorScheme
-    val ink = if (mark == PreferenceMark.Next) colors.outline else colors.primary
-    val accent = colors.tertiary
+    val ink = tint ?: if (mark == PreferenceMark.Next) colors.outline.copy(alpha=.75f) else colors.primary
+    val accent = ink
     Canvas(modifier.size(22.dp)) {
         val line = Stroke(1.65f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         fun point(x: Int, y: Int) = Offset(x.toFloat(), y.toFloat())

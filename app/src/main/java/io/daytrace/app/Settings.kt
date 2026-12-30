@@ -15,7 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -24,12 +24,19 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.material.icons.filled.Check
+
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
@@ -59,29 +66,25 @@ internal fun PreferencesHeader(name: String, back: () -> Unit) {
 @Composable
 private fun Group(name: String, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 17.dp, bottom = 5.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(name, Modifier.semantics { heading() },
-            color = colors.primary, style = MaterialTheme.typography.labelMedium,
-            fontSize = 13.sp, letterSpacing = 0.6.sp, fontWeight = FontWeight.SemiBold)
-        HorizontalDivider(Modifier.weight(1f).padding(start = 12.dp),
-            color = colors.outlineVariant.copy(alpha = .52f), thickness = .75.dp)
-    }
-    Column(Modifier.fillMaxWidth(), content = content)
+    Text(name, Modifier.padding(start = 21.dp, end = 21.dp, top = 19.dp, bottom = 8.dp).semantics { heading() },
+        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    Column(Modifier.fillMaxWidth().padding(horizontal = JournalStyle.pageInset)
+        .clip(JournalStyle.group).background(colors.surface), content = content)
 }
 
 @Composable
 private fun PreferenceSwitch(checked: Boolean) {
     val colors = MaterialTheme.colorScheme
-    val fraction by animateFloatAsState(if (checked) 1f else 0f,
+    val fraction = animateFloatAsState(if (checked) 1f else 0f,
         tween(Motion.State, easing = Motion.Ease), label = "Setting position")
-    // The whole row has the switch role. This drawing has no secondary tap target.
-    Canvas(Modifier.size(width = 38.dp, height = 23.dp)) {
+    Canvas(Modifier.size(width = 40.dp, height = 24.dp)) {
         val r = size.height / 2f
-        val track = lerp(colors.outline, colors.primary, fraction)
-        drawRoundRect(track, cornerRadius = androidx.compose.ui.geometry.CornerRadius(r))
-        drawCircle(lerp(colors.surface, colors.onPrimary, fraction), r - 3.dp.toPx(),
-            Offset(r + fraction * (size.width - size.height), r))
+        val f = fraction.value
+        val off = lerp(colors.surface, colors.onSurface, .20f)
+        drawRoundRect(lerp(off, colors.primary, f), cornerRadius = CornerRadius(r))
+        val knob = Offset(r + f * (size.width - size.height), r)
+        drawCircle(Color.Black.copy(alpha = .10f), r - 1.5.dp.toPx(), knob + Offset(0f, .6.dp.toPx()))
+        drawCircle(lerp(Color.White, colors.onPrimary, f), r - 2.2.dp.toPx(), knob)
     }
 }
 
@@ -94,25 +97,30 @@ private fun Setting(
     val control = if (checked == null) Modifier.clickable(role = Role.Button, onClick = action)
         else Modifier.toggleable(checked, role = Role.Switch) { action() }
     val stack = value != null && LocalDensity.current.fontScale > 1.2f
-    Row(Modifier.fillMaxWidth().then(control).heightIn(min = 52.dp)
-        .padding(horizontal = if (mark == null) 0.dp else 20.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically) {
+    val edge = if (mark == null) 0.dp else 13.dp
+    Row(Modifier.fillMaxWidth().then(control).heightIn(min = 53.dp)
+        .drawBehind {
+            if (mark != null) {
+                val end = size.height - .25.dp.toPx()
+                drawLine(colors.outlineVariant.copy(alpha = .65f), Offset(54.dp.toPx(), end),
+                    Offset(size.width - 12.dp.toPx(), end), .5.dp.toPx())
+            }
+        }.padding(horizontal = edge, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         if (mark != null) {
-            PreferenceIcon(mark)
-            Spacer(Modifier.width(14.dp))
+            PreferenceBadge(mark)
+            Spacer(Modifier.width(12.dp))
         }
-        Column(Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(name, style = MaterialTheme.typography.bodyLarge, fontSize = 16.sp, lineHeight = 22.sp)
+        Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(name, style = MaterialTheme.typography.bodyLarge, lineHeight = 23.sp)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                lineHeight = 18.sp, color = colors.onSurfaceVariant)
-            if (stack) Text(value, style = MaterialTheme.typography.bodyMedium,
-                color = colors.primary)
+                color = colors.onSurfaceVariant)
+            if (stack) Text(value, style = MaterialTheme.typography.bodyMedium, color = colors.primary)
         }
         if (checked != null) PreferenceSwitch(checked)
         else {
-            if (!stack && value != null) Text(value, Modifier.widthIn(max = 112.dp).padding(end = 7.dp),
+            if (!stack && value != null) Text(value, Modifier.widthIn(max = 110.dp).padding(end = 6.dp),
                 style = MaterialTheme.typography.bodyMedium, fontSize = 14.sp, color = colors.onSurfaceVariant)
-            PreferenceIcon(PreferenceMark.Next, Modifier.size(16.dp))
+            PreferenceIcon(PreferenceMark.Next, Modifier.size(15.dp))
         }
     }
 }
@@ -126,31 +134,88 @@ private fun Choice(
     Setting(title, value = values.getOrNull(selected) ?: values.first(), mark = mark) { show = true }
     if (!show) return
     val colors = MaterialTheme.colorScheme
-    AlertDialog(
-        onDismissRequest = { show = false }, shape = RoundedCornerShape(20.dp),
-        containerColor = colors.surface, tonalElevation = 0.dp,
-        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+    val scaleFactor = LocalDensity.current.fontScale
+    PaperDialog(
+        onDismissRequest = { show = false },
+        title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                values.forEachIndexed { i, value ->
-                    val active = i == selected
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .background(if (active) colors.primary.copy(alpha = .08f) else colors.surface)
-                        .selectable(active, role = Role.RadioButton) { show = false; select(i) }
-                        .heightIn(min = 50.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        val sample = if (scales == null) value
-                            else value + "   " + tr("拾起时光", "拾起時光", "DayTrace")
-                        Text(sample, Modifier.weight(1f), color = if (active) colors.primary else colors.onSurface,
-                            fontSize = (16 * (scales?.get(i) ?: 1f)).sp)
-                        if (active) Icon(Icons.Default.Check, tr("已选", "已選", "Selected"),
-                            Modifier.size(19.dp), tint = colors.primary)
+                if (mark == PreferenceMark.Theme && scaleFactor <= 1.3f) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        values.forEachIndexed { i, label ->
+                            val current = i == selected
+                            Column(Modifier.weight(1f).clip(JournalStyle.field)
+                                .selectable(current, role = Role.RadioButton) { show = false; select(i) }
+                                .padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                ThemeSample(i, current)
+                                Spacer(Modifier.height(9.dp))
+                                Text(label, color = if (current) colors.primary else colors.onSurface,
+                                    style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                } else {
+                    values.forEachIndexed { i, value ->
+                        val active = i == selected
+                        if (i > 0) HorizontalDivider(thickness = JournalStyle.rule)
+                        Row(Modifier.fillMaxWidth()
+                            .selectable(active, role = Role.RadioButton) { show = false; select(i) }
+                            .heightIn(min = 51.dp).padding(horizontal = 3.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            val textColor = if (active) colors.primary else colors.onSurface
+                            if (scales != null) {
+                                // Scale from the system font, not again from the current app preference.
+                                val points = 16 * scales[i] / scales[selected.coerceIn(scales.indices)]
+                                Text(value, color = textColor, style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.widthIn(min = 55.dp))
+                                Text(tr("拾起时光","拾起時光","DayTrace"), Modifier.weight(1f), color = textColor,
+                                    fontSize = points.sp, lineHeight = (points * 1.55f).sp)
+                            } else Text(value, Modifier.weight(1f), color = textColor, style = MaterialTheme.typography.bodyLarge)
+                            if (active) Ink(Glyph.Check, tr("已选", "已選", "Selected"), Modifier.size(19.dp), colors.primary)
+                        }
                     }
                 }
             }
         },
         confirmButton = { TextButton({ show = false }) { Text(tr("取消", "取消", "Cancel")) } }
     )
+}
+
+/** Three small renditions of the actual palette, with a split viewport for follow-system. */
+@Composable
+private fun ThemeSample(kind: Int, chosen: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxWidth().aspectRatio(.74f).clip(JournalStyle.field)
+        .border(if (chosen) 1.8.dp else JournalStyle.rule,
+            if (chosen) colors.primary else colors.outlineVariant, JournalStyle.field)) {
+        Canvas(Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            fun page(palette: ColorScheme) {
+                drawRect(palette.background)
+                fun bar(x: Float, y: Float, width: Float, height: Float, ink: Color) {
+                    drawRoundRect(ink, Offset(w*x,h*y), Size(w*width,h*height), CornerRadius(w*.035f))
+                }
+                bar(.1f,.13f,.4f,.055f,palette.onSurface)
+                repeat(12) { i ->
+                    val tone = when (i) {
+                        1,5,11 -> palette.primary
+                        2,8 -> Color(0xffffb774)
+                        else -> lerp(palette.surface, palette.onSurface, .14f)
+                    }
+                    bar(.10f + i%4*.21f,.27f + i/4*.18f,.165f,.145f,tone)
+                }
+                bar(0f,.85f,1f,.16f,palette.surface)
+                drawCircle(palette.primary, .083f*w, Offset(.5f*w,.915f*h))
+            }
+            page(if (kind == 2) night else light)
+            if (kind == 0) clipRect(left = w/2) { page(night) }
+        }
+        if (chosen) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(17.dp)
+            .background(colors.primary, CircleShape), contentAlignment = Alignment.Center) {
+            Ink(Glyph.Check, modifier = Modifier.size(12.dp), color = colors.onPrimary)
+        }
+    }
 }
 
 class Transfer : ViewModel() {
@@ -224,14 +289,14 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
     Surface(Modifier.fillMaxSize().then(if (tagsOpen) Modifier.clearAndSetSemantics { } else Modifier),
-        color = MaterialTheme.colorScheme.surface) {
+        color = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.safeDrawingPadding().widthIn(max = 640.dp).fillMaxSize()) {
+            Column(Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)).widthIn(max = 640.dp).fillMaxSize()) {
                 PreferencesHeader(tr("设置", "設定", "Settings")) { if (!job.busy) back() }
                 val scrolled by remember(scroll) { derivedStateOf { scroll.value != 0 } }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (scrolled) .45f else 0f))
                 Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
-                    Group(tr("外观与记录","外觀與記錄","Appearance & writing")) {
+                    Group(tr("外观","外觀","Appearance")) {
                         Choice(tr("主题","主題","Theme"),listOf(tr("跟随系统","跟隨系統","System"),
                             tr("浅色","淺色","Light"),tr("深色","深色","Dark")),config.dark, mark = PreferenceMark.Theme) { change(config.copy(dark=it)) }
                         val scales = listOf(.9f,1f,1.15f,1.3f)
@@ -239,20 +304,19 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             change(config.copy(scale=scales[it]))
                         }
                         val languages = listOf("zh-CN","zh-TW","en")
-                        Choice("语言 · Language",listOf("简体中文","繁體中文","English"),languages.indexOf(config.language), mark = PreferenceMark.Globe) {
+                        Choice(tr("语言","語言","Language"),listOf("简体中文","繁體中文","English"),languages.indexOf(config.language), mark = PreferenceMark.Globe) {
                             change(config.copy(language=languages[it]))
                         }
+                    }
+                    Group(tr("日记","日記","Journal")) {
                         Setting(tr("启动时打开月历","啟動時開啟月曆","Open calendar at startup"),checked=config.calendar, mark = PreferenceMark.Calendar) {
                             change(config.copy(calendar=!config.calendar))
                         }
                         Setting(tr("节省照片空间","節省相片空間","Compact photos"),
-                            tr("仅对新照片有损压缩，关闭时保留原文件。","僅對新相片有損壓縮，關閉時保留原檔。","Lossy compression for new photos. Off keeps originals."),config.compact, mark = PreferenceMark.Photo) {
+                            tr("开启后仅压缩新增照片，关闭时保留原图。","開啟後只壓縮新增相片，關閉時保留原圖。","Lossy compression for new photos. Off keeps originals."),config.compact, mark = PreferenceMark.Photo) {
                             change(config.copy(compact=!config.compact))
                         }
-                    }
-                    Group(tr("日记整理","日記整理","Organization")) {
-                        Setting(tr("管理标签","管理標籤","Manage tags"),
-                            tr("批量重命名、合并或移除","批次重新命名、合併或移除","Rename, merge or remove across entries"), mark = PreferenceMark.Tag) { tagsOpen = true }
+                        Setting(tr("管理标签","管理標籤","Manage tags"), mark = PreferenceMark.Tag) { tagsOpen = true }
                     }
                     Group(tr("隐私保护","隱私保護","Privacy")) {
                         val lockEnabled = remember(guard, revision) { guard.enabled }
@@ -279,8 +343,8 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                     }
                     Group(tr("数据与备份","資料與備份","Data & backup")) {
                         Text(tr("备份和导出均未加密。请选择可信位置，ZIP 包含回收站和草稿。","備份和匯出均未加密。請選擇可信位置，ZIP 包含回收筒和草稿。","Files are unencrypted. Choose a trusted location. ZIP includes trash and draft."),
-                            style=MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
-                        Setting(tr("完整备份","完整備份","Full backup"),"ZIP", mark = PreferenceMark.Archive) {
+                            style=MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp))
+                        Setting(tr("完整备份","完整備份","Full backup"),value = "ZIP", mark = PreferenceMark.Archive) {
                             destination.launch("DayTrace-${System.currentTimeMillis()}.zip")
                         }
                         Setting(tr("预览与合并备份","預覽與合併備份","Preview & merge ZIP"), mark = PreferenceMark.Restore) { source.launch(arrayOf("*/*")) }
@@ -303,8 +367,16 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         }
                     }
                     Group(tr("关于拾光日记","關於拾光日記","About DayTrace")) {
-                        Text("DayTrace  ${BuildConfig.VERSION_NAME}  ·  Apache-2.0",Modifier.padding(start=20.dp, end=20.dp, top=10.dp, bottom=5.dp), fontWeight=FontWeight.SemiBold)
-                        Text(tr("本地离线版，无广告、无追踪、无自动联网。","本機離線版，無廣告、無追蹤、無自動連網。","Offline. No ads, tracking or automatic network requests."), Modifier.padding(horizontal=20.dp, vertical=3.dp),style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.fillMaxWidth().padding(start=14.dp, end=14.dp, top=17.dp, bottom=6.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            DayStamp(Modifier.size(30.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text("DayTrace", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.weight(1f))
+                            Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(tr("本地离线版，无广告、无追踪、无自动联网。","本機離線版，無廣告、無追蹤、無自動連網。","Offline. No ads, tracking or automatic network requests."), Modifier.padding(horizontal=14.dp, vertical=5.dp),style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
                         Setting(tr("查看版本更新","檢視版本更新","View releases"),
                             tr("在浏览器打开 GitHub，手动核对正式版本。","在瀏覽器開啟 GitHub，手動核對正式版本。","Open GitHub in your browser to check stable releases."), mark = PreferenceMark.Release) {
                             try {
@@ -316,7 +388,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                                 job.result = browserError
                             }
                         }
-                        Setting(tr("开源许可","開源許可","Open-source licenses"),"Apache-2.0", mark = PreferenceMark.License) {
+                        Setting(tr("开源许可","開源許可","Open-source licenses"),value = "Apache-2.0", mark = PreferenceMark.License) {
                             scope.launch {
                                 try {
                                     license = withContext(Dispatchers.IO) {
@@ -347,21 +419,24 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         TagManagement(store, job, { tagsOpen = false }, fail, active = tagsOpen)
     }
     license?.let { content ->
-        AlertDialog(onDismissRequest={license=null},text={
+        PaperDialog(onDismissRequest={license=null},text={
             Text(content,Modifier.verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)
         },confirmButton={TextButton({license=null}){Text(ok)}})
     }
     if(dialog) ConfigureLock(guard,{dialog=false;revision++;privacy()},fail)
-    if(formats) AlertDialog(onDismissRequest={formats=false},confirmButton={TextButton({formats=false}){Text(cancel)}},
+    if(formats) PaperDialog(onDismissRequest={formats=false},confirmButton={TextButton({formats=false}){Text(cancel)}},
         title={Text(tr("选择格式","選擇格式","Choose format"))},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(tr("JSON 和 CSV 不含照片文件。","JSON 和 CSV 不含相片檔案。","JSON and CSV exclude photo files."))
+                Text(tr("JSON 和 CSV 不含照片文件。","JSON 和 CSV 不含相片檔案。","JSON and CSV exclude photo files."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
                 listOf("JSON","Markdown","HTML","CSV").zip(listOf("json","md","html","csv")).forEach { (name,ext) ->
-                    Setting(name) { format=ext; formats=false; textDestination.launch("DayTrace-${System.currentTimeMillis()}.$ext") }
+                    HorizontalDivider(thickness = JournalStyle.rule)
+                    Setting(name, value = ".$ext") { format=ext; formats=false; textDestination.launch("DayTrace-${System.currentTimeMillis()}.$ext") }
                 }
             }
         })
-    if(schedule) AlertDialog(onDismissRequest={schedule=false},title={Text(tr("自动备份","自動備份","Scheduled backup"))},
+    if(schedule) PaperDialog(onDismissRequest={schedule=false},title={Text(tr("自动备份","自動備份","Scheduled backup"))},
         text={Column(Modifier.verticalScroll(rememberScrollState())) {
             Text(tr("需持续读写所选目录。系统可能推迟任务，保留数量仅控制本应用创建的历史备份。","需持續讀寫所選目錄。系統可能延遲工作，保留數量僅控制本應用建立的歷史備份。","Needs persistent folder access. Android may delay runs. Retention only applies to backups created here."))
             Choice(tr("频率","頻率","Frequency"),listOf(close,daily,weekly),listOf(0,1,7).indexOf(days)){days=listOf(0,1,7)[it]}
@@ -373,18 +448,19 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         }){ Text(if(days==0) close else tr("选择文件夹","選擇資料夾","Choose folder")) }},
         dismissButton={TextButton({schedule=false}) {Text(cancel)}})
     job.preview?.let { (uri,p) ->
-        AlertDialog(onDismissRequest={job.preview=null},title={Text(tr("合并备份？","合併備份？","Merge backup?"))},
+        PaperDialog(onDismissRequest={job.preview=null},title={Text(tr("合并备份？","合併備份？","Merge backup?"))},
             text={Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(tr("日记 ${p.entries} · 照片 ${p.photos}\n重复 ${p.duplicates} · 冲突 ${p.conflicts}",
                     "日記 ${p.entries} · 相片 ${p.photos}\n重複 ${p.duplicates} · 衝突 ${p.conflicts}",
                     "${p.entries} entries · ${p.photos} photos\n${p.duplicates} duplicates · ${p.conflicts} conflicts"))
+                Spacer(Modifier.height(12.dp))
                 Text(tr("重复和冲突将跳过。仅空库恢复草稿和外观设置。","重複和衝突將略過。僅空資料庫還原草稿和外觀設定。","Duplicates and conflicts are skipped. Only an empty library receives the draft and appearance."))
             }},confirmButton={TextButton({
                 job.preview=null
                 job.submit { tick -> "$restored · ${store.restore(uri,p,tick)}" }
             }){Text(tr("合并","合併","Merge"))}},dismissButton={TextButton({job.preview=null}){Text(cancel)}})
     }
-    if(job.busy) AlertDialog(onDismissRequest={},confirmButton={},text={
+    if(job.busy) PaperDialog(onDismissRequest={},confirmButton=null,text={
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             LinearProgressIndicator(progress = { job.progress.coerceIn(0, 100) / 100f },
                 modifier = Modifier.fillMaxWidth())
@@ -392,7 +468,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         }
     })
     job.result?.let { result ->
-        AlertDialog(onDismissRequest={job.result=null;revision++},text={Text(result,Modifier.verticalScroll(rememberScrollState()))},
+        PaperDialog(onDismissRequest={job.result=null;revision++},text={Text(result,Modifier.verticalScroll(rememberScrollState()))},
             confirmButton={TextButton({job.result=null;revision++}){Text(ok)}})
     }
 }

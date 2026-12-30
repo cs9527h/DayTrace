@@ -1,6 +1,8 @@
 package io.daytrace.app
 
 import android.content.SharedPreferences
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.edit
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
@@ -19,41 +21,70 @@ private val LocalLanguage = staticCompositionLocalOf { Locale.SIMPLIFIED_CHINESE
     else -> cn
 }
 
-/** Shared optical sizes. Tap targets stay larger than the visible controls. */
+/** Shared dimensions are optical. Hit areas stay at least 48dp where space permits. */
 internal object JournalStyle {
-    val pageInset = 18.dp
+    val pageInset = 16.dp
+    val readingInset = 22.dp
     val photoGap = 4.dp
-    val photoCorner = 9.dp
-    val rail = 68.dp
-    val today = Color(0xffba5132)
-    val onToday = Color(0xffffffff)
+    val photoCorner = 8.dp
+    val rail = 56.dp
+    val panel = RoundedCornerShape(16.dp)
+    val group = RoundedCornerShape(15.dp)
+    val field = RoundedCornerShape(12.dp)
+    val today = Color(0xffd45b19)
+    val onToday = Color.White
+    val rule = .5.dp
 }
 
-private val light = lightColorScheme(
-    background = Color(0xfff6f3ec), surface = Color(0xfffffcf7),
-    onSurface = Color(0xff273331), onBackground = Color(0xff273331),
-    primary = Color(0xff205c56), onPrimary = Color.White,
-    secondary = Color(0xff526862), tertiary = Color(0xffa64b31),
-    secondaryContainer = Color(0xffe6ebe4), onSecondaryContainer = Color(0xff174d42),
-    primaryContainer = Color(0xffd9eae2), onPrimaryContainer = Color(0xff154239),
-    tertiaryContainer = Color(0xffffdfbc), onTertiaryContainer = Color(0xff71370e),
-    surfaceVariant = Color(0xffebe8df), onSurfaceVariant = Color(0xff626961),
-    surfaceContainer = Color(0xfff3efe6), surfaceContainerHigh = Color(0xffeeeae0),
-    surfaceContainerHighest = Color(0xffe9e4d9), surfaceContainerLow = Color(0xfff9f6ef),
-    outline = Color(0xff717d77), outlineVariant = Color(0xffddd9cf)
+// Neutral ground for browsing, untinted paper for the text itself.
+internal val light = lightColorScheme(
+    background = Color(0xfff3f5f7), surface = Color.White,
+    onSurface = Color(0xff202628), onBackground = Color(0xff202628),
+    primary = Color(0xff137953), onPrimary = Color.White,
+    secondary = Color(0xff496558), tertiary = Color(0xffbd512d),
+    secondaryContainer = Color(0xffe9f1ed), onSecondaryContainer = Color(0xff275b41),
+    primaryContainer = Color(0xffddf3e7), onPrimaryContainer = Color(0xff12593f),
+    tertiaryContainer = Color(0xffffe5cd), onTertiaryContainer = Color(0xff86370f),
+    surfaceVariant = Color(0xffebeff1), onSurfaceVariant = Color(0xff646e74),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
+    surfaceContainer = Color(0xfff4f6f8), surfaceContainerHigh = Color(0xffeef1f4),
+    surfaceContainerHighest = Color(0xffe7ebef), surfaceTint = Color.Transparent,
+    outline = Color(0xff838e96), outlineVariant = Color(0xffdfe4e8),
+    error = Color(0xffbb3930), inverseSurface = Color(0xff272e2e),
+    inverseOnSurface = Color.White, inversePrimary = Color(0xff8fe3bd)
 )
-private val night = darkColorScheme(
-    background = Color(0xff171e1d), surface = Color(0xff171e1d),
-    onSurface = Color(0xffe5e9e2), onBackground = Color(0xffe5e9e2),
-    primary = Color(0xff9cd6c3), onPrimary = Color(0xff0b392f),
-    secondary = Color(0xffbdd4ca), tertiary = Color(0xffffbd84),
-    secondaryContainer = Color(0xff31463d), onSecondaryContainer = Color(0xffcdf1df),
-    primaryContainer = Color(0xff285146), onPrimaryContainer = Color(0xffcbf2e4),
-    tertiaryContainer = Color(0xff644022), onTertiaryContainer = Color(0xffffdfbc),
-    surfaceVariant = Color(0xff29332f), onSurfaceVariant = Color(0xffb7c4bd),
-    surfaceContainer = Color(0xff202928), surfaceContainerHigh = Color(0xff29312e),
-    surfaceContainerHighest = Color(0xff303936), surfaceContainerLow = Color(0xff1b2420),
-    outline = Color(0xff8c9c95), outlineVariant = Color(0xff38433f)
+internal val night = darkColorScheme(
+    background = Color(0xff131619), surface = Color(0xff1e2226),
+    onSurface = Color(0xffebeeef), onBackground = Color(0xffebeeef),
+    primary = Color(0xff79d9aa), onPrimary = Color(0xff103827),
+    secondary = Color(0xffb7cec2), tertiary = Color(0xffffa578),
+    secondaryContainer = Color(0xff2c4139), onSecondaryContainer = Color(0xffd6f1e0),
+    primaryContainer = Color(0xff204b3c), onPrimaryContainer = Color(0xffbaf4d7),
+    tertiaryContainer = Color(0xff613b28), onTertiaryContainer = Color(0xffffddc5),
+    surfaceVariant = Color(0xff2c3338), onSurfaceVariant = Color(0xffacb6bd),
+    surfaceContainerLowest = Color(0xff14181a), surfaceContainerLow = Color(0xff202528),
+    surfaceContainer = Color(0xff252a2e), surfaceContainerHigh = Color(0xff2b3136),
+    surfaceContainerHighest = Color(0xff333a40), surfaceTint = Color.Transparent,
+    outline = Color(0xff8d9aa3), outlineVariant = Color(0xff373e43),
+    error = Color(0xffff9689), inverseSurface = Color(0xffeff4f3),
+    inverseOnSurface = Color(0xff191d20), inversePrimary = Color(0xff125e45)
+)
+
+private val journalType = Typography(
+    headlineSmall = TextStyle(fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.55).sp),
+    titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
+    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, letterSpacing = .15.sp),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
+    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 26.sp),
+    bodyMedium = TextStyle(fontSize = 15.sp, lineHeight = 23.sp),
+    bodySmall = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
+)
+private val journalShapes = Shapes(
+    extraSmall = RoundedCornerShape(7.dp), small = RoundedCornerShape(10.dp),
+    medium = JournalStyle.field, large = JournalStyle.group, extraLarge = JournalStyle.panel
 )
 
 data class Appearance(val dark:Int, val scale:Float, val compact:Boolean, val calendar:Boolean, val language:String) {
@@ -74,16 +105,8 @@ fun JournalTheme(config:Appearance, content:@Composable (Boolean)->Unit) {
     val lang = when(config.language) { "en" -> Locale.ENGLISH; "zh-TW" -> Locale.TRADITIONAL_CHINESE; else -> Locale.SIMPLIFIED_CHINESE }
     CompositionLocalProvider(LocalLanguage provides lang,
         LocalDensity provides Density(density.density,density.fontScale * config.scale.coerceIn(0.8f,1.5f))) {
-        MaterialTheme(colorScheme = if (dark) night else light, typography = Typography(
-            headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 29.sp, letterSpacing = (-.4).sp),
-            titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 27.sp),
-            titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp),
-            labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, letterSpacing = .25.sp),
-            labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
-            labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 19.sp),
-            bodyLarge = TextStyle(fontSize=16.sp, lineHeight=26.sp),
-            bodyMedium = TextStyle(fontSize=15.sp, lineHeight=24.sp),
-            bodySmall = TextStyle(fontSize=13.sp, lineHeight=20.sp)
-        )) { content(dark) }
+        MaterialTheme(colorScheme = if (dark) night else light, typography = journalType, shapes = journalShapes) {
+            content(dark)
+        }
     }
 }

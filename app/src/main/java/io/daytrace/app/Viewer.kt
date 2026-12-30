@@ -12,8 +12,13 @@ import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -52,11 +57,18 @@ internal fun localPhotoRequest(file: File, maxEdge: Int, retry: Int = 0): ImageR
 }
 
 @Composable
-fun Photo(store: Store, id: String, modifier: Modifier) {
+fun Photo(store: Store, id: String, modifier: Modifier, keepAspect: Boolean = false) {
     var attempt by remember(id) { mutableIntStateOf(0) }
     var fallback by remember(id) { mutableStateOf(false) }
     var failed by remember(id) { mutableStateOf(false) }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+    var aspect by remember(id) { mutableFloatStateOf(1f) }
+    val frame = if (keepAspect) modifier.layout { child, bounds ->
+        val width = (bounds.maxHeight * aspect).roundToInt().coerceIn(bounds.minWidth, bounds.maxWidth)
+        val height = (width / aspect).roundToInt().coerceIn(bounds.minHeight, bounds.maxHeight)
+        val image = child.measure(androidx.compose.ui.unit.Constraints.fixed(width, height))
+        layout(width, height) { image.placeRelative(0, 0) }
+    } else modifier
+    Box(frame.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         if (failed) {
             TextButton(onClick = { fallback = false; failed = false; attempt++ }) {
                 Text(tr("加载失败 · 重试", "載入失敗 · 重試", "Unavailable · Retry"))
@@ -66,7 +78,13 @@ fun Photo(store: Store, id: String, modifier: Modifier) {
                 AsyncImage(
                     model = localPhotoRequest(if (fallback) store.file(id) else store.thumb(id), 480, attempt),
                     contentDescription = tr("照片", "相片", "Photo"),
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (keepAspect) ContentScale.Fit else ContentScale.Crop,
+                    onSuccess = {
+                        val image = it.result.drawable
+                        if (keepAspect && image.intrinsicWidth > 0 && image.intrinsicHeight > 0) {
+                            aspect = image.intrinsicWidth.toFloat() / image.intrinsicHeight
+                        }
+                    },
                     modifier = Modifier.fillMaxSize(),
                     onError = { if (fallback) failed = true else fallback = true }
                 )
@@ -111,56 +129,62 @@ fun Viewer(
         }
     }
 
+    var controls by rememberSaveable { mutableStateOf(true) }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
-            ZoomPhoto(store, ids[page], page == pager.settledPage)
+        HorizontalPager(state = pager, pageSpacing = 10.dp, modifier = Modifier.fillMaxSize()) { page ->
+            ZoomPhoto(store, ids[page], page == pager.settledPage) { controls = !controls }
         }
-        Row(
-            Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .54f))
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Default.Close, tr("关闭", "關閉", "Close"), tint = Color.White)
-            }
-            Text("${pager.currentPage + 1} / ${ids.size}", Modifier.weight(1f), color = Color.White)
-            TextButton(
-                enabled = pending == null && !saving,
-                onClick = {
-                    val id = ids[pager.currentPage]
-                    pending = id
-                    scope.launch {
-                        try {
-                            val mime = withContext(Dispatchers.IO) {
-                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                BitmapFactory.decodeFile(store.file(id).path, bounds)
-                                bounds.outMimeType ?: throw IOException("Unreadable image")
+        AnimatedVisibility(controls, enter = fadeIn(tween(Motion.State)), exit = fadeOut(tween(Motion.State))) {
+            Row(
+                Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .54f))
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Ink(Glyph.Close, tr("关闭", "關閉", "Close"), color = Color.White)
+                }
+                Text("${pager.currentPage + 1} / ${ids.size}", Modifier.weight(1f), color = Color.White,
+                    textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+                IconButton(
+                    enabled = pending == null && !saving,
+                    onClick = {
+                        val id = ids[pager.currentPage]
+                        pending = id
+                        scope.launch {
+                            try {
+                                val mime = withContext(Dispatchers.IO) {
+                                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    BitmapFactory.decodeFile(store.file(id).path, bounds)
+                                    bounds.outMimeType ?: throw IOException("Unreadable image")
+                                }
+                                val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "img"
+                                destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                    type = mime
+                                    putExtra(Intent.EXTRA_TITLE, "DayTrace-${id.take(8)}.$ext")
+                                })
+                            } catch (e: CancellationException) {
+                                pending = null
+                                throw e
+                            } catch (e: Exception) {
+                                pending = null
+                                onError(e)
                             }
-                            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "img"
-                            destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                                addCategory(Intent.CATEGORY_OPENABLE)
-                                type = mime
-                                putExtra(Intent.EXTRA_TITLE, "DayTrace-${id.take(8)}.$ext")
-                            })
-                        } catch (e: CancellationException) {
-                            pending = null
-                            throw e
-                        } catch (e: Exception) {
-                            pending = null
-                            onError(e)
                         }
                     }
+                ) {
+                    if (saving) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                    else Ink(Glyph.Save, tr("另存照片", "另存相片", "Save copy"), color = Color.White)
                 }
-            ) {
-                Text(tr("另存照片", "另存相片", "Save copy"), color = Color.White)
             }
         }
     }
 }
 
 @Composable
-private fun ZoomPhoto(store: Store, id: String, current: Boolean) {
+private fun ZoomPhoto(store: Store, id: String, current: Boolean, toggle: () -> Unit) {
+    val tap by rememberUpdatedState(toggle)
     val zoomScope = rememberCoroutineScope()
     var zoomJob by remember(id, current) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     DisposableEffect(id, current) { onDispose { zoomJob?.cancel() } }
@@ -190,12 +214,15 @@ private fun ZoomPhoto(store: Store, id: String, current: Boolean) {
         } else key(id, current, attempt) {
             val maxEdge = if (Runtime.getRuntime().maxMemory() < 200_000_000) 1536 else 2560
             val request = localPhotoRequest(store.file(id), maxEdge, attempt)
+            var loaded by remember { mutableStateOf(false) }
+            if (!loaded) AsyncImage(model = localPhotoRequest(store.thumb(id), 480), contentDescription = null,
+                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             AsyncImage(
                 model = request, contentDescription = tr("照片", "相片", "Photo"),
                 modifier = Modifier.fillMaxSize()
                     .onSizeChanged { bounds = it }
                     .pointerInput(id, current) {
-                        detectTapGestures(onDoubleTap = { pivot ->
+                        detectTapGestures(onTap = { tap() }, onDoubleTap = { pivot ->
                             zoomJob?.cancel()
                             zoomJob = zoomScope.launch {
                                 val target = if (scale > 1f) 1f else 2.5f
@@ -229,6 +256,7 @@ private fun ZoomPhoto(store: Store, id: String, current: Boolean) {
                     },
                 contentScale = ContentScale.Fit,
                 onSuccess = {
+                    loaded = true
                     val image = it.result.drawable
                     if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0)
                         ratio = image.intrinsicWidth.toFloat() / image.intrinsicHeight

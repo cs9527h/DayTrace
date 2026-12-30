@@ -74,11 +74,12 @@ class MainActivity : FragmentActivity() {
             JournalTheme(config) { dark ->
                 // API 26–28 draws a navigation scrim. Set its color and icon
                 // brightness together when the journal overrides system night mode.
-                val bar = MaterialTheme.colorScheme.background.toArgb()
-                DisposableEffect(dark, bar) {
+                val viewing = session.viewer != null && !session.locked
+                val bar = if (viewing) android.graphics.Color.BLACK else MaterialTheme.colorScheme.surface.toArgb()
+                DisposableEffect(dark, bar, viewing) {
                     enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.auto(0, 0) { dark },
-                        navigationBarStyle = SystemBarStyle.auto(bar, bar) { dark }
+                        statusBarStyle = SystemBarStyle.auto(0, 0) { dark || viewing },
+                        navigationBarStyle = SystemBarStyle.auto(bar, bar) { dark || viewing }
                     )
                     onDispose { }
                 }
@@ -163,7 +164,7 @@ private fun Diary(
             (target ?: previous)?.let { Viewer(it.first,it.second,store,{ session.viewer=null },fail) }
         }
     }
-    if (conflict) AlertDialog(onDismissRequest={conflict=false},
+    if (conflict) PaperDialog(onDismissRequest={conflict=false},
         title={ Text(tr("有一篇未完成的草稿","有一篇未完成的草稿","Unfinished draft")) },
         text={ Text(tr("请先保存或放弃草稿，再编辑其他日记。","請先儲存或放棄草稿，再編輯其他日記。","Save or discard your draft before editing another entry.")) },
         confirmButton={TextButton({ conflict=false; session.editing=draft }) { Text(tr("继续写","繼續寫","Continue")) }})
@@ -178,7 +179,7 @@ private fun Diary(
             else -> tr("请检查存储空间和数据完整性后重试。","請檢查儲存空間和資料完整性後重試。","Check storage space and data integrity, then retry.")
         }
         val close = { failure=null; if(entries==null) retry++ }
-        AlertDialog(onDismissRequest=close, title={Text(tr("操作未完成","操作未完成","Couldn’t finish"))},
+        PaperDialog(onDismissRequest=close, title={Text(tr("操作未完成","操作未完成","Couldn’t finish"))},
             text={Text(message)},confirmButton={TextButton(close){Text(tr("知道了","知道了","OK"))}})
     }
 }

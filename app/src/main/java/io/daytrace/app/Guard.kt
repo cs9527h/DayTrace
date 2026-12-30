@@ -77,7 +77,7 @@ class Guard(val activity:FragmentActivity) {
 
 @Composable
 private fun SecretInput(value:String, update:(String)->Unit, label:String, pin:Boolean = false) {
-    OutlinedTextField(value,{ if (it.length <= 128) update(it) },label={Text(label)},singleLine=true,
+    OutlinedTextField(value,{ if (it.length <= 128) update(it) },label={Text(label)},singleLine=true, shape=JournalStyle.field,
         keyboardOptions=KeyboardOptions(keyboardType=if(pin) KeyboardType.NumberPassword else KeyboardType.Password),
         visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
 }
@@ -98,9 +98,10 @@ fun Unlock(guard:Guard, unlocked:()->Unit) {
                 }
             })
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState())
+    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
         .padding(32.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-        Icon(painterResource(R.drawable.mark),null,tint=MaterialTheme.colorScheme.primary)
+        DayStamp(Modifier.size(61.dp))
+        Spacer(Modifier.height(15.dp))
         Text(title,style=MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(24.dp))
         Box(Modifier.widthIn(max=400.dp)) {
@@ -136,7 +137,7 @@ fun ConfigureLock(guard:Guard, done:()->Unit, fail:(Throwable)->Unit) {
     var error by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val existing = remember { guard.enabled }
-    AlertDialog(onDismissRequest={ if(!busy) done() },
+    PaperDialog(onDismissRequest={ if(!busy) done() },
         title={ Text(if(existing) tr("关闭应用锁","關閉應用鎖","Disable lock") else tr("设置应用锁","設定應用鎖","Set up lock")) },
         text={ Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text(tr("应用锁不加密数据库。密码或设备密钥丢失可能导致无法解锁，请先备份。","應用鎖不加密資料庫。密碼或裝置金鑰遺失可能導致無法解鎖，請先備份。","The database remains unencrypted. Back up first. Losing your password or device key can lock you out."))

@@ -2,6 +2,8 @@ package io.daytrace.app
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
@@ -57,8 +59,8 @@ internal fun TagManagement(
     val list = rememberLazyListState()
     val colors = MaterialTheme.colorScheme
     val overlay = if (active) Modifier else Modifier.clearAndSetSemantics {}
-    Surface(overlay.fillMaxSize(), color = colors.surface) {
-        Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+    Surface(overlay.fillMaxSize(), color = colors.background) {
+        Box(Modifier.safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
                 PreferencesHeader(name) { if (active) back() }
                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = .45f))
@@ -74,14 +76,14 @@ internal fun TagManagement(
                     }.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 22.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            PreferenceIcon(PreferenceMark.Tag)
+                            PreferenceBadge(PreferenceMark.Tag)
                             Spacer(Modifier.width(12.dp))
                             Text(tr("将修改 $n 篇日记中的 #$source","將修改 $n 篇日記中的 #$source",
                                 "Change #$source in $n entries"), maxLines = 3,
                                 style = MaterialTheme.typography.bodyMedium, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedTextField(dest, { dest = it }, Modifier.fillMaxWidth(), singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = JournalStyle.field,
                             isError = !valid, label = { Text(tr("新标签","新標籤","New tag")) },
                             supportingText = { Text(if (valid) tr("留空仅移除标签，保留日记。",
                                 "留空只移除標籤，保留日記。","Leave blank to remove only the tag.")
@@ -94,8 +96,8 @@ internal fun TagManagement(
                         }, colors = ButtonDefaults.buttonColors(
                             containerColor = if (dest.isEmpty()) colors.error else colors.primary,
                             contentColor = if (dest.isEmpty()) colors.onError else colors.onPrimary
-                        ), shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) { Text(action) }
+                        ), shape = JournalStyle.field,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(action) }
                     }
                 } else if (counts == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else {
@@ -112,12 +114,16 @@ internal fun TagManagement(
                             Text(tr("暂无可整理的标签","尚無可整理的標籤","No editable tags yet"),
                                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         }
-                    } else LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list) {
+                    } else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)
+                        .padding(horizontal = JournalStyle.pageInset).clip(JournalStyle.group)
+                        .background(colors.surface), state = list) {
                         items(counts.keys.toList(), key = { it }) { tag ->
                             Row(Modifier.fillMaxWidth()
                                 .clickable(enabled = active, role = Role.Button) { source = tag; dest = tag }
                                 .heightIn(min = 54.dp).padding(horizontal = 20.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
+                                PreferenceBadge(PreferenceMark.Tag)
+                                Spacer(Modifier.width(12.dp))
                                 Text("#$tag", Modifier.weight(1f), maxLines = 2,
                                     style = MaterialTheme.typography.bodyLarge, overflow = TextOverflow.Ellipsis)
                                 Text(counts.getValue(tag).toString(), Modifier.padding(horizontal = 8.dp),

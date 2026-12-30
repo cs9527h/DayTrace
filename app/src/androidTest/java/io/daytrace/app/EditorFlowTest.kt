@@ -1,5 +1,7 @@
 package io.daytrace.app
 
+import android.view.inputmethod.EditorInfo
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
@@ -112,6 +114,48 @@ class EditorFlowTest {
             val ids = entries.map { it.id }.toSet()
             store.trash(ids, true)
             store.purge(ids)
+        }
+    }
+
+    /** Exercise the Android input connection. Replacing a composing syllable must
+     * not leave intermediate Latin fragments in undo, the draft or a saved entry. */
+    @Test fun chineseCompositionSurvivesExpansionAndUndo() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(context.packageName.endsWith(".debug"))
+        val store = Store.get(context)
+        check(runBlocking { store.draft() } == null)
+        val entry = Entry(text = "去看")
+        val active = mutableStateOf(true)
+        lateinit var view: android.view.View
+        ui.setContent {
+            view = LocalView.current
+            JournalTheme(Appearance(1, 1f, false, true, "zh-CN")) {
+                if (active.value) Editor(entry, store, false, { active.value = false },
+                    { active.value = false }, { _, _ -> error("Unexpected preview") }, { throw it })
+            }
+        }
+        val body = ui.onNodeWithTag("editor.body")
+        body.assertIsFocused()
+        val input = ui.runOnIdle { requireNotNull(view.onCreateInputConnection(EditorInfo())) }
+        for (segment in listOf("h", "ha", "hai")) {
+            ui.runOnIdle { check(input.setComposingText(segment, 1)) }
+            body.assertTextEquals("去看$segment")
+        }
+        ui.onNodeWithTag("editor.expand").performClick()
+        body.assertIsFocused()
+        ui.runOnIdle { check(input.commitText("海", 1)) }
+        body.assertTextEquals("去看海")
+        ui.onNodeWithTag("editor.undo").performClick()
+        body.assertTextEquals("去看")
+        ui.onNodeWithTag("editor.redo").performClick()
+        body.assertTextEquals("去看海")
+        ui.onNodeWithTag("editor.save").assertIsEnabled().performClick()
+        ui.waitUntil(10000) { ui.waitForIdle(); !active.value }
+        runBlocking {
+            assertNull(store.draft())
+            assertEquals("去看海", store.entries.first().single { it.id == entry.id }.text)
+            store.trash(setOf(entry.id), true)
+            store.purge(setOf(entry.id))
         }
     }
 }
