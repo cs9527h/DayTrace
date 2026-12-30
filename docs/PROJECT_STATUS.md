@@ -1,13 +1,13 @@
 # 拾光日记 0.1.0 (1) · 候选交接
 
-[公开 main](https://github.com/cs9527h/DayTrace/tree/main) 的本轮应用提交为 [abebef8](https://github.com/cs9527h/DayTrace/commit/abebef8fba2aaf899474bbfd7334fbeb527f9e58)。最新交接提交可用 `git log -1 --oneline -- docs/PROJECT_STATUS.md` 获取。文档、截图更新不改变构建输入。未打发布标签，未建立 Release 或草稿。正式发布须等项目所有者明确确认。
+[应用提交 35e3e79](https://github.com/cs9527h/DayTrace/commit/35e3e799f0d1fd0c7123d895fb54c750f0c7c4db) 在公开 main 上，基线为 d7a8261。文档提交可用 git log -1 --oneline -- docs/PROJECT_STATUS.md 定位。候选标识 v0.1.0-rc.1。查询 [GitHub Releases](https://github.com/cs9527h/DayTrace/releases) 获取实时分发状态，私人草稿不提供公开下载。稳定版尚未授权发布。
 
 ## 构建与校验
 
-- io.daytrace.app，Android 8.0（API 26）至目标 SDK 36，arm64-v8a、x86_64。DayTrace-v0.1.0.apk 为 2,445,748 字节，SHA-256 为 `a50ad70fc3a28765d9e59c316de9b531ec9c49be6ba2fdeea2036e28e0b0460d`。
-- 既有 RSA-4096 证书，v2、v3 签名均通过。证书 SHA-256 为 `fd92fda4bcea233677ab8b9efe2debe4634ef43f8e9c0cd8ddbf390c3d303ef9`。参见 [安装](INSTALL.md) 与 [签名恢复步骤](RELEASING.md)。
-- [远程 CI](https://github.com/cs9527h/DayTrace/actions/runs/52427552804) 的构建及两个模拟器任务通过。API 26 和 API 36 各 10 项 Debug 测试。主机 JVM/Robolectric 47 项通过。Lint 0 错误、23 警告。[测试明细](TEST_REPORT.md)、[视觉核验](UI_CHECKS.md) 和 [性能样本](PERFORMANCE.md) 分别区分版本和环境。
-- 保留单模块 Kotlin、Compose 和 SQLiteOpenHelper v1。事务、外键、串行写入、Flow 刷新。原图在应用私有目录，ZIP 可迁移。SharedPreferences 存偏好，WorkManager 按授权调度。Keystore 支持应用锁。数据库、照片、普通 ZIP 均未做应用层加密。
+- io.daytrace.app，Android 8.0（API 26）起，目标 SDK 36，arm64-v8a、x86_64。DayTrace-v0.1.0.apk 为 2,499,668 字节，SHA-256 为 `352e3aad4179e5bc8b12c62e9da569d4c924b5215c4f5db9bed6e13e64cc2fbc`。
+- 沿用项目证书，v2 和 v3 签名有效。证书 SHA-256 为 `fd92fda4bcea233677ab8b9efe2debe4634ef43f8e9c0cd8ddbf390c3d303ef9`。[安装步骤](INSTALL.md) · [签名恢复](RELEASING.md)。
+- [应用 CI](https://github.com/cs9527h/DayTrace/actions/runs/52546601700) 三项通过。API 26 和 36 各 10 项 Debug 仪器化。主机 52 项 JVM/Robolectric 通过。Lint 0 错误、23 警告。API 26 原签名覆盖 abebef8 后回读安装包，字节一致。真机验收未完成。
+- 本轮只改表现层、品牌和对应回归。见 [视觉核验](UI_CHECKS.md)、[设计规范](DESIGN_SYSTEM.md) 与 [测试报告](TEST_REPORT.md)。没有联网变更，应用数据库、照片与普通 ZIP 没有应用层加密。
 
 ## 已实现
 
@@ -16,7 +16,13 @@
 - 搜索和筛选、图片校验、ZIP 预览合并、JSON / Markdown / HTML / CSV 阅读副本。安全边界见 [隐私说明](../PRIVACY.md) 和 [格式限制](DATA_FORMAT.md)。未做无损第三方迁移。
 - 源码、CI 配置、Apache-2.0、原创图形、36 帧分析和合成数据运行截图已纳入 Git。外部参考包、真实日记、APK、凭据和签名私钥均不入库。
 
-## 本轮修改
+## 当前主线
+
+- 应用层有独立滚动状态、单一活动列表和按目的地选择的转场。修订了日期轨、时间轴行距、原图预览、编辑器焦点和 IME 边距，增加十二幅原创邮票。后续优先复核真机键盘、相机和导航。保留现有签名和未合并的 S3 实验。
+- 回归覆盖 320dp 长文展开与收起、同日多条与跨月数据、往返方向、闰日和重复点击。模拟器不能代表真机渲染速度。
+- 预发布已获有条件授权，须核验独立签名保管、候选安装与远程附件。正式版使用独立的受保护流程，仍需所有者最终确认。
+
+## 保留的历史修复
 
 - 处理 Android 8 设备浅色、应用深色时系统三键栏对比不足的问题，保持图标亮度和底色同步。新增 scripts/check-navigation.py 和签名包实测，见 [视觉核验](UI_CHECKS.md)。
 - 复现并修正冷启动首次打开单日只见日期的现象。单日独立布局直接观察浏览索引。API 26 签名包覆盖后核验文字和原图，再次强停重开后复查。
@@ -30,3 +36,7 @@
 1. 所有者分别保管签名容器与密码，验收双份离线备份、独立恢复、受保护发布环境及必要秘密。工作区隔离重签成功不能证明离线可恢复。GitHub 代码写入已可用，集成对仓库管理功能返回 403，管理员需另核对主分支保护、Actions 权限及 About 介绍和 Topics。
 2. 按 [真机清单](INSTALL.md) 验证 arm64、相机、多选、系统文件提供者、强生物识别、后台锁和轮转、输入法、大字体与 TalkBack。复测快速导航、长期内存、真实满盘和进程中止，验证可独立还原。尚无已发布旧版本可测真实跨版本迁移。
 3. 处理 [同名风险](ASSET_REGISTER.md)，核对许可与签名后再评估草稿门禁。不要用候选作为私人数据唯一副本。未实现自动联网更新、云同步或经样本验证的外部迁移。本轮不启动下一版本。更多限制见 [已知问题](KNOWN_ISSUES.md)。
+
+## 候选交接渠道
+
+[rc.1 维护者草稿](https://github.com/cs9527h/DayTrace/releases/tag/untagged-385e9bac3511eae55cae) 已创建。当前集成能写仓库和草稿，uploads.github.com 上传返回 HTTP 401，未验证任何草稿附件。不要把草稿地址当作公开下载。使用 GitHub Actions 的 Signed candidate acceptance 验收签名制品。详见 [传输说明](RELEASING.md)。未收到所有者离线保管恢复结果，尚无 production 和 publication 受保护环境。不得公开预发布或稳定版。

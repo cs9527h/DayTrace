@@ -3,7 +3,7 @@
 |位置|来源与许可|发布约束|
 |---|---|---|
 |docs/assets/logo.svg、res/drawable/mark.xml、mipmap-anydpi、theme.xml|本项目原创书页和日出矢量，Apache-2.0|自适应及单色图标复用同一原创路径|
-|Stamps.kt、JournalChrome.kt、EditorTool.kt|本项目以 Compose 绘制邮票、导航和工具图形，Apache-2.0|日记照片为用户数据，不属于图形许可范围|
+|Stamps.kt、JournalChrome.kt、EditorTool.kt、PreferenceMark.kt、drawable/print_*.xml|本项目以 Compose 绘制邮票、导航和工具图形，Apache-2.0|日记照片为用户数据，不属于图形许可范围|
 |Material 图标、Compose、AndroidX、Coroutines、Coil 及传递组件|依赖原作者，按照 POM 和各自 NOTICE 保留归属|锁定版本清单见 [libraries.txt](../app/src/main/assets/libraries.txt)，Apache-2.0 全文见 [LICENSE](../LICENSE)|
 |应用文字|使用系统字体|不分发第三方字体文件|
 |docs/screens/api26、docs/screens/jvm|DayTrace 运行时及专门生成的测试文字、图案|系统栏、系统文件选择器、键盘等属于原平台，保留在操作证据中。没有把系统图形提取为应用素材|
@@ -24,3 +24,7 @@
 ## 90b8eff 打包检查
 
 从签名 APK 读回 assets/LICENSE、assets/libraries.txt，分别与根目录 LICENSE 和应用声明文件逐字节比对。两个 ABI 的 libandroidx.graphics.path.so 均有三个 LOAD 段，对齐值均为 0x4000（16 KiB）。APK 也通过 zipalign -P 16 -c 4 检查。未在 16 KiB 页大小的 arm64 真机验证。
+
+## 1114bc0 视觉资源
+
+十二幅原创画面为山湖、窗台、灯塔、春花、帆船、咖啡、露营、电车、飞鹤、冬屋、橙子与热气球。资源随项目按 Apache-2.0 提供。邮票齿孔、邮戳、书页和日出标志、工具栏与设置符号在项目内绘制。参考应用素材和操作截图不进入仓库或 APK。

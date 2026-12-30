@@ -31,3 +31,21 @@ sha256sum --check SHA256SUMS.txt
 只在核对通过后手动确认安装。签名不匹配时停止操作，保留现有数据。
 
 也可在源码根目录运行 `scripts/verify-apk.sh /path/to/DayTrace-v0.1.0.apk`。同时检查证书固定指纹、v2、16 KiB ZIP 对齐、核心权限、ABI、包名、版本信息、APK 完整性与体积。此脚本依赖 Build Tools 36.0.0、GNU coreutils 和 Python 3。校验摘要须另外通过可信渠道获得。
+
+## v0.1.0-rc.1 试用包的边界
+
+候选标识仅用于区分制品，不改变包内版本。核对公共提交的 Android verification、R8 归档摘要和内部版本控制元数据，在签名隔离区签署，逐项比对签名前后 APK 内容及证书，再在隔离设备覆盖，回读安装文件。候选草稿只供维护者复核。草稿创建后重新下载每个附件逐字节比对。未核实独立备份恢复与发布保护前不公开，未获稳定版授权不操作 v0.1.0。遇到失败先核对已有草稿，不重建目标或覆盖附件。
+
+### 离线签名交接
+
+Signed candidate acceptance 限定所有者在 main 主动运行。它仅有只读仓库和 Actions 访问权限，不创建标签、修改 Release 或访问签名凭据。对本次候选，下载源运行 52546601700 的 release-unsigned 并验证归档与 APK 摘要。使用已在隔离环境签署、验证和设备回读的候选文件执行下列命令。
+
+```bash
+zstd -16 --patch-from=app-release-unsigned.apk DayTrace-v0.1.0.apk -o candidate.zst
+base64 -w0 candidate.zst > transport.txt
+gh workflow run candidate.yml --ref main -F transport=@transport.txt
+```
+
+输入仅为两个 APK 间公开字节的压缩差异，不能传入密钥库、口令、凭据或用户文件。不得提交传输文件。输入内容可通过制品取得，按公开数据处理。脚本在解压前检查两个输入的固定 SHA-256，随后验证完整 APK 摘要、项目证书、ABI 和包清单。只有安装、连续记录、同签重装与数据复核均成功才上传签名候选测试制品。Actions 制品有保留期，不能代替 Release。若源制品到期，用独立保留的已核验 APK 进行后续验收，不接受其他构建自动替换。
+
+此任务只服务于当前 rc.1。后续版本重新审定源提交、制品、哈希和审批流程。若 zstd 版本导致压缩输出不同，请保留原交接文件，不放宽校验。

@@ -1,5 +1,21 @@
 # 页面核验记录
 
+## 35e3e79 · 对照 abebef8
+
+本轮签名包在 API 26 的 x86_64 软件模拟器覆盖旧版，使用合成记录，保留旧图文和深色偏好。对照设备为相同分辨率。示例图来自应用运行，下面的早期编号保留作历史。
+
+|位置|验收观察|
+|---|---|
+|[月历](screens/api26/ux-month.png) 与 [深色](screens/api26/ux-dark.png)|年月只出现一次，今日陶红圆点。文字邮票与浅邮戳相区分。对比多记录的 [JVM 窗口](screens/jvm/calendar.png)|
+|[时间轴](screens/api26/ux-timeline.png)|同日多条按正文高度排列，日期列只出现一次。旧照片仍可打开|
+|[系统键盘](screens/api26/ux-ime.png) 与 [连续写入](screens/api26/ux-timeline.png)|编辑器贴合输入法上沿，保存入口可见。另测 [320dp 长文](screens/jvm/narrow.png)|
+|[设置](screens/api26/ux-settings.png)|统一图标、分组和开关。检查图标圆心，窄屏值仍需现场复核|
+|[单日](screens/api26/ux-day.png) 与 [原图](screens/api26/ux-photo.png)|检查第一次进入、预览、原路返回与页面关联|
+
+沿用 36 张参考图的观察和操作路径。本轮可访问旧版拾光日记录屏，未找到参考产品原始视频，未作原产品速度测量。软件模拟器有延迟，录屏不支持关于真机帧率的结论。
+
+## 既往版本核验与编号
+
 先看 [逐帧观察和操作条件](REFERENCE_ANALYSIS.md)。这里对应同一组编号，记录已看到的结果与差异。没有使用任何参考产品图片或文字。所有日记与图片由本项目测试生成。
 
 - **模拟器** 为运行 Android 8.0 x86_64 的 Android Emulator。手动流程截取早期 Debug 包。左右黑边是 720 × 1280 物理屏幕显示 540 × 1200 内容的留边。测试设备允许截图。另有自动化用例中的英文深色页。
@@ -102,3 +118,7 @@ Android 8.0 上选择器回退至系统 OPEN_DOCUMENT。使用原创标志的 64
 [月历](screens/api26/final-month.png) → [同日时间轴](screens/api26/final-rail.png) → [全屏原图](screens/api26/final-photo.png) → [单日与周条](screens/api26/final-single.png) → [键盘与检索结果](screens/api26/final-query.png) → [新建](screens/api26/final-editor.png)
 
 以上为 4fccabf 对应签名包在 API 26 上的实截。日期页与时间轴分别显示 09:22 的合成图片和 03:51 的文字。全屏初始空黑帧后原图显示。键盘打开时正文已聚焦，发送按钮位于键盘上方，空内容按钮禁用。搜索 Lake 命中原文。未测真机过渡帧，不能据此认定流畅度通过。
+
+## 本轮观察补充
+
+系统三键栏最低采样对比度浅色 6.03:1、深色 14.34:1。冷打开后会先出现无标记票面，索引和照片读入再出现封面。旧系统录屏显示输入法面板有短暂空隙，虚拟机在启动阶段也出现系统 ANR。需要区分设备延迟和界面布局本身。

@@ -1,6 +1,6 @@
-# 0.1.0 候选安装与真机验收
+# 0.1.0-rc.1 候选安装与真机验收
 
-仅使用项目所有者交付的签名候选文件或 [官方版本页](https://github.com/cs9527h/DayTrace/releases) 的正式资产。当前不保证已有正式下载。不要将 Pull Request 制品、未签名 APK 或第三方镜像当作更新。版本 0.1.0（1），包名 io.daytrace.app，支持 Android 8.0 以上的 arm64-v8a 和 x86_64。
+仅使用项目所有者交付的签名候选文件或 [官方版本页](https://github.com/cs9527h/DayTrace/releases) 中已核验的对应资产。草稿只有维护者可见。不要将 Pull Request 制品、未签名 APK 或第三方镜像当作更新。版本 0.1.0（1），包名 io.daytrace.app，支持 Android 8.0 以上的 arm64-v8a 和 x86_64。
 
 1. 先在旧版本设置中导出新的完整 ZIP 并重新选择它，核实预览中日记和照片数。保留一个独立的旧副本。普通 ZIP 包含草稿、回收站和原图，不加密。
 2. 在下载目录执行 `sha256sum -c SHA256SUMS.txt`。使用 Android Build Tools 的 `apksigner verify --verbose --print-certs DayTrace-v0.1.0.apk`，证书 SHA-256 应为 `fd92fda4bcea233677ab8b9efe2debe4634ef43f8e9c0cd8ddbf390c3d303ef9`，对照可信来源。签名不一致时停止，不要卸载旧版本。

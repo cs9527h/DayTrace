@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.1.0 (1) · Unreleased
+## 0.1.0-rc.1 · Candidate · Android 0.1.0 (1)
+
+- Replace duplicate month headers with one shared month picker and twelve original illustrated stamps.
+- Keep same-day notes together on an uninterrupted reading surface. Size entries to their content.
+- Keep the writing field mounted during expansion and let system insets position the toolbar above the keyboard.
+- Differentiate tab changes, day and detail navigation, search, settings and full-screen photos. Interrupt double-tap zoom on touch.
+- Cover direction reversal, leap day, narrow long-form editing, focus and multi-date timelines.
+
+### Existing 0.1.0 features
 
 - Calendar and timeline with original illustrated stamps, daily browsing and focused entry details.
 - Offline text and photo entries, ordered draft writes, optional metadata, search, favorites and trash.

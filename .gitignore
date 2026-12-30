@@ -26,3 +26,9 @@ private-ref/
 *.key
 *.log
 *.hprof
+
+# Offline signed candidate transport
+/candidate.zst
+/transport.txt
+/dist/
+/evidence/

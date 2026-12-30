@@ -6,17 +6,19 @@
 
 A quiet offline Android journal. Tap the center plus, type a line or choose photos, then save. Pick an earlier date to write about that day. No required title, account, ads, subscriptions or tracking.
 
-**0.1.0 candidate (1).** There is no stable APK yet. [Releases](https://github.com/cs9527h/DayTrace/releases) · [Installation](docs/INSTALL.md) · [Known limitations](docs/KNOWN_ISSUES.md). Use synthetic data to try this build and keep an independent backup. See [release gates](docs/PROJECT_STATUS.md) and [signature verification](docs/RELEASING.md).
+**0.1.0-rc.1 · Android 0.1.0 (1).** There is no stable APK yet. [Releases](https://github.com/cs9527h/DayTrace/releases) · [Installation](docs/INSTALL.md) · [Known limitations](docs/KNOWN_ISSUES.md). Use synthetic data to try this build and keep an independent backup. See [release gates](docs/PROJECT_STATUS.md) and [signature verification](docs/RELEASING.md).
+
+[Candidate checksum](docs/PROJECT_STATUS.md) · [What changed on screen](docs/UI_CHECKS.md)
 
 ## A day in the journal
 
 The signed candidate running on an Android 8.0 x86_64 emulator shows the calendar, quick entry with the system keyboard, timeline and full-screen photo. Entries and artwork are synthetic. The side bars come from the display override.
 
 <p>
-<img width="24%" src="docs/screens/api26/rc-month.png" alt="Calendar">
-<img width="24%" src="docs/screens/api26/rc-write.png" alt="Editor with system keyboard">
-<img width="24%" src="docs/screens/api26/rc-saved.png" alt="Two entries on the timeline">
-<img width="24%" src="docs/screens/api26/rc-photo.png" alt="Full-screen photo">
+<img width="24%" src="docs/screens/api26/ux-month.png" alt="Calendar">
+<img width="24%" src="docs/screens/api26/ux-ime.png" alt="Editor with system keyboard">
+<img width="24%" src="docs/screens/api26/ux-timeline.png" alt="Same-day notes on the timeline">
+<img width="24%" src="docs/screens/api26/ux-photo.png" alt="Full-screen photo">
 </p>
 
 These additional windows come from the Compose app running under Robolectric SDK 34 with native graphics and generated entries. [UI checks](docs/UI_CHECKS.md)
@@ -24,7 +26,7 @@ These additional windows come from the Compose app running under Robolectric SDK
 <p>
 <img width="24%" src="docs/screens/jvm/calendar.png" alt="Calendar">
 <img width="24%" src="docs/screens/jvm/timeline.png" alt="Timeline">
-<img width="24%" src="docs/screens/jvm/search.png" alt="Search results">
+<img width="24%" src="docs/screens/jvm/settings.png" alt="Settings">
 <img width="24%" src="docs/screens/jvm/night.png" alt="Dark mode with larger text">
 </p>
 

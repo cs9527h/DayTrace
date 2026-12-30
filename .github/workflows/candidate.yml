@@ -1,0 +1,59 @@
+name: Signed candidate acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      transport:
+        description: Public zstd delta of the signed APK against the verified CI artifact. Never pass credentials.
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main' && github.repository == 'cs9527h/DayTrace' && github.actor == 'cs9527h'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 emulator'
+      - name: Verify the CI input and offline-signed candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = ecb15f488976b9246931c932c32c4e2651efafa5
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/52546601700 --jq '.conclusion')" = success
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18156795884/zip > "$RUNNER_TEMP/input.zip"
+          echo "8fbe264f0e785b39207efd0efa9da4019bd21f6b826b1a2b2d9240503e8ee8c9  $RUNNER_TEMP/input.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/input.zip" app-release-unsigned.apk > "$RUNNER_TEMP/unsigned.apk"
+          jq -r '.inputs.transport' "$GITHUB_EVENT_PATH" | base64 -d > "$RUNNER_TEMP/transfer.zst"
+          bash scripts/verify-rc1.sh "$RUNNER_TEMP/unsigned.apk" "$RUNNER_TEMP/transfer.zst"
+      - name: Configure hardware acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          script: python3 scripts/record-candidate.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: emulator-evidence
+          path: evidence/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: DayTrace-v0.1.0-rc.1
+          path: dist/
+          if-no-files-found: error
