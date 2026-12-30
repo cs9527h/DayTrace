@@ -133,7 +133,11 @@ internal fun DayHeader(day: LocalDate, records: List<Entry>, store: Store) {
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
         .padding(horizontal = JournalStyle.pageInset, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Postage(day, records, store, Modifier.width(41.dp))
+        var picking by remember { mutableStateOf(false) }
+        Box(Modifier.clickable { picking = true }) {
+            Postage(day, records, store, Modifier.width(41.dp))
+        }
+        if (picking) StampPicker(day) { picking = false }
         val pattern = tr("M月d日 EEE", "M月d日 EEE", "MMM d, EEE")
         Text(day.format(DateTimeFormatter.ofPattern(pattern, uiLocale())), Modifier.padding(start = 13.dp),
             style = MaterialTheme.typography.titleLarge)

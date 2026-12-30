@@ -197,7 +197,7 @@ fun Editor(
                             alpha = if (session.completed != null) reveal.value else .78f + .22f * reveal.value
                         }
                         .semantics { paneTitle = title }.testTag("editor.sheet"),
-                    shape = RoundedCornerShape(topStart = 21.dp, topEnd = 21.dp),
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                     color = colors.surface
                 ) {
                     Column {
@@ -257,7 +257,7 @@ fun Editor(
                                         placementSpec = tween(Motion.State, easing = Motion.Ease),
                                         fadeOutSpec = tween(Motion.Press)
                                     )) {
-                                        Photo(store, id, Modifier.size(if (short) 56.dp else 74.dp).clip(RoundedCornerShape(9.dp))
+                                        Photo(store, id, Modifier.size(if (short) 56.dp else 74.dp).clip(RoundedCornerShape(10.dp))
                                             .clickable { keyboard?.hide(); onView(entry.photos, index) })
                                         IconButton(
                                             onClick = { session.update(session.entry.copy(photos = session.entry.photos - id)) },

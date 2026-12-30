@@ -1,6 +1,9 @@
 package io.daytrace.app
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -109,6 +112,15 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
     val dark = colors.background.luminance() < .35f
     val date = day.toEpochDay()
     val shape = modifier.aspectRatio(.8f)
+    val override = stampOverride(day)
+    if (override in plates.indices) {
+        Box(shape.perforated(if (dark) Color(0xFFD5DDE0) else Color.White,
+            if (dark) Color(0x66FFFAEA) else Color(0x248195A1)).padding(3.1.dp)) {
+            Image(painterResource(plates[override]), null, Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop)
+        }
+        return
+    }
     if (entries.isEmpty()) {
         val paper = if (dark) Color(0xBE23292E) else Color(0xCCFFFFFF)
         val quiet = if (dark) Color(0x475E798D) else Color(0x5F91A3B6)
@@ -129,6 +141,88 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
         } else {
             val index = Math.floorMod(date * 5L + day.monthValue, plates.size.toLong()).toInt()
             Image(painterResource(plates[index]), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+    }
+}
+
+/** User-chosen day marks. Stored outside the journal database so existing
+ * backups and migrations stay untouched; a mark is decoration, not data. */
+internal val plateNames = listOf(
+    "高山" to "ALPINE", "窗边" to "WINDOW", "灯塔" to "BEACON", "春日" to "SPRING",
+    "远航" to "SAIL", "咖啡" to "COFFEE", "露营" to "CAMP", "电车" to "TRAM",
+    "飞鸟" to "CRANE", "冬日" to "WINTER", "橙子" to "ORANGE", "热气球" to "BALLOON"
+)
+
+@Composable
+internal fun stampOverride(day: LocalDate): Int {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return remember(day) {
+        context.getSharedPreferences("day-stamps", android.content.Context.MODE_PRIVATE)
+            .getInt(day.toString(), -1)
+    }
+}
+
+@Composable
+internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var chosen by remember(day) { mutableStateOf(
+        context.getSharedPreferences("day-stamps", android.content.Context.MODE_PRIVATE)
+            .getInt(day.toString(), -1)) }
+    fun save(value: Int) {
+        chosen = value
+        val prefs = context.getSharedPreferences("day-stamps", android.content.Context.MODE_PRIVATE)
+        if (value < 0) prefs.edit().remove(day.toString()).apply()
+        else prefs.edit().putInt(day.toString(), value).apply()
+    }
+    androidx.compose.ui.window.Dialog(onDismissRequest = dismiss) {
+        androidx.compose.material3.Surface(shape = JournalStyle.panel,
+            color = MaterialTheme.colorScheme.surface) {
+            androidx.compose.foundation.layout.Column(
+                Modifier.padding(20.dp)) {
+                androidx.compose.material3.Text(
+                    tr("邮票标记", "郵票標記", "Stamp mark"),
+                    style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.padding(6.dp))
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(4),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(plates.size) { index ->
+                        androidx.compose.foundation.layout.Column(
+                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .then(if (chosen == index) Modifier
+                                    .androidx.compose.foundation.border(2.dp,
+                                        MaterialTheme.colorScheme.primary,
+                                        androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                                    .padding(3.dp) else Modifier.padding(5.dp))
+                                .androidx.compose.foundation.clickable { save(index) }
+                        ) {
+                            Image(painterResource(plates[index]), plateNames[index].first,
+                                Modifier.fillMaxWidth().aspectRatio(.8f),
+                                contentScale = ContentScale.Crop)
+                            androidx.compose.material3.Text(plateNames[index].second,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            androidx.compose.material3.Text(plateNames[index].first,
+                                style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+                Spacer(Modifier.padding(6.dp))
+                androidx.compose.foundation.layout.Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween) {
+                    androidx.compose.material3.TextButton(onClick = { save(-1) }) {
+                        androidx.compose.material3.Text(tr("恢复默认", "恢復預設", "Default"))
+                    }
+                    androidx.compose.material3.Button(onClick = dismiss) {
+                        androidx.compose.material3.Text(tr("保存", "儲存", "Save"))
+                    }
+                }
+            }
         }
     }
 }
