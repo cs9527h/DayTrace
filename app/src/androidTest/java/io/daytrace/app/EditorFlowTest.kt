@@ -1,7 +1,12 @@
 package io.daytrace.app
 
 import android.view.inputmethod.EditorInfo
-import androidx.compose.ui.platform.LocalView
+import android.view.inputmethod.InputConnection
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import kotlinx.coroutines.awaitCancellation
+import java.util.concurrent.atomic.AtomicReference
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
@@ -119,6 +124,7 @@ class EditorFlowTest {
 
     /** Exercise the Android input connection. Replacing a composing syllable must
      * not leave intermediate Latin fragments in undo, the draft or a saved entry. */
+    @OptIn(ExperimentalComposeUiApi::class)
     @Test fun chineseCompositionSurvivesExpansionAndUndo() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(context.packageName.endsWith(".debug"))
@@ -126,24 +132,41 @@ class EditorFlowTest {
         check(runBlocking { store.draft() } == null)
         val entry = Entry(text = "去看")
         val active = mutableStateOf(true)
-        lateinit var view: android.view.View
+        // Act as the sole IME for this request. Calling View.onCreateInputConnection
+        // creates a second writer alongside the emulator keyboard, which can finish
+        // our composition on a selection update before the next syllable arrives.
+        val connection = AtomicReference<InputConnection?>()
+        val ime = PlatformTextInputInterceptor { request, _ ->
+            val current = request.createInputConnection(EditorInfo())
+            connection.set(current)
+            try { awaitCancellation() }
+            finally {
+                connection.compareAndSet(current, null)
+                current.closeConnection()
+            }
+        }
         ui.setContent {
-            view = LocalView.current
-            JournalTheme(Appearance(1, 1f, false, true, "zh-CN")) {
-                if (active.value) Editor(entry, store, false, { active.value = false },
-                    { active.value = false }, { _, _ -> error("Unexpected preview") }, { throw it })
+            InterceptPlatformTextInput(ime) {
+                JournalTheme(Appearance(1, 1f, false, true, "zh-CN")) {
+                    if (active.value) Editor(entry, store, false, { active.value = false },
+                        { active.value = false }, { _, _ -> error("Unexpected preview") }, { throw it })
+                }
             }
         }
         val body = ui.onNodeWithTag("editor.body")
         body.assertIsFocused()
-        val input = ui.runOnIdle { requireNotNull(view.onCreateInputConnection(EditorInfo())) }
+        ui.waitUntil(5000) { connection.get() != null }
+        val input = requireNotNull(connection.get())
         for (segment in listOf("h", "ha", "hai")) {
             ui.runOnIdle { check(input.setComposingText(segment, 1)) }
             body.assertTextEquals("去看$segment")
         }
         ui.onNodeWithTag("editor.expand").performClick()
         body.assertIsFocused()
-        ui.runOnIdle { check(input.commitText("海", 1)) }
+        ui.runOnIdle {
+            assertSame(input, connection.get())
+            check(input.commitText("海", 1))
+        }
         body.assertTextEquals("去看海")
         ui.onNodeWithTag("editor.undo").performClick()
         body.assertTextEquals("去看")
