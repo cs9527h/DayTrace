@@ -1,58 +1,63 @@
-<img src="docs/assets/logo.svg" width="88" alt="拾光日记标志">
+<div align="center">
+  <img src="docs/assets/logo.svg" width="96" alt="拾光日记标志">
 
-# 拾光日记 · DayTrace
+  <h1>拾光日记 · DayTrace</h1>
+  <p>拾起时光，记录日常。</p>
+  <p><a href="README.md">English</a> · <a href="https://github.com/cs9527h/DayTrace/releases">版本下载</a> · <a href="https://github.com/cs9527h/DayTrace/issues">反馈建议</a></p>
 
-拾起时光，记录日常。 · [English](README.md)
+  <p><a href="https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml"><img src="https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml/badge.svg?branch=main" alt="Android 自动化验证"></a> · Android 8.0+ · Apache-2.0</p>
+</div>
 
-打开月历，点中间的加号，写一句话或选几张照片，点右下角保存。也可以点过去的某一天补记。没有必填标题、账号、广告和打卡提醒。
+拾光日记是一款轻量、安静、离线优先的 Android 日记应用。打开月历，点击加号，写一句话或选择几张照片，随手保存。没有必填标题、账号、订阅、广告或追踪。
 
-**0.1.0-rc.1 试用候选 · Android 0.1.0 (1)** [GitHub 版本页](https://github.com/cs9527h/DayTrace/releases) · [安装与真机验收](docs/INSTALL.md) · [已知限制](docs/KNOWN_ISSUES.md)。请核对签名与 SHA-256，只安装已验证的候选包。试用请先用合成内容，保留独立备份。正式分发前的条件见 [项目状态](docs/PROJECT_STATUS.md) 和 [签名核验](docs/RELEASING.md)。
+## 下载与试用
 
-[当前候选校验信息](docs/PROJECT_STATUS.md) · [本轮视觉变化](docs/UI_CHECKS.md)
+**目前处于开发预览阶段，尚无公开稳定版 APK。** 应用版本 0.1.0（1），候选标识 v0.1.0-rc.1。源码已经公开，正式签名包仍需完成真机与发布验收。公开下载以 [GitHub Releases](https://github.com/cs9527h/DayTrace/releases) 为准；不要把未签名 CI 制品当作升级包。
 
-## 手机上怎样记录
+[安装与真机验收](docs/INSTALL.md) · [项目状态](docs/PROJECT_STATUS.md) · [已知限制](docs/KNOWN_ISSUES.md)
 
-以下为本轮签名候选在 Android 8.0 x86_64 模拟器上的实际运行截图，依次为月历、系统键盘上方的快捷编辑器、图文时间轴和全屏原图。数据为合成样本，黑边来自模拟器屏幕设置。
+## 界面预览
 
-<p>
-<img width="24%" src="docs/screens/api26/ux-month.png" alt="月历">
-<img width="24%" src="docs/screens/api26/ux-ime.png" alt="键盘上方的快捷编辑器">
-<img width="24%" src="docs/screens/api26/ux-timeline.png" alt="同日图文时间轴">
-<img width="24%" src="docs/screens/api26/ux-photo.png" alt="全屏照片">
+<p align="center">
+  <img width="23%" src="docs/screens/api26/ux-month.png" alt="月历">
+  <img width="23%" src="docs/screens/api26/ux-ime.png" alt="快捷记录">
+  <img width="23%" src="docs/screens/api26/ux-timeline.png" alt="图文时间轴">
+  <img width="23%" src="docs/screens/api26/ux-photo.png" alt="全屏原图">
 </p>
 
-下方为 SDK 34 Robolectric 原生图形模式运行 Compose 后的窗口图，数据由测试生成，未模拟系统键盘。[逐页核验与差异](docs/UI_CHECKS.md)
+*以上是较早签名候选（35e3e79）在 Android 8 模拟器上的实际运行截图，内容均为合成样本，不代表最新视觉重构版本。[视觉核验](docs/UI_CHECKS.md) · [正在开发的视觉重构](https://github.com/cs9527h/DayTrace/pull/11)。*
 
-<p>
-<img width="24%" src="docs/screens/jvm/calendar.png" alt="月历">
-<img width="24%" src="docs/screens/jvm/timeline.png" alt="按天阅读">
-<img width="24%" src="docs/screens/jvm/settings.png" alt="设置">
-<img width="24%" src="docs/screens/jvm/night.png" alt="深色与放大字体">
-</p>
+## 核心功能
 
-## 能做什么
+- **随手记录：** 无标题快记、历史补记、本地草稿、撤销重做、拍照和图片选择；天气、心情、标签均可选。
+- **回顾日常：** 月历、单日、时间轴、全屏照片、搜索、收藏、回收站。
+- **个性外观：** 深浅主题、可调字号、简体中文、繁体中文和英文。
+- **数据可携带：** [完整 ZIP 备份与恢复](docs/BACKUP_RESTORE.md)、定期目录备份、[JSON / Markdown / HTML / CSV 导出](docs/DATA_FORMAT.md)。
+- **离线优先：** 无 INTERNET 权限，可选 PIN、密码及设备支持的强生物识别。
 
-- 月历和时间轴一键切换，按日期查看多篇日记。可选标签、天气、心情和收藏。支持回顾、关键词和日期区间筛选、恢复已删除记录。
-- 输入时写入本地草稿。可以展开编辑、撤销、调整时间、拍照或多选图片。原图模式复制到应用私有目录。节省空间模式会有损转码。
-- 简体中文、繁体中文和英文。字号可调，主题可跟随系统。可使用 PIN、密码及设备支持的强生物识别。
-- [完整 ZIP](docs/BACKUP_RESTORE.md) 包含日记、回收站、草稿、附件、外观及摘要。合并前可预览，已有记录冲突时保留本机内容。支持指定目录定期备份。也可以导出 [JSON、Markdown、HTML 或 CSV](docs/DATA_FORMAT.md) 阅读副本。
-- 设置中可批量重命名、合并和移除标签。手动选择「查看版本更新」才会用外部浏览器打开 GitHub。
-- 目前没有云同步、自动检查更新、经过验证的外部日记导入。请查看 [路线图](ROADMAP.md)。
+应用锁仅限制界面访问，不等于文件加密。日记数据库、照片和普通 ZIP 没有额外的应用层加密。卸载或清除数据前，请保留并验证独立备份。第三方输入法、相机、存储服务有各自的隐私政策。目前尚未实现云同步与经验证的第三方日记迁移。
 
-应用没有互联网权限。数据归你，卸载前请先导出并验证备份。应用锁限制界面访问，数据库、照片和普通 ZIP 都没有额外的应用层加密。第三方输入法、相机与存储提供者有各自的隐私政策。详见 [隐私](PRIVACY.md) 与 [安全](SECURITY.md)。
+[隐私说明](PRIVACY.md) · [安全说明](SECURITY.md) · [路线图](ROADMAP.md)
 
 ## 本地构建
 
-Android 8.0 起，最低 API 26，目标 API 36，arm64-v8a 和 x86_64。使用 JDK 17、Android SDK 36 和 Build Tools 36.0.0。设置 ANDROID_HOME 后在仓库根目录执行
+JDK 17、Android SDK 36、Build Tools 36.0.0，最低 API 26，支持 arm64-v8a 与 x86_64。设置 ANDROID_HOME 后使用仓库自带 Gradle Wrapper。
 
 ```sh
+git clone https://github.com/cs9527h/DayTrace.git
+cd DayTrace
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:assembleRelease
 ```
 
-调试版包名带 .debug，与 io.daytrace.app 分开。Release 产物默认未签名。请在独立的空白测试设备上执行 `./gradlew :app:connectedDebugAndroidTest`。详见 [测试报告](docs/TEST_REPORT.md)、[性能记录](docs/PERFORMANCE.md) 和 [贡献指南](CONTRIBUTING.md)。
+Windows 使用 `gradlew.bat`。Debug 包名为 `io.daytrace.app.debug`，与正式应用独立安装。Release 默认未签名。仅在空白测试设备上执行 `./gradlew :app:connectedDebugAndroidTest`。
 
-按 [Apache-2.0](LICENSE) 开源。[第三方说明](NOTICE) · [架构](docs/ARCHITECTURE.md) · [更新记录](CHANGELOG.md)
+## 参与项目
 
-[资源与授权台账](docs/ASSET_REGISTER.md) · [GitHub Actions](https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml)
+欢迎提出设计建议、提交可复现的问题以及小范围的代码改进。请使用虚构日记与合成图片，不要公开私人数据、完整备份或未脱敏日志。
+
+[问题反馈与功能建议](https://github.com/cs9527h/DayTrace/issues/new/choose) · [贡献指南](CONTRIBUTING.md) · [架构](docs/ARCHITECTURE.md) · [测试报告](docs/TEST_REPORT.md) · [性能记录](docs/PERFORMANCE.md)
+
+## 开源协议
+
+项目采用 [Apache-2.0](LICENSE) 协议。[第三方声明](NOTICE) · [资源与授权台账](docs/ASSET_REGISTER.md) · [更新记录](CHANGELOG.md)。开源协议不代表可以使用无关的第三方素材或商标。

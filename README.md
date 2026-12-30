@@ -1,54 +1,65 @@
-<img src="docs/assets/logo.svg" width="88" alt="DayTrace logo">
+<div align="center">
+  <img src="docs/assets/logo.svg" width="96" alt="DayTrace logo">
 
-# DayTrace · 拾光日记
+  <h1>DayTrace · 拾光日记</h1>
+  <p>A little space for everyday memories.</p>
+  <p>拾起时光，记录日常。</p>
 
-[简体中文](README.zh-CN.md) · 拾起时光，记录日常。
+  <p><a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/cs9527h/DayTrace/releases">Releases</a> · <a href="https://github.com/cs9527h/DayTrace/issues">Feedback</a></p>
 
-A quiet offline Android journal. Tap the center plus, type a line or choose photos, then save. Pick an earlier date to write about that day. No required title, account, ads, subscriptions or tracking.
+  <p><a href="https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml"><img src="https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml/badge.svg?branch=main" alt="Android verification"></a> · Android 8.0+ · Apache-2.0</p>
+</div>
 
-**0.1.0-rc.1 · Android 0.1.0 (1).** There is no stable APK yet. [Releases](https://github.com/cs9527h/DayTrace/releases) · [Installation](docs/INSTALL.md) · [Known limitations](docs/KNOWN_ISSUES.md). Use synthetic data to try this build and keep an independent backup. See [release gates](docs/PROJECT_STATUS.md) and [signature verification](docs/RELEASING.md).
+DayTrace is a lightweight, offline Android journal. Open the calendar, tap the plus button, write a few words or attach a photo, and save. No required title, account, subscription, ads or tracking.
 
-[Candidate checksum](docs/PROJECT_STATUS.md) · [What changed on screen](docs/UI_CHECKS.md)
+## Get DayTrace
+
+**Development preview — no public stable APK yet.** Android version 0.1.0 (1), candidate identifier v0.1.0-rc.1. The source is public; a public signed release is pending device and release verification. Follow the [official Releases page](https://github.com/cs9527h/DayTrace/releases) for published assets. Do not install unsigned CI artifacts as updates.
+
+[Installation & device checks](docs/INSTALL.md) · [Candidate status](docs/PROJECT_STATUS.md) · [Known limitations](docs/KNOWN_ISSUES.md)
 
 ## A day in the journal
 
-The signed candidate running on an Android 8.0 x86_64 emulator shows the calendar, quick entry with the system keyboard, timeline and full-screen photo. Entries and artwork are synthetic. The side bars come from the display override.
-
-<p>
-<img width="24%" src="docs/screens/api26/ux-month.png" alt="Calendar">
-<img width="24%" src="docs/screens/api26/ux-ime.png" alt="Editor with system keyboard">
-<img width="24%" src="docs/screens/api26/ux-timeline.png" alt="Same-day notes on the timeline">
-<img width="24%" src="docs/screens/api26/ux-photo.png" alt="Full-screen photo">
+<p align="center">
+  <img width="23%" src="docs/screens/api26/ux-month.png" alt="Monthly calendar">
+  <img width="23%" src="docs/screens/api26/ux-ime.png" alt="Quick entry above the keyboard">
+  <img width="23%" src="docs/screens/api26/ux-timeline.png" alt="Journal timeline">
+  <img width="23%" src="docs/screens/api26/ux-photo.png" alt="Full-screen photo">
 </p>
 
-These additional windows come from the Compose app running under Robolectric SDK 34 with native graphics and generated entries. [UI checks](docs/UI_CHECKS.md)
+*Actual Android 8 emulator screenshots of the earlier signed candidate (35e3e79), with synthetic entries. They do not depict the latest visual redesign. See [visual verification](docs/UI_CHECKS.md) and the [redesign draft](https://github.com/cs9527h/DayTrace/pull/11).*
 
-<p>
-<img width="24%" src="docs/screens/jvm/calendar.png" alt="Calendar">
-<img width="24%" src="docs/screens/jvm/timeline.png" alt="Timeline">
-<img width="24%" src="docs/screens/jvm/settings.png" alt="Settings">
-<img width="24%" src="docs/screens/jvm/night.png" alt="Dark mode with larger text">
-</p>
+## Features
 
-- Browse by day, month or timeline. Search text, filter tags and dates, revisit photos, mark favorites and restore entries from trash.
-- Save drafts locally, undo edits and add photos from the system picker or camera. Keep original bytes or choose lossy compression for new imports.
-- Choose Simplified Chinese, Traditional Chinese or English. Adjust type size, switch themes and optionally enable a PIN or password and strong biometrics.
-- Make a [complete ZIP backup](docs/BACKUP_RESTORE.md), preview merges or schedule folder backups. Export [JSON, Markdown, HTML and CSV](docs/DATA_FORMAT.md) for reading and portability.
+- **Write freely:** quick entries, backdated notes, drafts, undo/redo, camera and photo picker; optional mood, weather and tags.
+- **Revisit memories:** calendar, daily view, timeline, full-screen photos, search, favorites and trash.
+- **Make it yours:** light/dark themes, adjustable type, Simplified Chinese, Traditional Chinese and English.
+- **Keep your records:** [ZIP backup and restore](docs/BACKUP_RESTORE.md), scheduled folder backups, [JSON / Markdown / HTML / CSV exports](docs/DATA_FORMAT.md).
+- **Offline by design:** no INTERNET permission; optional screen lock with device-supported strong biometrics.
 
-Your data stays under your control. The app has no internet permission. A screen lock limits access to the UI. The database, media and ZIP archives have no application-level encryption. Verify a backup before uninstalling. Read [privacy](PRIVACY.md) and [security](SECURITY.md). Open the GitHub Releases page manually from Settings to check for updates. You can also batch rename, merge and remove tags in Settings. Cloud sync, automatic update checks and verified third-party imports remain on the [roadmap](ROADMAP.md).
+The app lock protects access to the interface, not the underlying files. Diaries, photos and ordinary ZIP backups have no additional application-level encryption. Keep a verified independent backup. Third-party keyboards, cameras and document providers have their own privacy practices. Cloud sync and verified third-party imports are not implemented.
 
-## Build
+[Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
 
-Android 8.0+ (API 26), target 36, arm64-v8a and x86_64. Set ANDROID_HOME with SDK 36 and Build Tools 36.0.0 installed. Use JDK 17.
+## Build from source
+
+JDK 17 · Android SDK 36 · Build Tools 36.0.0 · min API 26 · arm64-v8a and x86_64. Set ANDROID_HOME and use the checked-in Gradle wrapper.
 
 ```sh
+git clone https://github.com/cs9527h/DayTrace.git
+cd DayTrace
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:assembleRelease
 ```
 
-Debug installs separately as io.daytrace.app.debug. Release builds default to unsigned. Run `./gradlew :app:connectedDebugAndroidTest` on an empty disposable device. See [tests](docs/TEST_REPORT.md), [performance](docs/PERFORMANCE.md), [architecture](docs/ARCHITECTURE.md) and [contributing](CONTRIBUTING.md).
+On Windows use `gradlew.bat`. Debug installs separately as `io.daytrace.app.debug`. Release builds default to unsigned; use `./gradlew :app:assembleRelease` for local build verification. Run `./gradlew :app:connectedDebugAndroidTest` only on a disposable test device.
 
-[Apache-2.0](LICENSE) · [Notices](NOTICE) · [Changelog](CHANGELOG.md)
+## Contribute
 
-[Asset register](docs/ASSET_REGISTER.md) · [GitHub Actions](https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml)
+Ideas, reproducible bug reports and focused pull requests are welcome. Please use fictional journal entries and redact device logs before sharing anything publicly.
+
+[Report a bug or suggest a feature](https://github.com/cs9527h/DayTrace/issues/new/choose) · [Contribution guide](CONTRIBUTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Test report](docs/TEST_REPORT.md) · [Performance](docs/PERFORMANCE.md)
+
+## License
+
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for third-party notices, [asset register](docs/ASSET_REGISTER.md) for artwork provenance, and [changelog](CHANGELOG.md) for project history. The license does not grant rights to unrelated third-party assets or trademarks.
