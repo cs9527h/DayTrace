@@ -136,7 +136,7 @@ fun Viewer(
         }
         AnimatedVisibility(controls, enter = fadeIn(tween(Motion.State)), exit = fadeOut(tween(Motion.State))) {
             Row(
-                Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .54f))
+                Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .42f))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically

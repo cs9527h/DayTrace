@@ -14,7 +14,7 @@ internal object Motion {
     const val State = 155
     const val Page = 260
     const val Sheet = 300
-    const val Photo = 285
+    const val Photo = 260
     val Ease = CubicBezierEasing(.22f, .75f, .22f, 1f)
 }
 
@@ -64,6 +64,6 @@ internal fun Modifier.pageMotion(place: Place): Modifier {
         translationY = spec.y.dp.toPx() * left
         scaleX = 1f + (spec.scale - 1f) * left
         scaleY = scaleX
-        alpha = 1f - .46f * left
+        alpha = 1f - .28f * left
     }
 }
