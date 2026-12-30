@@ -163,12 +163,17 @@ internal fun PaperMenu(expanded: Boolean, onDismissRequest: () -> Unit, content:
 }
 
 @Composable
-internal fun MenuOption(text: String, mark: Glyph, danger: Boolean = false, click: () -> Unit) {
+internal fun MenuOption(
+    text: String, mark: Glyph?, danger: Boolean = false,
+    modifier: Modifier = Modifier, click: () -> Unit
+) {
     val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     DropdownMenuItem(
         text = { Text(text, style = MaterialTheme.typography.bodyMedium, color = color) },
-        leadingIcon = { Ink(mark, modifier = Modifier.size(19.dp), color = color) },
-        modifier = Modifier.widthIn(min = 166.dp),
+        leadingIcon = mark?.let { glyph ->
+            { Ink(glyph, modifier = Modifier.size(19.dp), color = color) }
+        },
+        modifier = modifier.widthIn(min = 166.dp),
         onClick = click
     )
 }

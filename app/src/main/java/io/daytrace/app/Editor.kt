@@ -456,10 +456,9 @@ private fun Formatting(session: EditorSession) {
                 "☐ " to tr("方框", "方框", "Box"),
                 "│ " to tr("引用", "引用", "Quote")
             )) {
-                DropdownMenuItem(
-                    text = { Text(prefix + title) },
-                    onClick = { open = false; session.edit(prefixLines(session.body, prefix)) }
-                )
+                MenuOption(prefix + title, null) {
+                    open = false; session.edit(prefixLines(session.body, prefix))
+                }
             }
         }
     }
@@ -473,26 +472,19 @@ private fun MoreEditorActions(session: EditorSession, preparingCamera: Boolean, 
             MoreInk(tr("更多", "更多", "More"), MaterialTheme.colorScheme.primary)
         }
         PaperMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        if (session.draftWritten) tr("草稿已存 · 返回", "草稿已存 · 返回", "Draft saved · Close")
-                        else tr("保留草稿并返回", "保留草稿並返回", "Keep draft and close")
-                    )
-                },
-                onClick = { open = false; session.finish(Finish.CLOSE) },
-                modifier = Modifier.testTag("editor.close")
-            )
+            MenuOption(
+                if (session.draftWritten) tr("草稿已存 · 返回", "草稿已存 · 返回", "Draft saved · Close")
+                else tr("保留草稿并返回", "保留草稿並返回", "Keep draft and close"),
+                Glyph.Save, modifier = Modifier.testTag("editor.close")
+            ) { open = false; session.finish(Finish.CLOSE) }
             val favorite = session.entry.favorite
-            DropdownMenuItem(
-                text = { Text(if (favorite) tr("取消收藏", "取消收藏", "Unfavorite") else tr("收藏", "收藏", "Favorite")) },
-                onClick = { open = false; session.update(session.entry.copy(favorite = !favorite)) },
-                modifier = Modifier.testTag("editor.favorite")
-            )
-            DropdownMenuItem(
-                text = { Text(tr("放弃草稿", "放棄草稿", "Discard draft"), color = MaterialTheme.colorScheme.error) },
-                onClick = { open = false; onDiscard() }
-            )
+            MenuOption(
+                if (favorite) tr("取消收藏", "取消收藏", "Unfavorite") else tr("收藏", "收藏", "Favorite"),
+                Glyph.Heart, modifier = Modifier.testTag("editor.favorite")
+            ) { open = false; session.update(session.entry.copy(favorite = !favorite)) }
+            MenuOption(tr("放弃草稿", "放棄草稿", "Discard draft"), Glyph.Bin, danger = true) {
+                open = false; onDiscard()
+            }
         }
     }
 }
@@ -507,15 +499,18 @@ private fun DetailsDialog(session: EditorSession, done: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     entry.tags, { session.update(session.entry.copy(tags = it)) },
+                    Modifier.fillMaxWidth(), shape = JournalStyle.field,
                     label = { Text(tr("标签 · 空格分隔", "標籤 · 空格分隔", "Tags · separate with spaces")) },
                     singleLine = true
                 )
                 OutlinedTextField(
                     entry.mood, { session.update(session.entry.copy(mood = it)) },
+                    Modifier.fillMaxWidth(), shape = JournalStyle.field,
                     label = { Text(tr("心情", "心情", "Mood")) }, singleLine = true
                 )
                 OutlinedTextField(
                     entry.weather, { session.update(session.entry.copy(weather = it)) },
+                    Modifier.fillMaxWidth(), shape = JournalStyle.field,
                     label = { Text(tr("天气", "天氣", "Weather")) }, singleLine = true
                 )
             }

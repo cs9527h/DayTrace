@@ -9,7 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.semantics.Role
@@ -114,21 +114,30 @@ internal fun TagManagement(
                             Text(tr("暂无可整理的标签","尚無可整理的標籤","No editable tags yet"),
                                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         }
-                    } else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)
-                        .padding(horizontal = JournalStyle.pageInset).clip(JournalStyle.group)
-                        .background(colors.surface), state = list) {
-                        items(counts.keys.toList(), key = { it }) { tag ->
-                            Row(Modifier.fillMaxWidth()
-                                .clickable(enabled = active, role = Role.Button) { source = tag; dest = tag }
-                                .heightIn(min = 54.dp).padding(horizontal = 20.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                PreferenceBadge(PreferenceMark.Tag)
-                                Spacer(Modifier.width(12.dp))
-                                Text("#$tag", Modifier.weight(1f), maxLines = 2,
-                                    style = MaterialTheme.typography.bodyLarge, overflow = TextOverflow.Ellipsis)
-                                Text(counts.getValue(tag).toString(), Modifier.padding(horizontal = 8.dp),
-                                    style = MaterialTheme.typography.bodyMedium, color = colors.primary)
-                                PreferenceIcon(PreferenceMark.Next, Modifier.size(16.dp))
+                    } else {
+                        val tagNames = counts.keys.toList()
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)
+                            .padding(horizontal = JournalStyle.pageInset).clip(JournalStyle.group)
+                            .background(colors.surface), state = list) {
+                            itemsIndexed(tagNames, key = { _, tag -> tag }) { index, tag ->
+                                Column {
+                                    Row(Modifier.fillMaxWidth()
+                                        .clickable(enabled = active, role = Role.Button) { source = tag; dest = tag }
+                                        .heightIn(min = 53.dp).padding(horizontal = 13.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        PreferenceBadge(PreferenceMark.Tag)
+                                        Spacer(Modifier.width(12.dp))
+                                        Text("#$tag", Modifier.weight(1f), maxLines = 2,
+                                            style = MaterialTheme.typography.bodyLarge, overflow = TextOverflow.Ellipsis)
+                                        Text(counts.getValue(tag).toString(), Modifier.padding(horizontal = 8.dp),
+                                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                                        PreferenceIcon(PreferenceMark.Next, Modifier.size(15.dp))
+                                    }
+                                    if (index < tagNames.lastIndex) HorizontalDivider(
+                                        Modifier.padding(start = 54.dp, end = 12.dp),
+                                        thickness = JournalStyle.rule,
+                                        color = colors.outlineVariant.copy(alpha = .65f))
+                                }
                             }
                         }
                     }

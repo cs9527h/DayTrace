@@ -61,6 +61,8 @@ fun Journal(
     }
     var page by rememberSaveable { mutableStateOf(if (startCalendar) Section.Calendar else Section.Home) }
     var selected by rememberSaveable { mutableStateOf(today) }
+    var reviewDay by rememberSaveable { mutableStateOf(today) }
+    var searchFocusRequested by rememberSaveable { mutableStateOf(false) }
     var marked by rememberSaveable { mutableStateOf<LocalDate?>(null) }
     var period by rememberSaveable { mutableStateOf(ReviewPeriod.Month) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -103,6 +105,7 @@ fun Journal(
     }
     fun openDay(day: LocalDate) { selected = day; marked = day; dayOpen = true }
     BackHandler(!main || dayOpen || detail != null) { back() }
+    LaunchedEffect(page) { if (page != Section.Search) searchFocusRequested = false }
 
     val moved = tr("已移入回收站", "已移至回收筒", "Moved to trash")
     val undo = tr("撤销", "復原", "Undo")
@@ -159,7 +162,8 @@ fun Journal(
         }
     }
     val index = if (main) browsing.value else key(page) {
-        val query = JournalQuery(page, selected, today, period, search, tag, from, to)
+        val query = JournalQuery(page, if (page == Section.Review) reviewDay else selected,
+            today, period, search, tag, from, to)
         produceState<JournalIndex?>(null, entries, query) {
             if (query.section == Section.Search && query.text.isNotBlank()) delay(100)
             value = withContext(Dispatchers.Default) { query.evaluate(entries) }
@@ -313,7 +317,8 @@ fun Journal(
             Column(Modifier.widthIn(max = 740.dp).fillMaxWidth().then(motion)) {
                 if (page == Section.Search) {
                     SearchBarFields(search, { search = it }, tag, { tag = it }, index?.tags.orEmpty(),
-                        from, { from = it }, to, { to = it }, today, ::back)
+                        from, { from = it }, to, { to = it }, today, ::back,
+                        searchFocusRequested) { searchFocusRequested = true }
                 }
                 // Give each scroll owner its own lazy layout. Reusing one layout
                 // across the pager, day and results can keep detached item layers
@@ -341,11 +346,11 @@ fun Journal(
                             return@LazyColumn
                         }
                         if (page == Section.Review) item("review") {
-                            ReviewFields(period, { period = it }, selected, { selected = it },
+                            ReviewFields(period, { period = it }, reviewDay, { reviewDay = it },
                                 days.size, index?.count ?: 0)
                         }
                         if (page == Section.Trash && days.isNotEmpty()) item("batch") {
-                            Row(Modifier.padding(horizontal = 12.dp)) {
+                            Row(Modifier.padding(horizontal = JournalStyle.pageInset)) {
                                 TextButton(onClick = { move(days.values.flatten().map { it.id }.toSet(), false) }) {
                                     Text(tr("全部恢复", "全部還原", "Restore all"))
                                 }
@@ -369,7 +374,13 @@ fun Journal(
                                     else -> tr("没有找到日记", "沒有找到日記", "No matching entries")
                             }, Modifier.padding(top = 48.dp))
                         }
-                        items(rows, key = { it.key }, contentType = { it is JournalRow.Heading }) { row ->
+                        itemsIndexed(rows, key = { _, row -> row.key },
+                            contentType = { _, row -> row is JournalRow.Heading }) { rowIndex, row ->
+                          Box(Modifier.animateItem(
+                              fadeInSpec = tween(Motion.State, easing = Motion.Ease),
+                              placementSpec = tween(Motion.State, easing = Motion.Ease),
+                              fadeOutSpec = tween(Motion.State, easing = Motion.Ease))) {
+                            Column {
                             when (row) {
                                 is JournalRow.Heading -> {
                                     if (page != Section.Home) DayHeading(row.day, today)
@@ -390,6 +401,14 @@ fun Journal(
                                         { move(setOf(entry.id), !entry.deleted) }, { purge = setOf(entry.id) })
                                 }
                             }
+                            val next = rows.getOrNull(rowIndex + 1)
+                            if (row is JournalRow.Record && next is JournalRow.Record && next.day == row.day) {
+                                HorizontalDivider(Modifier.padding(start = 22.dp, end = 22.dp),
+                                    thickness = JournalStyle.rule,
+                                    color = paper.outlineVariant.copy(alpha = .5f))
+                            }
+                            }
+                          }
                         }
                     }
                 }
@@ -443,8 +462,19 @@ private fun DayList(
                     }
                 }
             }
-            items(records, key = { it.id }) { entry ->
-                RailEntry(entry, store, date, today, null, onView, { detail(entry) }, {})
+            itemsIndexed(records, key = { _, entry -> entry.id }) { index, entry ->
+                Box(Modifier.animateItem(
+                    fadeInSpec = tween(Motion.State, easing = Motion.Ease),
+                    placementSpec = tween(Motion.State, easing = Motion.Ease),
+                    fadeOutSpec = tween(Motion.State, easing = Motion.Ease))) {
+                    Column {
+                        RailEntry(entry, store, date, today, null, onView, { detail(entry) }, {})
+                        if (index < records.lastIndex) HorizontalDivider(
+                            Modifier.padding(start = 22.dp, end = 22.dp),
+                            thickness = JournalStyle.rule,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
+                    }
+                }
             }
         }
     }
@@ -619,11 +649,19 @@ internal fun EntryBody(entry: Entry, store: Store, onView: (List<String>, Int) -
 }
 
 @Composable
+private fun journalFilterChipColors() = FilterChipDefaults.filterChipColors(
+    containerColor = MaterialTheme.colorScheme.surface,
+    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    selectedContainerColor = MaterialTheme.colorScheme.primary,
+    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+)
+
+@Composable
 private fun SearchBarFields(
     search: String, setSearch: (String) -> Unit,
     tag: String, setTag: (String) -> Unit, tags: List<String>,
     from: LocalDate?, setFrom: (LocalDate?) -> Unit, to: LocalDate?, setTo: (LocalDate?) -> Unit,
-    today: LocalDate, back: () -> Unit
+    today: LocalDate, back: () -> Unit, focusRequested: Boolean, markFocusRequested: () -> Unit
 ) {
     val context = LocalContext.current
     val focus = remember { FocusRequester() }
@@ -670,14 +708,16 @@ private fun SearchBarFields(
             Text(cancel, style = type.titleSmall, maxLines = 1)
         }
     }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    if (!expanded && !active) return
-    val filterColors = FilterChipDefaults.filterChipColors(
-        containerColor = MaterialTheme.colorScheme.surface,
-        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        selectedContainerColor = MaterialTheme.colorScheme.primary,
-        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-    )
+    // Only the first entry into search grabs focus. Returning from a detail
+    // page recomposes this bar and must not reopen the keyboard.
+    LaunchedEffect(Unit) {
+        if (!focusRequested) {
+            focus.requestFocus()
+            markFocusRequested()
+        }
+    }
+    if (!expanded) return
+    val filterColors = journalFilterChipColors()
     LazyRow(contentPadding = PaddingValues(horizontal = JournalStyle.pageInset), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (from != null || to != null || tag.isNotBlank()) item {
             TextButton(onClick = { setFrom(null); setTo(null); setTag("") }) {
@@ -718,10 +758,7 @@ private fun ReviewFields(
         ReviewPeriod.entries.forEach { option ->
             FilterChip(selected = period == option, onClick = { setPeriod(option) },
                 shape = CircleShape, border = null,
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary),
+                colors = journalFilterChipColors(),
                 label = {
                 Text(when (option) {
                     ReviewPeriod.Day -> tr("按日", "按日", "Day")
@@ -743,8 +780,8 @@ private fun ReviewFields(
                 })
                 Ink(Glyph.Arrow, modifier = Modifier.size(16.dp))
             }
+            Spacer(Modifier.width(12.dp))
         }
-        Spacer(Modifier.width(12.dp))
         Text(tr("$days 天 · $count 条日记", "$days 天 · $count 篇日記", "$days days · $count entries"),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

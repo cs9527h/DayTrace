@@ -91,7 +91,7 @@ private fun PreferenceSwitch(checked: Boolean) {
 @Composable
 private fun Setting(
     name: String, subtitle: String? = null, checked: Boolean? = null, value: String? = null,
-    mark: PreferenceMark? = null, action: () -> Unit
+    mark: PreferenceMark? = null, divider: Boolean = true, action: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val control = if (checked == null) Modifier.clickable(role = Role.Button, onClick = action)
@@ -100,7 +100,7 @@ private fun Setting(
     val edge = if (mark == null) 0.dp else 13.dp
     Row(Modifier.fillMaxWidth().then(control).heightIn(min = 53.dp)
         .drawBehind {
-            if (mark != null) {
+            if (mark != null && divider) {
                 val end = size.height - .25.dp.toPx()
                 drawLine(colors.outlineVariant.copy(alpha = .65f), Offset(54.dp.toPx(), end),
                     Offset(size.width - 12.dp.toPx(), end), .5.dp.toPx())
@@ -128,10 +128,12 @@ private fun Setting(
 @Composable
 private fun Choice(
     title: String, values: List<String>, selected: Int,
-    scales: List<Float>? = null, mark: PreferenceMark? = null, select: (Int) -> Unit
+    scales: List<Float>? = null, mark: PreferenceMark? = null, divider: Boolean = true,
+    select: (Int) -> Unit
 ) {
     var show by rememberSaveable { mutableStateOf(false) }
-    Setting(title, value = values.getOrNull(selected) ?: values.first(), mark = mark) { show = true }
+    Setting(title, value = values.getOrNull(selected) ?: values.first(), mark = mark,
+        divider = divider) { show = true }
     if (!show) return
     val colors = MaterialTheme.colorScheme
     val scaleFactor = LocalDensity.current.fontScale
@@ -304,7 +306,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             change(config.copy(scale=scales[it]))
                         }
                         val languages = listOf("zh-CN","zh-TW","en")
-                        Choice(tr("语言","語言","Language"),listOf("简体中文","繁體中文","English"),languages.indexOf(config.language), mark = PreferenceMark.Globe) {
+                        Choice(tr("语言","語言","Language"),listOf("简体中文","繁體中文","English"),languages.indexOf(config.language), mark = PreferenceMark.Globe, divider = false) {
                             change(config.copy(language=languages[it]))
                         }
                     }
@@ -316,7 +318,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             tr("开启后仅压缩新增照片，关闭时保留原图。","開啟後只壓縮新增相片，關閉時保留原圖。","Lossy compression for new photos. Off keeps originals."),config.compact, mark = PreferenceMark.Photo) {
                             change(config.copy(compact=!config.compact))
                         }
-                        Setting(tr("管理标签","管理標籤","Manage tags"), mark = PreferenceMark.Tag) { tagsOpen = true }
+                        Setting(tr("管理标签","管理標籤","Manage tags"), mark = PreferenceMark.Tag, divider = false) { tagsOpen = true }
                     }
                     Group(tr("隐私保护","隱私保護","Privacy")) {
                         val lockEnabled = remember(guard, revision) { guard.enabled }
@@ -339,7 +341,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         Setting(tr("禁止截图","禁止截圖","Block screenshots"),checked=secure, mark = PreferenceMark.Screen) { protect("secure",!guard.secure) }
                         Setting(tr("隐藏最近任务预览","隱藏最近任務預覽","Hide in recent apps"),
                             if(Build.VERSION.SDK_INT<33) tr("此系统同时禁止截图","此系統同時禁止截圖","Also blocks screenshots on this Android version") else null,
-                            hide, mark = PreferenceMark.Recent) { protect("hide",!guard.hide) }
+                            hide, mark = PreferenceMark.Recent, divider = false) { protect("hide",!guard.hide) }
                     }
                     Group(tr("数据与备份","資料與備份","Data & backup")) {
                         Text(tr("备份和导出均未加密。请选择可信位置，ZIP 包含回收站和草稿。","備份和匯出均未加密。請選擇可信位置，ZIP 包含回收筒和草稿。","Files are unencrypted. Choose a trusted location. ZIP includes trash and draft."),
@@ -361,7 +363,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         val status = if (backups.getBoolean("failed",false)) tr("最近一次失败","最近一次失敗","Last run failed")
                             else if(last!=0L) DateFormat.getDateTimeInstance().format(Date(last)) else tr("尚无备份","尚無備份","No runs yet")
                         Setting(tr("自动备份","自動備份","Scheduled backup"),
-                            (when(active){1->daily;7->weekly;else->close})+" · "+status, mark = PreferenceMark.Schedule) {
+                            (when(active){1->daily;7->weekly;else->close})+" · "+status, mark = PreferenceMark.Schedule, divider = false) {
                             days=if(active==7) 7 else 1
                             schedule=true
                         }
@@ -388,7 +390,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                                 job.result = browserError
                             }
                         }
-                        Setting(tr("开源许可","開源許可","Open-source licenses"),value = "Apache-2.0", mark = PreferenceMark.License) {
+                        Setting(tr("开源许可","開源許可","Open-source licenses"),value = "Apache-2.0", mark = PreferenceMark.License, divider = false) {
                             scope.launch {
                                 try {
                                     license = withContext(Dispatchers.IO) {
