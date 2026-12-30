@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: "Security / 安全漏洞"
+  - name: "安全漏洞"
     url: https://github.com/cs9527h/DayTrace/blob/main/SECURITY.md
-    about: "Please follow private reporting guidance. 请勿在公开 Issue 披露漏洞或私人数据。"
-  - name: "Known limitations / 已知限制"
+    about: "请按安全说明私下报告，勿在公开问题中披露漏洞或私人数据。"
+  - name: "已知限制"
     url: https://github.com/cs9527h/DayTrace/blob/main/docs/KNOWN_ISSUES.md
-    about: "Check current candidate limitations before reporting. 反馈前可查看已知限制。"
+    about: "反馈前可查看当前候选版已知限制。"

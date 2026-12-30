@@ -1,14 +1,10 @@
-# Community conduct / 社区行为准则
+# 社区行为准则
 
-DayTrace welcomes constructive contributions from people of all backgrounds and experience levels.
+拾光日记欢迎不同背景、不同经验的参与者提出建设性建议与贡献。
 
-- Be respectful; discuss the work rather than attacking people.
-- Give concrete, reproducible feedback and acknowledge uncertainty.
-- Do not harass, threaten, discriminate, impersonate, spam or publish other people's private information.
-- Never post real journals, personal photos, credentials or unredacted logs.
+- 尊重他人，讨论针对作品和问题本身。
+- 提供具体、可复现的反馈，并如实说明不确定之处。
+- 不进行骚扰、威胁、歧视、人身攻击、冒充或垃圾信息发布。
+- 不公开他人的隐私信息、真实日记、私人照片、凭据或未脱敏日志。
 
-欢迎不同背景和经验的参与者。讨论请针对问题与改动本身，不进行人身攻击、骚扰、歧视、冒充或垃圾信息发布。尊重私人日记、照片和凭据的保密性。
-
-The maintainer may remove harmful content, close abusive discussions or restrict participation where necessary. Report conduct concerns privately to the maintainer when possible; do not post sensitive details publicly. For technical security vulnerabilities, follow [SECURITY.md](SECURITY.md).
-
-维护者可视情况移除有害内容、关闭滥用讨论或限制参与。涉及私人信息的情况请尽量私下联系维护者；技术漏洞按 [安全说明](SECURITY.md) 处理。
+维护者可视情况移除有害内容、关闭滥用讨论或限制参与。如遇违反准则的行为，请尽可能私下联系维护者，避免公开传播敏感细节。涉及技术漏洞，请遵循 [安全说明](SECURITY.md)。

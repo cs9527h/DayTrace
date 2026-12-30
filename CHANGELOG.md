@@ -1,22 +1,22 @@
-# Changelog
+# 更新记录
 
-## 0.1.0-rc.1 · Candidate · Android 0.1.0 (1)
+## 0.1.0-rc.1 · 试用候选 · Android 0.1.0（1）
 
-- Replace duplicate month headers with one shared month picker and twelve original illustrated stamps.
-- Keep same-day notes together on an uninterrupted reading surface. Size entries to their content.
-- Keep the writing field mounted during expansion and let system insets position the toolbar above the keyboard.
-- Differentiate tab changes, day and detail navigation, search, settings and full-screen photos. Interrupt double-tap zoom on touch.
-- Cover direction reversal, leap day, narrow long-form editing, focus and multi-date timelines.
+- 使用一个共享月份选择入口替代重复月份标题，并提供十二款原创插画邮票。
+- 同日记录共享连续的阅读区域，按正文内容决定条目高度。
+- 编辑器展开时保留正文输入组件，通过系统边距将工具栏置于输入法上方。
+- 区分标签页切换、单日与详情导航、搜索、设置及全屏照片的动效；触摸可打断双击缩放。
+- 增加方向反转、闰日、窄屏长文编辑、输入焦点与跨日期时间轴等回归覆盖。
 
-### Existing 0.1.0 features
+### 0.1.0 已有功能
 
-- Calendar and timeline with original illustrated stamps, daily browsing and focused entry details.
-- Offline text and photo entries, ordered draft writes, optional metadata, search, favorites and trash.
-- Local gate with optional strong biometrics, screenshot controls, light and dark themes and three interface languages.
-- ZIP preview and merge, scheduled folder backups, photo checks, JSON, Markdown, HTML and CSV exports.
-- Refresh the selected day directly from the calendar index on first open after startup.
-- Keep the first quick-entry request while the saved draft is loading. Protect drafts with a different ID.
-- Retain the calendar month and reading position across tabs. Support batch tag edits and a manual GitHub Releases link.
-- Validate ZIP member sizes and CRCs, refuse reused scheduled backup targets and verify original photo copies.
+- 月历、时间轴、原创插画邮票、单日浏览及专注的日记详情。
+- 离线图文记录、有序草稿写入、可选元数据、搜索、收藏与回收站。
+- 本地应用锁、可选强生物识别、截图控制、深浅主题及三种界面语言。
+- ZIP 预览与合并、定期目录备份、照片校验、JSON、Markdown、HTML 与 CSV 导出。
+- 启动后首次打开单日时，从月历索引直接刷新选定日期。
+- 草稿加载期间保留首次快记请求，保护标识不同的草稿。
+- 切换标签页时保留月份与阅读位置，支持批量标签管理和手动打开 GitHub 版本页。
+- 检查 ZIP 成员大小和 CRC，拒绝复用定期备份目标，并校验原图副本。
 
-See docs/PROJECT_STATUS.md for unresolved gates. No published release yet.
+尚未完成的发布门禁见 [项目状态](docs/PROJECT_STATUS.md)。目前无已公开发布版本。

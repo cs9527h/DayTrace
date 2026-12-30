@@ -1,18 +1,18 @@
-## User impact / 用户影响
+## 用户影响
 
-## Changes / 改动范围
+## 改动范围
 
-## Verification / 验证
+## 验证
 
-- [ ] Relevant unit tests, lint and builds passed; include links or explain gaps.
-- [ ] UI changes include actual running screenshots/recordings with synthetic data and the build commit.
-- [ ] Relevant Android 8 and recent Android checks completed, or gaps are documented.
-- [ ] Existing records, photos, drafts and backup/restore behavior are preserved, or migration evidence is included.
-- [ ] New dependencies, permissions, license obligations and privacy implications are documented.
-- [ ] No secrets, signing keys, private journals or reference-product assets are included.
+- [ ] 相关单元测试、Lint 和构建通过；附结果链接或解释缺口。
+- [ ] 界面改动附实际运行截图或录屏，标注构建提交，使用合成数据。
+- [ ] 完成相关 Android 8 及较新系统检查，或说明尚未验证的场景。
+- [ ] 保留既有日记、图片、草稿、备份恢复行为，或提供迁移验证证据。
+- [ ] 说明新增依赖、权限、许可义务与隐私影响。
+- [ ] 未提交密钥、签名材料、私人日记或参考产品素材。
 
-Mark non-applicable items in the description and explain why. / 不适用项请在正文解释。
+不适用项请在正文说明原因。
 
-## Recovery or rollback / 恢复与回退
+## 恢复与回退
 
-## Related issue / 相关 Issue
+## 关联问题

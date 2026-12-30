@@ -7,3 +7,10 @@ and Okio. Release runtime components and versions are listed in
 app/src/main/assets/libraries.txt. See LICENSE for the Apache License 2.0.
 DayTrace is not affiliated with other similarly named products or the
 application studied during interaction research.
+
+中文说明（不替代上方原始版权与许可声明）：
+
+本独立项目使用原创插画与 Android 系统字体，包含 AndroidX、Material 组件、
+Kotlin、协程、Coil、OkHttp 与 Okio。发布构建的运行时组件及版本列于
+app/src/main/assets/libraries.txt。Apache-2.0 协议原文见 LICENSE。
+拾光日记与其他同名产品或交互研究中参考的应用无隶属关系。

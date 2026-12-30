@@ -1,49 +1,47 @@
 <div align="center">
-  <img src="docs/assets/logo.svg" width="96" alt="DayTrace logo">
+  <img src="docs/assets/logo.svg" width="96" alt="拾光日记标志">
 
-  <h1>DayTrace · 拾光日记</h1>
-  <p>A little space for everyday memories.</p>
+  <h1>拾光日记 · DayTrace</h1>
   <p>拾起时光，记录日常。</p>
+  <p><a href="https://github.com/cs9527h/DayTrace/releases">版本下载</a> · <a href="https://github.com/cs9527h/DayTrace/issues">反馈建议</a></p>
 
-  <p><a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/cs9527h/DayTrace/releases">Releases</a> · <a href="https://github.com/cs9527h/DayTrace/issues">Feedback</a></p>
-
-  <p><a href="https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml"><img src="https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml/badge.svg?branch=main" alt="Android verification"></a> · Android 8.0+ · Apache-2.0</p>
+  <p><a href="https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml"><img src="https://github.com/cs9527h/DayTrace/actions/workflows/checks.yml/badge.svg?branch=main" alt="Android 自动化验证"></a> · Android 8.0+ · Apache-2.0</p>
 </div>
 
-DayTrace is a lightweight, offline Android journal. Open the calendar, tap the plus button, write a few words or attach a photo, and save. No required title, account, subscription, ads or tracking.
+拾光日记是一款轻量、安静、离线优先的 Android 日记应用。打开月历，点击加号，写一句话或选择几张照片，随手保存。没有必填标题、账号、订阅、广告或追踪。
 
-## Get DayTrace
+## 下载与试用
 
-**Development preview — no public stable APK yet.** Android version 0.1.0 (1), candidate identifier v0.1.0-rc.1. The source is public; a public signed release is pending device and release verification. Follow the [official Releases page](https://github.com/cs9527h/DayTrace/releases) for published assets. Do not install unsigned CI artifacts as updates.
+**目前处于开发预览阶段，尚无公开稳定版 APK。** 应用版本 0.1.0（1），候选标识 v0.1.0-rc.1。源码已经公开，正式签名包仍需完成真机与发布验收。公开下载以 [官方版本页](https://github.com/cs9527h/DayTrace/releases) 为准；不要把未签名 CI 制品当作升级包。
 
-[Installation & device checks](docs/INSTALL.md) · [Candidate status](docs/PROJECT_STATUS.md) · [Known limitations](docs/KNOWN_ISSUES.md)
+[安装与真机验收](docs/INSTALL.md) · [项目状态](docs/PROJECT_STATUS.md) · [已知限制](docs/KNOWN_ISSUES.md)
 
-## A day in the journal
+## 界面预览
 
 <p align="center">
-  <img width="23%" src="docs/screens/api26/ux-month.png" alt="Monthly calendar">
-  <img width="23%" src="docs/screens/api26/ux-ime.png" alt="Quick entry above the keyboard">
-  <img width="23%" src="docs/screens/api26/ux-timeline.png" alt="Journal timeline">
-  <img width="23%" src="docs/screens/api26/ux-photo.png" alt="Full-screen photo">
+  <img width="23%" src="docs/screens/api26/ux-month.png" alt="月历">
+  <img width="23%" src="docs/screens/api26/ux-ime.png" alt="快捷记录">
+  <img width="23%" src="docs/screens/api26/ux-timeline.png" alt="图文时间轴">
+  <img width="23%" src="docs/screens/api26/ux-photo.png" alt="全屏原图">
 </p>
 
-*Actual Android 8 emulator screenshots of the earlier signed candidate (35e3e79), with synthetic entries. They do not depict the latest visual redesign. See [visual verification](docs/UI_CHECKS.md) and the [redesign draft](https://github.com/cs9527h/DayTrace/pull/11).*
+*以上是较早签名候选（35e3e79）在 Android 8 模拟器上的实际运行截图，内容均为合成样本，不代表最新视觉重构版本。[视觉核验](docs/UI_CHECKS.md) · [正在开发的视觉重构](https://github.com/cs9527h/DayTrace/pull/11)。*
 
-## Features
+## 核心功能
 
-- **Write freely:** quick entries, backdated notes, drafts, undo/redo, camera and photo picker; optional mood, weather and tags.
-- **Revisit memories:** calendar, daily view, timeline, full-screen photos, search, favorites and trash.
-- **Make it yours:** light/dark themes, adjustable type, Simplified Chinese, Traditional Chinese and English.
-- **Keep your records:** [ZIP backup and restore](docs/BACKUP_RESTORE.md), scheduled folder backups, [JSON / Markdown / HTML / CSV exports](docs/DATA_FORMAT.md).
-- **Offline by design:** no INTERNET permission; optional screen lock with device-supported strong biometrics.
+- **随手记录：** 无标题快记、历史补记、本地草稿、撤销重做、拍照和图片选择；天气、心情、标签均可选。
+- **回顾日常：** 月历、单日、时间轴、全屏照片、搜索、收藏、回收站。
+- **个性外观：** 深浅主题、可调字号、简体中文、繁体中文和英文。
+- **数据可携带：** [完整 ZIP 备份与恢复](docs/BACKUP_RESTORE.md)、定期目录备份、[JSON / Markdown / HTML / CSV 导出](docs/DATA_FORMAT.md)。
+- **离线优先：** 无 INTERNET 权限，可选 PIN、密码及设备支持的强生物识别。
 
-The app lock protects access to the interface, not the underlying files. Diaries, photos and ordinary ZIP backups have no additional application-level encryption. Keep a verified independent backup. Third-party keyboards, cameras and document providers have their own privacy practices. Cloud sync and verified third-party imports are not implemented.
+应用锁仅限制界面访问，不等于文件加密。日记数据库、照片和普通 ZIP 没有额外的应用层加密。卸载或清除数据前，请保留并验证独立备份。第三方输入法、相机、存储服务有各自的隐私政策。目前尚未实现云同步与经验证的第三方日记迁移。
 
-[Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
+[隐私说明](PRIVACY.md) · [安全说明](SECURITY.md) · [路线图](ROADMAP.md)
 
-## Build from source
+## 本地构建
 
-JDK 17 · Android SDK 36 · Build Tools 36.0.0 · min API 26 · arm64-v8a and x86_64. Set ANDROID_HOME and use the checked-in Gradle wrapper.
+JDK 17、Android SDK 36、Build Tools 36.0.0，最低 API 26，支持 arm64-v8a 与 x86_64。设置 ANDROID_HOME 后使用仓库自带 Gradle Wrapper。
 
 ```sh
 git clone https://github.com/cs9527h/DayTrace.git
@@ -52,14 +50,14 @@ cd DayTrace
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-On Windows use `gradlew.bat`. Debug installs separately as `io.daytrace.app.debug`. Release builds default to unsigned; use `./gradlew :app:assembleRelease` for local build verification. Run `./gradlew :app:connectedDebugAndroidTest` only on a disposable test device.
+Windows 使用 `gradlew.bat`。调试包名为 `io.daytrace.app.debug`，与正式应用独立安装。发布构建默认未签名。仅在空白测试设备上执行 `./gradlew :app:connectedDebugAndroidTest`。
 
-## Contribute
+## 参与项目
 
-Ideas, reproducible bug reports and focused pull requests are welcome. Please use fictional journal entries and redact device logs before sharing anything publicly.
+欢迎提出设计建议、提交可复现的问题以及小范围的代码改进。请使用虚构日记与合成图片，不要公开私人数据、完整备份或未脱敏日志。
 
-[Report a bug or suggest a feature](https://github.com/cs9527h/DayTrace/issues/new/choose) · [Contribution guide](CONTRIBUTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Test report](docs/TEST_REPORT.md) · [Performance](docs/PERFORMANCE.md)
+[问题反馈与功能建议](https://github.com/cs9527h/DayTrace/issues/new/choose) · [贡献指南](CONTRIBUTING.md) · [社区行为准则](CODE_OF_CONDUCT.md) · [架构](docs/ARCHITECTURE.md) · [测试报告](docs/TEST_REPORT.md) · [性能记录](docs/PERFORMANCE.md)
 
-## License
+## 开源协议
 
-[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for third-party notices, [asset register](docs/ASSET_REGISTER.md) for artwork provenance, and [changelog](CHANGELOG.md) for project history. The license does not grant rights to unrelated third-party assets or trademarks.
+项目采用 [Apache-2.0](LICENSE) 协议。[第三方声明](NOTICE) · [资源与授权台账](docs/ASSET_REGISTER.md) · [更新记录](CHANGELOG.md)。开源协议不代表可以使用无关的第三方素材或商标。

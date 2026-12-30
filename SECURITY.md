@@ -1,23 +1,23 @@
-# Security
+# 安全说明
 
-This is a pre-release build. Do not rely on it as the sole copy of a journal. See [privacy](PRIVACY.md), [format limits](docs/DATA_FORMAT.md), [restore behavior](docs/BACKUP_RESTORE.md) and [release controls](docs/RELEASING.md).
+当前为预发布候选版，不应作为日记的唯一副本。请参阅 [隐私说明](PRIVACY.md)、[数据格式限制](docs/DATA_FORMAT.md)、[恢复行为](docs/BACKUP_RESTORE.md) 与 [发布操作手册](docs/RELEASING.md)。
 
-## Threat model
+## 威胁模型
 
-Android application isolation and device storage protection are the primary local boundary. The optional UI gate uses a 24-byte random salt, 600,000 iterations of PBKDF2-HMAC-SHA256, a per-installation Keystore HMAC and constant-time comparison. It is not disk encryption. A rooted device, malicious keyboard, compromised system, accessible backup or camera provider can expose content. Enabling biometrics trusts strong biometrics enrolled on the device.
+Android 应用隔离与设备存储保护是主要的本地安全边界。可选的界面应用锁采用 24 字节随机盐、600,000 次 PBKDF2-HMAC-SHA256 迭代、每次安装独立的 Android Keystore HMAC 以及恒定时间比较。它不提供磁盘加密。已获取 root 权限的设备、恶意输入法、被入侵的系统、可访问的备份或相机提供者均可能暴露内容。启用生物识别意味着信任设备已录入的强生物识别信息。
 
-Treat imports as untrusted. The parser checks size budgets, exact members, JSON nesting, hashes, identifiers and references. It never resolves an archive path into an application path. Hashes detect corruption and cannot authenticate a sender. Choose a new output instead of replacing the last good backup. Do not expose real journals to test tools.
+将导入文件视为不可信输入。解析器检查大小预算、准确的归档成员、JSON 嵌套、散列、标识符及引用关系，不会把归档中的路径解析为应用路径。散列可检测损坏，但无法验证发送者身份。应选择新的输出文件，不要覆盖最后一份可用备份。不得将真实日记交给测试工具。
 
-## Reporting
+## 漏洞报告
 
-Use private vulnerability reporting in the project repository when enabled. Until this is available, contact the maintainer privately. Do not disclose secrets, real media, personal archives or security details in a public issue. Provide a minimal synthetic reproducer, Android API, build identifier, impact and expected behavior. Preserve failed specimens outside Git. Suspend distribution if a serious data-loss or privacy issue is suspected.
+若仓库已启用私密漏洞报告，请使用该渠道；尚未启用时，请私下联系维护者。不要在公开问题中披露秘密、真实媒体、私人归档或漏洞细节。提供最小化合成复现样本、Android API、构建标识、影响与预期行为。失败样本保存在 Git 之外。若怀疑存在严重数据丢失或隐私漏洞，应暂停分发。
 
-## Release identity
+## 发布身份
 
-Candidate certificate SHA-256 is `fd92fda4bcea233677ab8b9efe2debe4634ef43f8e9c0cd8ddbf390c3d303ef9`. Owner custody and offline restore verification are required before first publication. Never check signing files, passwords, base64 encodings or private test data into Git.
+候选版签名证书 SHA-256 为 `fd92fda4bcea233677ab8b9efe2debe4634ef43f8e9c0cd8ddbf390c3d303ef9`。首次公开发布前，所有者必须完成签名密钥保管与离线恢复验证。禁止将签名文件、口令、Base64 编码密钥或私人测试数据提交到 Git。
 
-## Offline candidate audit
+## 离线候选审计
 
-For the signed build from 90b8eff, the merged manifest disables platform backup and cleartext traffic. It requests no network, camera or general media access. The launcher is public. WorkManager's exported job service requires BIND_JOB_SERVICE, and its diagnostics receiver and the profile installer receiver require DUMP. The app's FileProvider is private and grants temporary access for camera output. The verification package includes the final manifest dump and native library alignment results.
+对提交 90b8eff 的签名构建，合并后的清单禁用了平台备份和明文网络流量，不请求网络、相机或通用媒体访问权限。启动入口公开。WorkManager 导出的任务服务要求 BIND_JOB_SERVICE 权限，其诊断接收器和配置文件安装器接收器要求 DUMP 权限。应用的 FileProvider 不公开，仅为相机输出授予临时访问权限。验证包包括最终清单与原生库对齐结果。
 
-An explicit tap can open GitHub Releases in another app. That browser and user-selected document providers operate under their own privacy policies. Use synthetic journals in all test reports.
+用户主动点击版本更新入口时，可在其他应用中打开 GitHub 版本页。浏览器和用户选择的文件提供者遵循各自的隐私政策。所有测试报告均须使用合成日记。
