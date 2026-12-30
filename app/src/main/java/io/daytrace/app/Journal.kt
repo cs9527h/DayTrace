@@ -455,7 +455,8 @@ private fun DayHeading(day: LocalDate, today: LocalDate) {
     val locale = uiLocale()
     val pattern = tr("uuuu年M月d日  EEE", "uuuu年M月d日  EEE", "EEE, d MMM uuuu")
     val prefix = if (day == today) tr("今天  ·  ", "今天  ·  ", "Today  ·  ") else ""
-    Text(prefix + day.format(DateTimeFormatter.ofPattern(pattern, locale)),
+    val heading = remember(day, pattern, locale) { day.format(DateTimeFormatter.ofPattern(pattern, locale)) }
+    Text(prefix + heading,
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
         style = MaterialTheme.typography.titleSmall,
         color = if (day == today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
