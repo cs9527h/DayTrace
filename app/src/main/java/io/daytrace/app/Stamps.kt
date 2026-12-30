@@ -1,6 +1,7 @@
 package io.daytrace.app
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.grid.items
@@ -47,7 +48,7 @@ private val plates = intArrayOf(
     R.drawable.stamp_21, R.drawable.stamp_22, R.drawable.stamp_23, R.drawable.stamp_24,
     R.drawable.stamp_25, R.drawable.stamp_26, R.drawable.stamp_27, R.drawable.stamp_28,
     R.drawable.stamp_29, R.drawable.stamp_30, R.drawable.stamp_31, R.drawable.stamp_32,
-    R.drawable.stamp_33, R.drawable.stamp_34, R.drawable.stamp_35, R.drawable.stamp_36
+    R.drawable.stamp_33, R.drawable.stamp_34, R.drawable.stamp_35, R.drawable.stamp_36, R.drawable.stamp_37, R.drawable.stamp_38, R.drawable.stamp_39, R.drawable.stamp_40, R.drawable.stamp_41, R.drawable.stamp_42, R.drawable.stamp_43, R.drawable.stamp_44, R.drawable.stamp_45, R.drawable.stamp_46, R.drawable.stamp_47, R.drawable.stamp_48, R.drawable.stamp_49, R.drawable.stamp_50, R.drawable.stamp_51, R.drawable.stamp_52, R.drawable.stamp_53, R.drawable.stamp_54, R.drawable.stamp_55, R.drawable.stamp_56, R.drawable.stamp_57, R.drawable.stamp_58, R.drawable.stamp_59, R.drawable.stamp_60
 )
 
 /** One contour per size. Inward notches leave a continuous, uncut margin around the image. */
@@ -153,7 +154,7 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
 
 /** User-chosen day marks. Stored outside the journal database so existing
  * backups and migrations stay untouched; a mark is decoration, not data. */
-internal val plateNames = listOf("早餐" to "BREAKFAST", "阅读" to "READING", "学习" to "STUDY", "做饭" to "COOKING", "买菜" to "MARKET", "跑步" to "RUNNING", "瑜伽" to "YOGA", "骑行" to "CYCLING", "猫咪" to "CAT", "遛狗" to "DOG", "浇花" to "PLANTS", "生日" to "BIRTHDAY", "雨天" to "RAIN", "野餐" to "PICNIC", "雪天" to "SNOW", "秋叶" to "AUTUMN", "春樱" to "SAKURA", "海边" to "BEACH", "火车" to "TRAIN", "飞行" to "FLIGHT", "露营" to "CAMP", "钓鱼" to "FISHING", "摄影" to "PHOTO", "画画" to "PAINTING", "聚餐" to "DINNER", "电影" to "MOVIE", "音乐" to "MUSIC", "吉他" to "GUITAR", "游戏" to "GAMING", "奶茶" to "TEA", "冰淇淋" to "ICE CREAM", "火锅" to "HOTPOT", "加班" to "OVERTIME", "睡觉" to "SLEEP", "泡澡" to "BATH", "日记" to "DIARY")
+internal val plateNames = listOf("早餐" to "BREAKFAST", "阅读" to "READING", "学习" to "STUDY", "做饭" to "COOKING", "买菜" to "MARKET", "跑步" to "RUNNING", "瑜伽" to "YOGA", "骑行" to "CYCLING", "猫咪" to "CAT", "遛狗" to "DOG", "浇花" to "PLANTS", "生日" to "BIRTHDAY", "雨天" to "RAIN", "野餐" to "PICNIC", "雪天" to "SNOW", "秋叶" to "AUTUMN", "春樱" to "SAKURA", "海边" to "BEACH", "火车" to "TRAIN", "飞行" to "FLIGHT", "露营" to "CAMP", "钓鱼" to "FISHING", "摄影" to "PHOTO", "画画" to "PAINTING", "聚餐" to "DINNER", "电影" to "MOVIE", "音乐" to "MUSIC", "吉他" to "GUITAR", "游戏" to "GAMING", "奶茶" to "TEA", "冰淇淋" to "ICE CREAM", "火锅" to "HOTPOT", "加班" to "OVERTIME", "睡觉" to "SLEEP", "泡澡" to "BATH", "日记" to "DIARY", "照片" to "PHOTO", "笔记" to "NOTE", "灵感" to "INSPIRATION", "幸运日" to "LUCKY", "读书" to "BOOK", "电影" to "MOVIE", "音乐" to "MUSIC", "运动" to "SPORTS", "爱" to "LOVE", "科学" to "SCIENCE", "糟糕日" to "BAD DAY", "购物" to "SHOPPING", "北京" to "BEIJING", "上海" to "SHANGHAI", "成都" to "CHENGDU", "重庆" to "CHONGQING", "桂林" to "GUILIN", "拉萨" to "LHASA", "广州" to "GUANGZHOU", "深圳" to "SHENZHEN", "香港" to "HONG KONG", "巴黎" to "PARIS", "伦敦" to "LONDON", "富士山" to "FUJI")
 
 private val stampVersion = mutableStateOf(0)
 
@@ -214,7 +215,15 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                                     plateNames[index].second.lowercase()
                                         .replaceFirstChar { it.uppercase() }),
                                 style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1)
+                                maxLines = 1,
+                                color = if (chosen == index)
+                                    MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurface,
+                                modifier = if (chosen == index) Modifier
+                                    .background(MaterialTheme.colorScheme.primary,
+                                        androidx.compose.foundation.shape.RoundedCornerShape(50))
+                                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                                    else Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
                         }
                     }
                 }
