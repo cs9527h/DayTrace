@@ -195,11 +195,11 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                             horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .then(if (chosen == index) Modifier
-                                    .androidx.compose.foundation.border(2.dp,
+                                    .border(2.dp,
                                         MaterialTheme.colorScheme.primary,
                                         androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                                     .padding(3.dp) else Modifier.padding(5.dp))
-                                .androidx.compose.foundation.clickable { save(index) }
+                                .clickable { save(index) }
                         ) {
                             Image(painterResource(plates[index]), plateNames[index].first,
                                 Modifier.fillMaxWidth().aspectRatio(.8f),
