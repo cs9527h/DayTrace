@@ -200,7 +200,7 @@ private fun ThemeSample(kind: Int, chosen: Boolean) {
                 repeat(12) { i ->
                     val tone = when (i) {
                         1,5,11 -> palette.primary
-                        2,8 -> Color(0xffffb774)
+                        2,8 -> JournalStyle.today
                         else -> lerp(palette.surface, palette.onSurface, .14f)
                     }
                     bar(.10f + i%4*.21f,.27f + i/4*.18f,.165f,.145f,tone)
