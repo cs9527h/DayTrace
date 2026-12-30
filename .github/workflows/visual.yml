@@ -1,0 +1,74 @@
+name: Paired Android visual check
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    # Re-sign unsigned R8 artifacts with the runner's Android debug identity for this disposable comparison only.
+    # Never publish either comparison APK, and never expose a production key to this job.
+    if: github.ref == 'refs/heads/main' && github.repository == 'cs9527h/DayTrace' && github.actor == 'cs9527h'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 emulator'
+      - name: Check origin and digest of both CI inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          current=$(gh api "$api/workflows/checks.yml/runs?branch=main&head_sha=$GITHUB_SHA&event=push&status=success" --jq '.workflow_runs[0].id')
+          [[ "$current" =~ ^[0-9]+$ ]]
+          for label in before after; do
+            if [[ $label = before ]]; then
+              run=52647133657
+              revision=430a331f7f0c2ee4107e22de25d94e5ac5a2aedc
+            else
+              run=$current
+              revision=$GITHUB_SHA
+            fi
+            test "$(gh api "$api/runs/$run" --jq '.head_sha')" = "$revision"
+            read -r id digest <<< "$(gh api "$api/runs/$run/artifacts" --jq '.artifacts[] | select(.name=="release-unsigned" and .expired==false) | [.id,.digest] | @tsv')"
+            [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            gh api "$api/artifacts/$id/zip" > "$RUNNER_TEMP/$label.zip"
+            echo "${digest#sha256:}  $RUNNER_TEMP/$label.zip" | sha256sum -c -
+            unzip -p "$RUNNER_TEMP/$label.zip" app-release-unsigned.apk > "$RUNNER_TEMP/$label.apk"
+            scripts/check-unsigned.sh "$RUNNER_TEMP/$label.apk"
+            echo "$label $run $revision $digest"
+          done
+      - name: Make isolated comparison installs and synthetic sample
+        run: |
+          set -euo pipefail
+          ./gradlew :app:validateSigningDebug
+          for label in before after; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$HOME/.android/debug.keystore" \
+              --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+              --out "$label.apk" "$RUNNER_TEMP/$label.apk"
+          done
+          python3 scripts/visual_fixture.py
+          sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          disable-animations: false
+          script: python3 scripts/visual_replay.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paired-emulator-visuals
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
