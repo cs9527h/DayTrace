@@ -32,6 +32,15 @@ sha256sum --check SHA256SUMS.txt
 
 也可在源码根目录运行 `scripts/verify-apk.sh /path/to/DayTrace-v0.1.0.apk`。同时检查证书固定指纹、v2、16 KiB ZIP 对齐、核心权限、ABI、包名、版本信息、APK 完整性与体积。此脚本依赖 Build Tools 36.0.0、GNU coreutils 和 Python 3。校验摘要须另外通过可信渠道获得。
 
+## 能力档位（离线候选与实验同步）
+
+`scripts/check-unsigned.sh <apk> [profile]` 按能力档位检查未签名包的权限，档位未知或声明文件格式错误时直接失败，不自动放宽：
+
+- `offline`：离线候选门禁。禁止 `INTERNET`、`ACCESS_NETWORK_STATE` 及相机、定位、媒体读取等敏感能力。正式版与离线候选必须显式使用此档位；`scripts/sign.sh` 与 `scripts/verify-apk.sh` 始终是离线门禁，不受档位影响。
+- `experimental-sync`：仅供所有者已授权联网的实验同步构建（如 0.1.6）。只允许恰好各声明一次 `INTERNET` 与 `ACCESS_NETWORK_STATE`（未开启同步时零网络请求、无默认服务器），其余敏感能力与 debuggable 仍全部禁止；少声明或重复声明同样失败。
+
+未传档位时读取已提交的声明文件 `scripts/build-capability-profile`，文件不存在则默认 `offline`。该声明只存在于实验分支；合并回离线候选或准备正式发布前，必须删除声明文件（或改回 `offline`）、移除联网权限，并以 `offline` 档位复核，不得把实验档位带入正式发布。
+
 ## v0.1.0-rc.1 试用包的边界
 
 候选标识仅用于区分制品，不改变包内版本。核对公共提交的 Android verification、R8 归档摘要和内部版本控制元数据，在签名隔离区签署，逐项比对签名前后 APK 内容及证书，再在隔离设备覆盖，回读安装文件。候选草稿只供维护者复核。草稿创建后重新下载每个附件逐字节比对。未核实独立备份恢复与发布保护前不公开，未获稳定版授权不操作 v0.1.0。遇到失败先核对已有草稿，不重建目标或覆盖附件。
