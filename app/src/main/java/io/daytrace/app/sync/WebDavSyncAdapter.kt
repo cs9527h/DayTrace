@@ -291,10 +291,15 @@ class WebDavSyncAdapter(
             ifNoneMatchOk = second == STATUS_PRECONDITION_FAILED &&
                 get(probeKey)?.bytes?.contentEquals(first) == true
             // MOVE Overwrite:F 创建：目标已存在必须被拒（412）且不覆盖。
+            // 注意：If-None-Match 被忽略时，上面的第二次探针 PUT 已覆盖
+            // 探针对象，故以 MOVE 前的实际内容为基准比对，不能假设仍是
+            // first，否则会把可用的 MOVE 策略误判为不可用。
+            val beforeMove = get(probeKey)?.bytes
             putObjectRaw(tempKey, "daytrace-probe-temp".toByteArray(StandardCharsets.UTF_8))
             val moveStatus = moveObjectRaw(tempKey, probeKey, overwrite = false)
             moveOk = moveStatus == STATUS_PRECONDITION_FAILED &&
-                get(probeKey)?.bytes?.contentEquals(first) == true
+                beforeMove != null &&
+                get(probeKey)?.bytes?.contentEquals(beforeMove) == true
             // If-Match 更新：错误 ETag 必须被拒。
             val wrongMatch = putObjectRaw(
                 probeKey, "daytrace-probe-v2".toByteArray(StandardCharsets.UTF_8),
@@ -308,8 +313,10 @@ class WebDavSyncAdapter(
             )
             rangeOk = rangeResult.status == 206 && rangeResult.body.size == 1
             listVisible = list(".daytrace-probe/").any { it.key == probeKey }
-            // 死属性读回（head 的 etag 即写入时存的 SHA）。
-            if (head(probeKey)?.etag == sha256Hex(first)) {
+            // 死属性读回（head 的 etag 即写入时存的 SHA）。探针内容可能
+            // 已被忽略条件头的服务端覆盖，故与当前实际内容比对。
+            val current = get(probeKey)?.bytes
+            if (current != null && head(probeKey)?.etag == sha256Hex(current)) {
                 deadPropsSupported = true
             }
         } finally {
