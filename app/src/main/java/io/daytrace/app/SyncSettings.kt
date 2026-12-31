@@ -216,12 +216,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    /** 本地目录创建/加入（选目录后、合并确认后执行）。 */
-    suspend fun migrateToLocal(uri: Uri): String {
-        SafSyncAdapter.takePersistable(context, uri)
-        return executeMigration(SyncChannel.LOCAL, uri.toString())
-    }
-
     /**
      * 渠道迁移：暂停旧渠道调度 → 复制全部对象到新渠道并逐个校验 →
      * 切换配置。旧渠道数据保留不删；失败不切换、恢复旧渠道启用状态。
@@ -284,6 +278,12 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             throw e
         }
     }
+    /** 本地目录创建/加入（选目录后、合并确认后执行）。 */
+    suspend fun migrateToLocal(uri: Uri): String {
+        SafSyncAdapter.takePersistable(context, uri)
+        return executeMigration(SyncChannel.LOCAL, uri.toString())
+    }
+
     fun finishLocalSetup(confirmMerge: Boolean) {
         val uri = pendingTree ?: return
         val action = pendingAction
