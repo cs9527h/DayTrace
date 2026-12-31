@@ -20,7 +20,7 @@ import java.util.UUID
  */
 class MemoryAdapter(
     override val capabilities: Capabilities = Capabilities.FULL
-) : SyncAdapter {
+) : StreamingSyncAdapter {
 
     private val lock = Any()
     private val objects = sortedMapOf<String, ByteArray>()
@@ -90,6 +90,23 @@ class MemoryAdapter(
             return sha256Hex(bytes)
         }
     }
+
+    override fun putStreamIfAbsent(
+        key: String,
+        sizeBytes: Long,
+        openInput: () -> java.io.InputStream
+    ): Boolean {
+        validateSyncKey(key)
+        // 内存适配器本质存字节数组；流式接口只保证语义一致。
+        val bytes = openInput().use { it.readBytes() }
+        if (sizeBytes >= 0 && bytes.size.toLong() != sizeBytes) {
+            throw SyncException.Transient("流式写入大小与声明不一致: $key")
+        }
+        return putIfAbsent(key, bytes)
+    }
+
+    override fun openStream(key: String): java.io.InputStream? =
+        get(key)?.bytes?.inputStream()
 }
 
 /**
@@ -246,7 +263,7 @@ class FaultAdapter(
 class LocalDirAdapter(
     private val root: File,
     override val capabilities: Capabilities = Capabilities.FULL
-) : SyncAdapter {
+) : StreamingSyncAdapter {
 
     private val lock = Any()
     private val canonicalRoot: File = root.canonicalFile
@@ -324,6 +341,65 @@ class LocalDirAdapter(
             if (currentEtag != expectedEtag) return null
             atomicWrite(target, bytes, replace = true)
             return sha256Hex(bytes)
+        }
+    }
+
+    override fun putStreamIfAbsent(
+        key: String,
+        sizeBytes: Long,
+        openInput: () -> java.io.InputStream
+    ): Boolean {
+        val target = resolve(key)
+        synchronized(lock) {
+            if (target.exists()) return false
+            val parent = target.parentFile
+                ?: throw SyncException.Permanent("对象路径无父目录: ${target.path}")
+            if (!parent.exists()) parent.mkdirs()
+            val tmp = File(parent, TMP_PREFIX + UUID.randomUUID().toString())
+            try {
+                var written = 0L
+                openInput().use { input ->
+                    FileOutputStream(tmp).use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            written += read
+                        }
+                        out.flush()
+                        out.channel.force(true)
+                    }
+                }
+                if (sizeBytes >= 0 && written != sizeBytes) {
+                    throw SyncException.Transient("流式写入大小与声明不一致: $key")
+                }
+                try {
+                    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                } catch (e: AtomicMoveNotSupportedException) {
+                    Files.move(tmp.toPath(), target.toPath())
+                }
+                fsyncDir(parent)
+                return true
+            } catch (e: SyncException) {
+                throw e
+            } catch (e: IOException) {
+                throw SyncException.Transient("流式写入对象失败: $key", e)
+            } finally {
+                if (tmp.exists()) tmp.delete()
+            }
+        }
+    }
+
+    override fun openStream(key: String): java.io.InputStream? {
+        val target = resolve(key)
+        synchronized(lock) {
+            if (!target.isFile) return null
+            return try {
+                java.io.FileInputStream(target)
+            } catch (e: IOException) {
+                throw SyncException.Transient("读取对象失败: $key", e)
+            }
         }
     }
 

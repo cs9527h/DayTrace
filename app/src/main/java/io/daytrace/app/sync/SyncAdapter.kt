@@ -183,6 +183,31 @@ data class ListPage(
 )
 
 /**
+ * 可选流式扩展：大附件分片加密后逐片传输，不把整个对象载入内存。
+ * 不实现本接口的适配器仍走 [SyncAdapter] 的字节接口（引擎对大
+ * 附件仍用分片容器，只是容器字节在内存中组装）。实现方须保证
+ * [putStreamIfAbsent] 的「不存在才写」判定与写入原子，且失败时
+ * 不留下可被读到的半成品对象。
+ */
+interface StreamingSyncAdapter : SyncAdapter {
+
+    /**
+     * 流式写入：仅当键不存在时写入 [openInput] 提供的内容。
+     * [sizeBytes] 为内容总大小（未知传 -1）。
+     * @return true 表示本次写入成功；false 表示对象已存在（未覆盖），
+     *   调用方仍须读回校验既有对象。
+     */
+    fun putStreamIfAbsent(
+        key: String,
+        sizeBytes: Long,
+        openInput: () -> java.io.InputStream
+    ): Boolean
+
+    /** 流式读取对象；不存在返回 null。调用方负责关闭返回的流。 */
+    fun openStream(key: String): java.io.InputStream?
+}
+
+/**
  * 校验对象键合法性，防路径穿越与含糊键。非法键抛 [IllegalArgumentException]。
  * 适配器实现必须在任何文件/网络操作前调用它。
  */

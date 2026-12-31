@@ -1,0 +1,8 @@
+tests/
+data/
+*.tar.gz
+__pycache__/
+README.md
+docker-compose.yml
+backup.sh
+restore.sh

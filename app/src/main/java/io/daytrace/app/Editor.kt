@@ -81,7 +81,8 @@ fun Editor(
     onClose: () -> Unit,
     onSaved: () -> Unit,
     onView: (List<String>, Int) -> Unit,
-    onError: (Throwable) -> Unit
+    onError: (Throwable) -> Unit,
+    onOpenSyncConflicts: () -> Unit = onClose
 ) {
     val holder = viewModel<EditorHolder>()
     val session = remember(initial.id) { holder.open(initial, store) }
@@ -139,7 +140,11 @@ fun Editor(
         if (reducedMotion) reveal.snapTo(0f)
         else reveal.animateTo(0f, tween(Motion.State, easing = Motion.Ease))
         holder.release(session)
-        if (action == Finish.SAVE) onSaved() else onClose()
+        when {
+            action == Finish.SAVE -> onSaved()
+            session.openConflictsAfterClose -> onOpenSyncConflicts()
+            else -> onClose()
+        }
     }
     LaunchedEffect(session.error) {
         session.error?.let {
@@ -376,6 +381,56 @@ fun Editor(
         }
     }
     if (options) DetailsDialog(session) { options = false }
+    session.saveConflict?.let { preservedInSync ->
+        PaperDialog(
+            onDismissRequest = {
+                if (preservedInSync) session.acknowledgeSaveConflict(false)
+                else session.keepEditingAfterConflict()
+            },
+            title = {
+                Text(tr(
+                    "这篇日记在别处被改过",
+                    "這篇日記在別處被改過",
+                    "This entry changed elsewhere"
+                ))
+            },
+            text = {
+                Text(
+                    if (preservedInSync) tr(
+                        "你写的时候，另一台设备也修改了这篇。两份内容都保留了，没有互相覆盖。请到设置 → 实验性同步 → 冲突记录里，选保留哪一份。",
+                        "你寫的時候，另一台裝置也修改了這篇。兩份內容都保留了，沒有互相覆蓋。請到設定 → 實驗性同步 → 衝突記錄裡，選保留哪一份。",
+                        "Another device changed this entry while you were writing. Both versions are kept; nothing was overwritten. Choose which to keep in Settings → Experimental sync → Conflicts."
+                    ) else tr(
+                        "你写的时候，这篇日记的内容被改过。你的草稿已保留，没有覆盖现有内容。你可以继续编辑、放弃草稿，或确认用草稿覆盖。",
+                        "你寫的時候，這篇日記的內容被改過。你的草稿已保留，沒有覆蓋現有內容。你可以繼續編輯、放棄草稿，或確認用草稿覆蓋。",
+                        "This entry changed while you were writing. Your draft is kept and nothing was overwritten. Keep editing, discard the draft, or overwrite with it."
+                    )
+                )
+            },
+            confirmButton = {
+                if (preservedInSync) {
+                    TextButton(onClick = { session.acknowledgeSaveConflict(true) }) {
+                        Text(tr("去处理冲突", "去處理衝突", "Resolve conflict"))
+                    }
+                } else {
+                    TextButton(onClick = { session.forceSaveDraft() }) {
+                        Text(tr("用草稿覆盖", "用草稿覆蓋", "Overwrite with draft"))
+                    }
+                }
+            },
+            dismissButton = {
+                if (preservedInSync) {
+                    TextButton(onClick = { session.acknowledgeSaveConflict(false) }) {
+                        Text(tr("知道了", "知道了", "OK"))
+                    }
+                } else {
+                    TextButton(onClick = { session.keepEditingAfterConflict() }) {
+                        Text(tr("继续编辑", "繼續編輯", "Keep editing"))
+                    }
+                }
+            }
+        )
+    }
     if (discard) {
         PaperDialog(
             onDismissRequest = { discard = false },

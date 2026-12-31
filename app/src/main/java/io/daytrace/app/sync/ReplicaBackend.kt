@@ -1,8 +1,11 @@
 package io.daytrace.app.sync
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.security.MessageDigest
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -58,6 +61,33 @@ interface ReplicaBackend {
 
     /** 本地全部附件哈希。 */
     fun blobHashes(): Set<String>
+
+    /**
+     * 流式打开附件本体（大附件不全量载入内存）。不存在返回 null。
+     * 默认实现基于 [getBlob]；文件后端覆写为真流式。调用方负责
+     * 关闭返回的流，且须自行校验内容哈希（引擎在加密/上传路径
+     * 边读边算）。
+     */
+    fun openBlobStream(hash: String): InputStream? =
+        getBlob(hash)?.inputStream()
+
+    /** 附件本体大小（字节），不存在返回 null。 */
+    fun blobSize(hash: String): Long? = getBlob(hash)?.size?.toLong()
+
+    /**
+     * 流式存入附件本体并校验哈希：边写临时区边算 SHA-256，
+     * 与 [expectedHash] 不符抛 [SyncException.Integrity] 且不留
+     * 半成品。默认实现读入内存后走 [putBlob]；文件后端覆写为
+     * 真流式（内存占用与附件大小无关）。
+     */
+    fun putBlobStream(input: InputStream, expectedHash: String): String {
+        require(isSha256Hex(expectedHash)) { "blob 哈希非法: $expectedHash" }
+        val bytes = input.readBytes()
+        if (sha256Hex(bytes) != expectedHash) {
+            throw SyncException.Integrity("附件流哈希不符，已丢弃不入本地: $expectedHash")
+        }
+        return putBlob(bytes)
+    }
 }
 
 /**
@@ -98,6 +128,11 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
         state.boundSpaceId?.let { lines += "space=${b64(it)}" }
         state.indexAnchor?.let { anchor ->
             lines += "anchor=${anchor.generation};${anchor.headDigest};${anchor.plainDigest}"
+            // 非默认值才写：旧快照格式逐字不变，旧演练目录可直接打开。
+            if (anchor.keyEpoch > 1L || anchor.checkpointSeq > 0L) {
+                lines += "anchorEpoch=${anchor.keyEpoch};${anchor.checkpointSeq};" +
+                    (anchor.checkpointDigest ?: "-")
+            }
             anchor.entries.toSortedMap().forEach { (changeId, entry) ->
                 lines += "anchorEntry=${b64(changeId)};${b64(entry.entityId)};${entry.objectDigest}"
             }
@@ -164,6 +199,77 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
             ?: emptySet()
     }
 
+    override fun openBlobStream(hash: String): InputStream? {
+        require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        val file = blobFile(hash)
+        if (!file.isFile) return null
+        return try {
+            FileInputStream(file)
+        } catch (e: IOException) {
+            throw SyncException.Transient("读取本地附件失败: $hash", e)
+        }
+    }
+
+    override fun blobSize(hash: String): Long? {
+        require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        val file = blobFile(hash)
+        return if (file.isFile) file.length() else null
+    }
+
+    override fun putBlobStream(input: InputStream, expectedHash: String): String {
+        require(isSha256Hex(expectedHash)) { "blob 哈希非法: $expectedHash" }
+        val target = blobFile(expectedHash)
+        if (target.isFile) {
+            // 已有本体：仍须把流读完并校验，避免把损坏流当成功。
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+            if (digest.digest().joinToString("") { "%02x".format(it) } != expectedHash) {
+                throw SyncException.Integrity("附件流哈希不符，已丢弃不入本地: $expectedHash")
+            }
+            return expectedHash
+        }
+        val parent = target.parentFile
+        parent?.mkdirs()
+        val tmp = File(parent, ".tmp-" + UUID.randomUUID().toString())
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileOutputStream(tmp).use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    digest.update(buffer, 0, read)
+                    out.write(buffer, 0, read)
+                }
+                out.flush()
+                out.channel.force(true)
+            }
+            if (digest.digest().joinToString("") { "%02x".format(it) } != expectedHash) {
+                throw SyncException.Integrity("附件流哈希不符，已丢弃不入本地: $expectedHash")
+            }
+            try {
+                Files.move(
+                    tmp.toPath(), target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (e: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            return expectedHash
+        } catch (e: SyncException) {
+            throw e
+        } catch (e: IOException) {
+            throw SyncException.Transient("暂存附件本体失败: $expectedHash", e)
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
     private fun blobFile(hash: String): File =
         File(File(directory, BLOB_DIR), hash)
 
@@ -203,6 +309,9 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
         var loadedAnchorPlain: String? = null
         val loadedAnchorEntries = sortedMapOf<String, AnchorEntry>()
         val loadedAnchorCollected = sortedSetOf<String>()
+        var loadedAnchorKeyEpoch = 1L
+        var loadedAnchorCheckpointSeq = 0L
+        var loadedAnchorCheckpointDigest: String? = null
         val loadedAppliedDigests = sortedMapOf<String, String>()
         val loadedRemoteDigests = sortedMapOf<String, String>()
         val loadedPrepared = sortedMapOf<String, PreparedObject>()
@@ -261,6 +370,13 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
                         AnchorEntry(unb64(parts[1]), parts[2])
                 }
                 "anchorCollected" -> loadedAnchorCollected += unb64(value)
+                "anchorEpoch" -> {
+                    val parts = value.split(";")
+                    if (parts.size != 3) throw SyncException.Integrity("锚点世代字段非法")
+                    loadedAnchorKeyEpoch = parts[0].toLong()
+                    loadedAnchorCheckpointSeq = parts[1].toLong()
+                    loadedAnchorCheckpointDigest = parts[2].takeIf { it != "-" }
+                }
                 "appliedDigest" -> {
                     val parts = value.split(";")
                     if (parts.size != 2) throw SyncException.Integrity("变更摘要字段非法")
@@ -312,7 +428,10 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
                 headDigest = loadedAnchorHead,
                 plainDigest = loadedAnchorPlain,
                 entries = loadedAnchorEntries,
-                collectedEntityIds = loadedAnchorCollected
+                collectedEntityIds = loadedAnchorCollected,
+                keyEpoch = loadedAnchorKeyEpoch,
+                checkpointSeq = loadedAnchorCheckpointSeq,
+                checkpointDigest = loadedAnchorCheckpointDigest
             )
         } else {
             null

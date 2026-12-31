@@ -6,6 +6,10 @@ import androidx.core.content.edit
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import io.daytrace.app.sync.AppearancePayload
+import io.daytrace.app.sync.DraftBase
+import io.daytrace.app.sync.DraftBaseState
+import io.daytrace.app.sync.DraftSaveDecision
+import io.daytrace.app.sync.decideDraftSave
 import io.daytrace.app.sync.EntityKind
 import io.daytrace.app.sync.EntryPayload
 import io.daytrace.app.sync.JoinClassification
@@ -321,7 +325,10 @@ internal fun SQLiteDatabase.loadReplicaState(): ReplicaState? {
             generation.toLong(),
             syncMeta("anchor_head") ?: throw SyncException.Integrity("锚点缺少 head 摘要"),
             syncMeta("anchor_plain") ?: throw SyncException.Integrity("锚点缺少 plain 摘要"),
-            entries, anchorCollected
+            entries, anchorCollected,
+            keyEpoch = syncMeta("anchor_epoch")?.toLong() ?: 1L,
+            checkpointSeq = syncMeta("anchor_checkpoint_seq")?.toLong() ?: 0L,
+            checkpointDigest = syncMeta("anchor_checkpoint_digest")
         )
     }
     val pendingCommit = syncMeta("pending_commit")?.let { encoded ->
@@ -474,6 +481,9 @@ internal fun SQLiteDatabase.writeReplicaState(state: ReplicaState, previous: Rep
     putSyncMeta("anchor_gen", anchor?.generation?.toString())
     putSyncMeta("anchor_head", anchor?.headDigest)
     putSyncMeta("anchor_plain", anchor?.plainDigest)
+    putSyncMeta("anchor_epoch", anchor?.keyEpoch?.toString())
+    putSyncMeta("anchor_checkpoint_seq", anchor?.checkpointSeq?.toString())
+    putSyncMeta("anchor_checkpoint_digest", anchor?.checkpointDigest)
     putSyncMeta("pending_commit", state.pendingCommit?.let { commit ->
         commit.baseGeneration.toString() +
             commit.changeIds.joinToString("") { ";${SyncCodec.encodeInline(it)}" }
@@ -662,6 +672,26 @@ internal class SyncTx(private val store: Store, private val db: SQLiteDatabase) 
         )
     }
 
+    /** 当前主版本（或已回收墓碑），未加入同步时为 null。 */
+    fun currentRecord(entityId: String): VersionedRecord? =
+        replica?.record(entityId) ?: replica?.collectedTombstone(entityId)
+
+    /** 实体当前冲突全部版本，未加入/无冲突时为空。 */
+    fun conflictVersions(entityId: String): List<VersionedRecord> =
+        replica?.conflict(entityId)?.versions ?: emptyList()
+
+    /**
+     * 草稿冲突落盘（判定为冲突时把草稿并入冲突记录）。
+     * 返回是否已作为冲突保留。
+     */
+    fun recordDraftConflict(
+        entityId: String,
+        payload: EntryPayload,
+        base: DraftBaseState
+    ): Boolean = replica?.recordDraftConflict(
+        entityId, EntityKind.ENTRY, base, payload
+    ) != null
+
     /** 冲突版本与 outbox 仍引用的照片哈希（本体不得回收）。 */
     fun protectedPhotoHashes(): Set<String> {
         val replica = replica ?: return emptySet()
@@ -683,6 +713,105 @@ internal class SyncTx(private val store: Store, private val db: SQLiteDatabase) 
         val state = replica.exportState()
         db.writeReplicaState(state, previous)
         return state
+    }
+}
+
+// ---- 草稿基版本持久化（与草稿同事务，重启恢复不丢） ----
+
+/** 草稿保存结果：正常保存 / 已是当前内容 / 冲突已保留双方。 */
+internal enum class DraftSaveOutcome {
+    SAVED, ALREADY_CURRENT,
+    /** 已并入同步冲突记录，双方保留，草稿槽已清。 */
+    CONFLICT_PRESERVED,
+    /** 未加入同步：草稿槽保留，等待用户显式覆盖/放弃。 */
+    CONFLICT_DRAFT_KEPT
+}
+
+/** 把基版本状态写入 sync_meta（调用方持有事务）。Unspecified 不动现有记录。 */
+internal fun SQLiteDatabase.writeDraftBase(state: DraftBaseState, entryId: String) {
+    when (state) {
+        DraftBaseState.Unspecified -> Unit
+        DraftBaseState.Unknown -> {
+            putSyncMeta("draft_base_id", entryId)
+            putSyncMeta("draft_base_kind", "unknown")
+            putSyncMeta("draft_base_vector", null)
+            putSyncMeta("draft_base_digest", null)
+        }
+        is DraftBaseState.Captured -> {
+            val base = state.base
+            putSyncMeta("draft_base_id", entryId)
+            if (base == null) {
+                putSyncMeta("draft_base_kind", "new")
+                putSyncMeta("draft_base_vector", null)
+                putSyncMeta("draft_base_digest", null)
+            } else {
+                putSyncMeta("draft_base_kind", "base")
+                putSyncMeta(
+                    "draft_base_vector", SyncCodec.encodeVector(base.vector)
+                )
+                putSyncMeta("draft_base_digest", base.payloadDigest)
+            }
+        }
+    }
+}
+
+/** 读取已持久化的基版本；无记录或与条目不匹配返回 null。 */
+internal fun SQLiteDatabase.readDraftBase(entryId: String): DraftBaseState? {
+    if (syncMeta("draft_base_id") != entryId) return null
+    return when (syncMeta("draft_base_kind")) {
+        "unknown" -> DraftBaseState.Unknown
+        "new" -> DraftBaseState.Captured(null)
+        "base" -> {
+            val vector = syncMeta("draft_base_vector") ?: return null
+            val digest = syncMeta("draft_base_digest") ?: return null
+            DraftBaseState.Captured(
+                DraftBase(entryId, SyncCodec.decodeVector(vector), digest)
+            )
+        }
+        else -> null
+    }
+}
+
+/** 仅当基版本属于该条目时清除，避免误清其他草稿的基版本。 */
+internal fun SQLiteDatabase.clearDraftBaseIf(entryId: String) {
+    if (syncMeta("draft_base_id") == entryId) clearDraftBase()
+}
+
+/** 清除基版本记录（草稿保存/放弃/冲突保留后）。 */
+internal fun SQLiteDatabase.clearDraftBase() {
+    putSyncMeta("draft_base_id", null)
+    putSyncMeta("draft_base_kind", null)
+    putSyncMeta("draft_base_vector", null)
+    putSyncMeta("draft_base_digest", null)
+}
+
+/**
+ * 打开编辑器时捕获基版本：
+ * - 恢复已有草稿：用随草稿持久化的基版本；旧版本遗留草稿无
+ *   记录时为 [DraftBaseState.Unknown]（保存时按冲突保护）；
+ * - 新打开已有日记：以当前同步记录（或业务载荷）为基；
+ * - 新建日记：基为 null。
+ */
+internal suspend fun Store.captureDraftBase(entry: Entry): DraftBaseState = database {
+    val draftId = rawQuery("SELECT id FROM records WHERE slot='draft'", null).use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+    if (draftId == entry.id) {
+        return@database readDraftBase(entry.id) ?: DraftBaseState.Unknown
+    }
+    if (syncJoined) {
+        val state = lastSyncState ?: loadReplicaState()
+        val record = state?.entities?.get(entry.id)
+            ?: state?.collectedTombstones?.get(entry.id)
+        if (record != null) {
+            return@database DraftBaseState.Captured(DraftBase.of(record))
+        }
+    }
+    val payload = entryPayloadDb(entry.id)
+    if (payload != null) {
+        DraftBaseState.Captured(DraftBase.ofPayload(entry.id, payload))
+    } else {
+        DraftBaseState.Captured(null)
     }
 }
 
@@ -991,6 +1120,79 @@ internal class StoreReplicaBackend(
         }
         val staged = store.syncBlobFile(hash)
         return if (staged.isFile) staged.readBytes() else null
+    }
+
+    private fun blobSourceFile(hash: String): File? {
+        val mediaId = store.lock.let {
+            it.lock()
+            try {
+                store.helper.writableDatabase.rawQuery(
+                    "SELECT id FROM media WHERE sha=? ORDER BY id LIMIT 1",
+                    arrayOf(hash)
+                ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            } finally {
+                it.unlock()
+            }
+        }
+        if (mediaId != null) {
+            val file = store.file(mediaId)
+            if (file.isFile) return file
+        }
+        val staged = store.syncBlobFile(hash)
+        return if (staged.isFile) staged else null
+    }
+
+    override fun openBlobStream(hash: String): java.io.InputStream? {
+        require(io.daytrace.app.sync.isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        val file = blobSourceFile(hash) ?: return null
+        return java.io.FileInputStream(file)
+    }
+
+    override fun blobSize(hash: String): Long? {
+        require(io.daytrace.app.sync.isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        return blobSourceFile(hash)?.length()
+    }
+
+    override fun putBlobStream(
+        input: java.io.InputStream,
+        expectedHash: String
+    ): String {
+        require(io.daytrace.app.sync.isSha256Hex(expectedHash)) {
+            "blob 哈希非法: $expectedHash"
+        }
+        val dir = store.syncBlobDir()
+        check(dir.mkdirs() || dir.isDirectory) { "无法创建同步暂存目录" }
+        val target = store.syncBlobFile(expectedHash)
+        val tmp = File(dir, ".tmp-${UUID.randomUUID()}")
+        try {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var size = 0L
+            FileOutputStream(tmp).use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    digest.update(buffer, 0, read)
+                    out.write(buffer, 0, read)
+                    size += read
+                    require(size in 1..PHOTO_LIMIT) { "附件大小非法" }
+                }
+                out.flush()
+                out.fd.sync()
+            }
+            require(size in 1..PHOTO_LIMIT) { "附件大小非法" }
+            if (digest.digest().joinToString("") { "%02x".format(it) } != expectedHash) {
+                throw SyncException.Integrity(
+                    "附件流哈希不符，已丢弃不入本地: $expectedHash"
+                )
+            }
+            if (!target.isFile) {
+                check(tmp.renameTo(target) || target.isFile) { "无法暂存附件本体" }
+            }
+            return expectedHash
+        } finally {
+            tmp.delete()
+        }
     }
 
     override fun blobHashes(): Set<String> {

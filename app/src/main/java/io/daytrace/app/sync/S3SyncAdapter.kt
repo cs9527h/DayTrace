@@ -1,0 +1,724 @@
+package io.daytrace.app.sync
+
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * S3 兼容对象存储适配器（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS 等
+ * S3 协议端点）。纯 Kotlin + HttpURLConnection，无新依赖，兼容 API 26。
+ *
+ * 验证程度（如实标注）：仅通过本地 Python mock（实现 SigV4 校验、条件头、
+ * ListObjectsV2 分页、multipart 子集）与 AWS 官方 SigV4 已知向量验证；
+ * MinIO / R2 / OSS / AWS 真实服务**尚未真实验证**，上线前必须用真实
+ * 账号跑 [probeCapabilities] 与契约测试。
+ *
+ * etag 翻译层：引擎约定 etag = 内容 SHA-256，而 S3 的 ETag 是不透明值
+ * （单段为 MD5、多段为复合值）。写入时把 SHA-256 存入 user metadata
+ * `x-amz-meta-daytrace-sha256`；[head]/[get] 返回该 SHA（get 时与实算
+ * 摘要比对，不符抛 [SyncException.Integrity]）；[putConditional] 接受
+ * SHA 形式的 expectedEtag，内部换算为服务端 ETag 做 If-Match。
+ * 外部工具写入、无此 metadata 的对象：[head] 的 etag 为 null，
+ * [get] 返回实算 SHA，[putConditional] 会先下载校验再条件写。
+ * [list] 的 etag 为服务端不透明 ETag（ListObjectsV2 不返回 user
+ * metadata），[putConditional] 同样接受这种形式。
+ *
+ * 能力声明保守：条件写与强一致列举默认不声明（各 S3 兼容服务的条件写
+ * 支持程度不一），须调用 [probeCapabilities] 实测通过，或在配置中显式
+ * assume* 自行担责后，引擎才允许本渠道多设备写入。未声明条件写时
+ * putIfAbsent/putConditional 退化为「先查后写 + 条件头兜底」的单写
+ * 语义，存在竞态窗口，只适合单设备。
+ *
+ * 凭据只出现在签名头中，不入日志与异常；[S3Config.toString] 脱敏。
+ */
+data class S3Config(
+    /** 端点，如 https://s3.amazonaws.com、https://<account>.r2.cloudflarestorage.com。 */
+    val endpoint: String,
+    /** 签名区域，如 us-east-1；R2 用 auto，MinIO 常用 us-east-1。 */
+    val region: String,
+    val bucket: String,
+    val accessKeyId: String,
+    val secretAccessKey: String,
+    /** 临时凭据会话令牌，无则 null。 */
+    val sessionToken: String? = null,
+    /** 桶内键前缀，隔离本应用数据，如 daytrace/v1；空表示桶根。 */
+    val prefix: String = "",
+    /** true 为 path-style（endpoint/bucket/key），MinIO 等自建服务常用。 */
+    val pathStyle: Boolean = false,
+    /**
+     * 仅本地测试：允许 http://localhost 明文端点（mock 服务）。
+     * 对远程主机无效，生产配置不要打开。
+     */
+    val allowInsecureLocalhost: Boolean = false,
+    /** 用户已确认该服务支持条件写时显式声明，跳过探测结论。 */
+    val assumeConditionalWrite: Boolean = false,
+    /** 用户已确认该服务列举强一致时显式声明。 */
+    val assumeConsistentList: Boolean = false,
+    /** 用户已确认该服务支持 Range 读取时显式声明。 */
+    val assumeRangeRead: Boolean = false,
+    /** 单对象写入原子可见（S3 语义）；已知服务不满足时设 false 拒绝多写。 */
+    val assumeAtomicWrite: Boolean = true,
+    /** 超过此大小走 multipart 分片上传。 */
+    val multipartThresholdBytes: Long = 16L * 1024 * 1024,
+    /** 分片大小；真实 S3 要求除末片外每片 ≥5MiB，默认 8MiB。 */
+    val partSizeBytes: Long = 8L * 1024 * 1024,
+    val connectTimeoutMs: Int = 10_000,
+    val readTimeoutMs: Int = 60_000,
+    val maxAttempts: Int = 4,
+    val baseRetryDelayMs: Long = 500,
+    val maxRetryDelayMs: Long = 30_000
+) {
+    init {
+        require(region.isNotBlank()) { "region 不得为空" }
+        require(bucket.isNotBlank() && '/' !in bucket && bucket.trim() == bucket) {
+            "bucket 非法"
+        }
+        require(accessKeyId.isNotBlank()) { "accessKeyId 不得为空" }
+        require(secretAccessKey.isNotBlank()) { "secretAccessKey 不得为空" }
+        require(partSizeBytes >= 64L * 1024) { "partSizeBytes 过小" }
+        require(multipartThresholdBytes >= partSizeBytes) {
+            "multipartThresholdBytes 不得小于 partSizeBytes"
+        }
+        // 端点合法性（含 HTTPS 强制）在适配器构造时校验并缓存解析结果。
+        normalizeSyncPrefix(prefix)
+    }
+
+    /** 脱敏 toString：密钥与令牌绝不完整出现。 */
+    override fun toString(): String =
+        "S3Config(endpoint=$endpoint, region=$region, bucket=$bucket," +
+            " accessKeyId=${maskCredential(accessKeyId)}," +
+            " secretAccessKey=${maskCredential(secretAccessKey)}," +
+            " sessionToken=${maskCredential(sessionToken)}," +
+            " prefix=$prefix, pathStyle=$pathStyle)"
+}
+
+/**
+ * AWS Signature Version 4 签名器（纯 Kotlin 实现）。
+ * canonical URI 使用单次百分号编码（S3 语义，不同于其他 AWS 服务的双重编码）。
+ */
+internal object S3SigV4 {
+
+    /** 构造 canonical request（暴露给已知向量测试逐字比对）。 */
+    fun canonicalRequest(
+        method: String,
+        canonicalUri: String,
+        query: Map<String, String>,
+        headers: Map<String, String>,
+        payloadHashHex: String
+    ): String {
+        val canonicalQuery = query.entries
+            .map { percentEncode(it.key) to percentEncode(it.value) }
+            .sortedWith(compareBy({ it.first }, { it.second }))
+            .joinToString("&") { "${it.first}=${it.second}" }
+        val sortedHeaders = headers.entries
+            .map { it.key.lowercase(Locale.US) to it.value.trim().replace(Regex("\\s+"), " ") }
+            .sortedBy { it.first }
+        val canonicalHeaders = sortedHeaders.joinToString("") { "${it.first}:${it.second}\n" }
+        val signedHeaders = sortedHeaders.joinToString(";") { it.first }
+        return method.uppercase(Locale.US) + "\n" +
+            canonicalUri + "\n" +
+            canonicalQuery + "\n" +
+            canonicalHeaders + "\n" +
+            signedHeaders + "\n" +
+            payloadHashHex
+    }
+
+    /** 生成 Authorization 头值。headers 必须已含 host 与 x-amz-* 待签头。 */
+    fun authorizationHeader(
+        method: String,
+        canonicalUri: String,
+        query: Map<String, String>,
+        headers: Map<String, String>,
+        payloadHashHex: String,
+        accessKeyId: String,
+        secretAccessKey: String,
+        region: String,
+        amzDate: String,
+        service: String = "s3"
+    ): String {
+        val dateStamp = amzDate.substring(0, 8)
+        val scope = "$dateStamp/$region/$service/aws4_request"
+        val canonical = canonicalRequest(method, canonicalUri, query, headers, payloadHashHex)
+        val stringToSign = "AWS4-HMAC-SHA256\n$amzDate\n$scope\n" + sha256Hex(canonical)
+        var key = hmac(("AWS4" + secretAccessKey).toByteArray(StandardCharsets.UTF_8), dateStamp)
+        key = hmac(key, region)
+        key = hmac(key, service)
+        key = hmac(key, "aws4_request")
+        val signature = hmac(key, stringToSign).joinToString("") { "%02x".format(it) }
+        val signedHeaders = headers.keys
+            .map { it.lowercase(Locale.US) }
+            .sorted()
+            .joinToString(";")
+        return "AWS4-HMAC-SHA256 Credential=$accessKeyId/$scope," +
+            " SignedHeaders=$signedHeaders, Signature=$signature"
+    }
+
+    private fun hmac(key: ByteArray, data: String): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(data.toByteArray(StandardCharsets.UTF_8))
+    }
+}
+
+/**
+ * S3 适配器。所有方法同步阻塞，调用方放后台线程。
+ * [clock] 与 [sleeper] 可注入以便测试（签名时间、退避不真实等待）。
+ */
+class S3SyncAdapter(
+    private val config: S3Config,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val sleeper: (Long) -> Unit = { Thread.sleep(it) }
+) : SyncAdapter {
+
+    private val endpointUrl: URL =
+        requireSecureEndpoint(config.endpoint, config.allowInsecureLocalhost, "S3 endpoint")
+    private val prefix: String = normalizeSyncPrefix(config.prefix)
+    private val policy = HttpSyncPolicy(
+        connectTimeoutMs = config.connectTimeoutMs,
+        readTimeoutMs = config.readTimeoutMs,
+        maxAttempts = config.maxAttempts,
+        baseRetryDelayMs = config.baseRetryDelayMs,
+        maxRetryDelayMs = config.maxRetryDelayMs
+    )
+
+    /**
+     * 当前能力声明。初始为保守值（或配置 assume* 声明），
+     * [probeCapabilities] 实测后更新；Range 实测成功也会更新 rangeRead。
+     */
+    @Volatile
+    override var capabilities: Capabilities = Capabilities(
+        conditionalWrite = config.assumeConditionalWrite,
+        consistentList = config.assumeConsistentList,
+        atomicWrite = config.assumeAtomicWrite,
+        rangeRead = config.assumeRangeRead,
+        // 接口以 ByteArray 传本体，单对象实际上限受内存约束。
+        maxObjectBytes = Int.MAX_VALUE.toLong()
+    )
+        private set
+
+    override fun putIfAbsent(key: String, bytes: ByteArray): Boolean {
+        validateSyncKey(key)
+        checkSize(bytes)
+        if (!capabilities.conditionalWrite) {
+            // 未确认条件写：先查后写（单写降级），条件头仍发送兜底。
+            if (head(key) != null) return false
+        }
+        val status = putObjectRaw(prefixedKey(prefix, key), bytes, ifNoneMatch = true, ifMatchEtag = null)
+        return status != STATUS_PRECONDITION_FAILED
+    }
+
+    override fun get(key: String): StoredObject? {
+        validateSyncKey(key)
+        val result = execute("S3 GET", "GET", prefixedKey(prefix, key))
+        if (result.status == 404) return null
+        ensureSuccess("S3 GET", result)
+        val actualSha = sha256Hex(result.body)
+        val declaredSha = result.header(META_SHA256_HEADER)?.lowercase(Locale.US)
+        if (declaredSha != null && declaredSha != actualSha) {
+            throw SyncException.Integrity(
+                "S3 GET: 对象内容与写入时 SHA-256 不符，远端对象可能已损坏: $key"
+            )
+        }
+        return StoredObject(key, result.body, actualSha)
+    }
+
+    /**
+     * Range 分段下载（断点续传用）。对象不存在返回 null；offset 超出
+     * 对象末尾返回空数组；服务端忽略 Range 返回整对象时本地切片并
+     * 把 rangeRead 能力降为 false 如实声明。
+     */
+    fun getRange(key: String, offset: Long, length: Long): ByteArray? {
+        validateSyncKey(key)
+        require(offset >= 0) { "offset 不得为负" }
+        require(length > 0) { "length 必须为正数" }
+        val end = offset + length - 1
+        val result = execute(
+            "S3 GET(range)", "GET", prefixedKey(prefix, key),
+            headers = mapOf("Range" to "bytes=$offset-$end")
+        )
+        if (result.status == 404) return null
+        if (result.status == 416) return ByteArray(0)
+        ensureSuccess("S3 GET(range)", result)
+        if (result.status == 206) {
+            if (!capabilities.rangeRead) {
+                capabilities = capabilities.copy(rangeRead = true)
+            }
+            return result.body
+        }
+        // 200：服务端忽略 Range。切片返回正确内容，但如实降级能力声明。
+        if (capabilities.rangeRead && !config.assumeRangeRead) {
+            capabilities = capabilities.copy(rangeRead = false)
+        }
+        if (offset >= result.body.size) return ByteArray(0)
+        val from = offset.toInt()
+        val to = minOf(result.body.size.toLong(), offset + length).toInt()
+        return result.body.copyOfRange(from, to)
+    }
+
+    override fun head(key: String): ObjectMeta? {
+        validateSyncKey(key)
+        val result = execute("S3 HEAD", "HEAD", prefixedKey(prefix, key))
+        if (result.status == 404) return null
+        ensureSuccess("S3 HEAD", result)
+        val size = result.header("content-length")?.toLongOrNull() ?: 0L
+        // etag 只返回写入时存的 SHA-256；外部对象无此 metadata 时为 null，
+        // 不冒充服务端 ETag 为内容摘要。
+        val sha = result.header(META_SHA256_HEADER)?.lowercase(Locale.US)
+            ?.takeIf { isSha256Hex(it) }
+        return ObjectMeta(
+            key = key,
+            sizeBytes = size,
+            etag = sha,
+            lastModifiedEpochMilli = parseHttpDate(result.header("last-modified"))
+        )
+    }
+
+    override fun list(prefix: String): List<ObjectMeta> {
+        val result = mutableListOf<ObjectMeta>()
+        var cursor: String? = null
+        while (true) {
+            val page = listPage(prefix, cursor, LIST_PAGE_SIZE)
+            result += page.metas
+            cursor = page.nextCursor ?: break
+        }
+        return result
+    }
+
+    override fun listPage(prefix: String, cursor: String?, limit: Int): ListPage {
+        require(limit > 0) { "limit 必须为正数" }
+        val remotePrefix = prefixedKey(this.prefix, prefix)
+        val query = mutableMapOf(
+            "list-type" to "2",
+            "prefix" to remotePrefix,
+            "max-keys" to minOf(limit, LIST_PAGE_SIZE).toString()
+        )
+        if (cursor != null) {
+            // 原生分页：start-after 以完整远端键为界，与接口游标语义一致。
+            query["start-after"] = prefixedKey(this.prefix, cursor)
+        }
+        val result = execute("S3 LIST", "GET", remoteKey = null, query = query)
+        ensureSuccess("S3 LIST", result)
+        val root = parseXmlSecure(result.body, "S3 LIST").documentElement
+        val metas = mutableListOf<ObjectMeta>()
+        var lastRawLogicalKey: String? = null
+        for (contents in root.childElements("Contents")) {
+            val remoteKey = contents.childText("Key") ?: continue
+            lastRawLogicalKey = stripSyncPrefix(this.prefix, remoteKey)
+            val logicalKey = stripSyncPrefix(this.prefix, remoteKey) ?: continue
+            // 跳过目录占位对象与不属于请求前缀的键（防御服务端实现差异）。
+            if (logicalKey.isEmpty() || logicalKey.endsWith("/") ||
+                !logicalKey.startsWith(prefix)
+            ) {
+                continue
+            }
+            metas += ObjectMeta(
+                key = logicalKey,
+                sizeBytes = contents.childText("Size")?.toLongOrNull() ?: 0L,
+                // ListObjectsV2 不返回 user metadata，此处为服务端不透明 ETag。
+                etag = normalizeEtag(contents.childText("ETag")),
+                lastModifiedEpochMilli = parseIso8601(contents.childText("LastModified"))
+            )
+        }
+        val truncated = root.childText("IsTruncated")?.trim() == "true"
+        // 本页全被过滤（目录占位等）时用最后一个原始键推进游标，避免误判穷尽。
+        val nextCursor = if (truncated) {
+            metas.lastOrNull()?.key ?: lastRawLogicalKey
+        } else {
+            null
+        }
+        return ListPage(metas, nextCursor)
+    }
+
+    override fun delete(key: String): Boolean {
+        validateSyncKey(key)
+        // S3 DELETE 对不存在对象也返回 204，必须先 HEAD 区分契约语义。
+        if (head(key) == null) return false
+        val result = execute("S3 DELETE", "DELETE", prefixedKey(prefix, key))
+        if (result.status == 404) return false
+        ensureSuccess("S3 DELETE", result)
+        return true
+    }
+
+    override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? {
+        validateSyncKey(key)
+        checkSize(bytes)
+        val remoteKey = prefixedKey(prefix, key)
+        val newSha = sha256Hex(bytes)
+        val headResult = execute("S3 HEAD", "HEAD", remoteKey)
+        if (headResult.status == 404) {
+            if (expectedEtag != null) return null
+            val status = putObjectRaw(remoteKey, bytes, ifNoneMatch = true, ifMatchEtag = null)
+            return if (status == STATUS_PRECONDITION_FAILED) {
+                // 并发创建：若对方写的正是同一内容，视为已达成目标状态。
+                if (currentSha(key) == newSha) newSha else null
+            } else {
+                newSha
+            }
+        }
+        ensureSuccess("S3 HEAD", headResult)
+        val serverEtag = normalizeEtag(headResult.header("etag"))
+        val declaredSha = headResult.header(META_SHA256_HEADER)?.lowercase(Locale.US)
+        // expectedEtag 可为内容 SHA（引擎约定）或服务端 ETag（list 返回形式）。
+        val matchesExpected = expectedEtag != null &&
+            (expectedEtag == declaredSha || expectedEtag == serverEtag ||
+                (declaredSha == null && expectedEtag == currentSha(key)))
+        if (!matchesExpected) {
+            // 已是目标内容（响应丢失后重试/并发写了相同内容）：幂等成功。
+            val current = declaredSha ?: currentSha(key)
+            return if (current == newSha) newSha else null
+        }
+        val status = putObjectRaw(remoteKey, bytes, ifNoneMatch = false, ifMatchEtag = serverEtag)
+        return if (status == STATUS_PRECONDITION_FAILED) {
+            if (currentSha(key) == newSha) newSha else null
+        } else {
+            newSha
+        }
+    }
+
+    /**
+     * 实测渠道能力：在前缀下写一个随机探针对象，验证条件创建
+     * （If-None-Match 不覆盖）、条件更新（If-Match 错误值被拒）、
+     * Range 读取与写后立即可见（列举一致性的一次观测，不构成证明，
+     * 但与配置 assume* 结合决定声明）。探针对象最后删除清理。
+     *
+     * 凭据错误抛 [SyncException.Permanent]、网络不通抛
+     * [SyncException.Transient]（此时能力声明保持不变）；
+     * 只有服务端明确的协议行为才把对应能力记为 false。
+     * 配置中 assume* 显式声明的能力不被探测降级（用户担责）。
+     */
+    fun probeCapabilities(): Capabilities {
+        val probeKey = ".daytrace-probe/" + UUID.randomUUID().toString()
+        val remoteKey = prefixedKey(prefix, probeKey)
+        var conditionalCreate = false
+        var conditionalUpdate = false
+        var rangeOk = false
+        var listVisible = false
+        try {
+            val first = "daytrace-probe-v1".toByteArray(StandardCharsets.UTF_8)
+            val created = putObjectRaw(remoteKey, first, ifNoneMatch = true, ifMatchEtag = null)
+            if (created == STATUS_PRECONDITION_FAILED) {
+                throw SyncException.Transient("S3 探针键冲突，请重试探测")
+            }
+            // 条件创建：第二次 If-None-Match 必须被拒且内容不被覆盖。
+            val second = putObjectRaw(
+                remoteKey, "daytrace-probe-overwrite".toByteArray(StandardCharsets.UTF_8),
+                ifNoneMatch = true, ifMatchEtag = null
+            )
+            val afterSecond = get(probeKey)
+            conditionalCreate = second == STATUS_PRECONDITION_FAILED &&
+                afterSecond != null && afterSecond.bytes.contentEquals(first)
+            // 条件更新：错误 If-Match 必须被拒。
+            val wrongMatch = putObjectRaw(
+                remoteKey, "daytrace-probe-v2".toByteArray(StandardCharsets.UTF_8),
+                ifNoneMatch = false, ifMatchEtag = "daytrace-probe-wrong-etag"
+            )
+            conditionalUpdate = wrongMatch == STATUS_PRECONDITION_FAILED
+            // Range：请求首字节应得 206 且长度为 1。
+            val rangeResult = execute(
+                "S3 GET(range)", "GET", remoteKey,
+                headers = mapOf("Range" to "bytes=0-0")
+            )
+            rangeOk = rangeResult.status == 206 && rangeResult.body.size == 1
+            // 写后立即可见（列举一致性观测）。
+            listVisible = list(".daytrace-probe/").any { it.key == probeKey }
+        } finally {
+            try {
+                execute("S3 DELETE(probe)", "DELETE", remoteKey)
+            } catch (_: Exception) {
+                // 清理失败不掩盖探测结论；探针键随机且在专用前缀下。
+            }
+        }
+        capabilities = capabilities.copy(
+            conditionalWrite = config.assumeConditionalWrite ||
+                (conditionalCreate && conditionalUpdate),
+            consistentList = config.assumeConsistentList || listVisible,
+            rangeRead = config.assumeRangeRead || rangeOk
+        )
+        return capabilities
+    }
+
+    override fun toString(): String =
+        "S3SyncAdapter(bucket=${config.bucket}, prefix=$prefix, capabilities=$capabilities)"
+
+    // ---- 内部实现 ----
+
+    private fun checkSize(bytes: ByteArray) {
+        if (bytes.size.toLong() > capabilities.maxObjectBytes) {
+            throw SyncException.Capability("对象超过渠道单对象上限: ${bytes.size} 字节")
+        }
+    }
+
+    /** 读取当前对象内容 SHA（无对象返回 null），用于条件写收敛判定。 */
+    private fun currentSha(key: String): String? = get(key)?.etag
+
+    /**
+     * 原始条件写：返回 HTTP 状态（200 成功 / 412 条件不满足），
+     * 其他失败按分类抛异常。大对象走 multipart，条件头加在 Complete 上。
+     */
+    private fun putObjectRaw(
+        remoteKey: String,
+        bytes: ByteArray,
+        ifNoneMatch: Boolean,
+        ifMatchEtag: String?
+    ): Int {
+        val conditionalHeaders = mutableMapOf<String, String>()
+        if (ifNoneMatch) conditionalHeaders["If-None-Match"] = "*"
+        if (ifMatchEtag != null) conditionalHeaders["If-Match"] = quotedEtag(ifMatchEtag)
+        return if (bytes.size.toLong() > config.multipartThresholdBytes) {
+            putMultipart(remoteKey, bytes, conditionalHeaders)
+        } else {
+            val headers = conditionalHeaders + mapOf(
+                "Content-Type" to "application/octet-stream",
+                META_SHA256_HEADER to sha256Hex(bytes)
+            )
+            val result = execute(
+                "S3 PUT", "PUT", remoteKey, headers = headers, body = bytes,
+                extraRetryable = setOf(409)
+            )
+            if (result.status == STATUS_PRECONDITION_FAILED) return result.status
+            ensureSuccess("S3 PUT", result)
+            result.status
+        }
+    }
+
+    /** Multipart 分片上传：Initiate → 逐片 PUT（各自重试）→ Complete（带条件头）；失败 Abort 清理。 */
+    private fun putMultipart(
+        remoteKey: String,
+        bytes: ByteArray,
+        conditionalHeaders: Map<String, String>
+    ): Int {
+        val initiate = execute(
+            "S3 multipart initiate", "POST", remoteKey,
+            query = mapOf("uploads" to ""),
+            headers = mapOf(META_SHA256_HEADER to sha256Hex(bytes))
+        )
+        ensureSuccess("S3 multipart initiate", initiate)
+        val uploadId = parseXmlSecure(initiate.body, "S3 multipart initiate")
+            .documentElement.childText("UploadId")
+            ?: throw SyncException.Integrity("S3 multipart initiate: 响应缺少 UploadId")
+        try {
+            val partEtags = mutableListOf<Pair<Int, String>>()
+            var offset = 0
+            var partNumber = 1
+            while (offset < bytes.size) {
+                val end = minOf(bytes.size.toLong(), offset + config.partSizeBytes).toInt()
+                val part = bytes.copyOfRange(offset, end)
+                val partResult = execute(
+                    "S3 multipart part", "PUT", remoteKey,
+                    query = mapOf(
+                        "partNumber" to partNumber.toString(),
+                        "uploadId" to uploadId
+                    ),
+                    body = part
+                )
+                ensureSuccess("S3 multipart part", partResult)
+                val etag = normalizeEtag(partResult.header("etag"))
+                    ?: throw SyncException.Integrity("S3 multipart part: 响应缺少 ETag")
+                partEtags += partNumber to etag
+                offset = end
+                partNumber++
+            }
+            val completeBody = buildString {
+                append("<CompleteMultipartUpload>")
+                for ((number, etag) in partEtags) {
+                    append("<Part><PartNumber>").append(number)
+                        .append("</PartNumber><ETag>\"").append(xmlEscape(etag))
+                        .append("\"</ETag></Part>")
+                }
+                append("</CompleteMultipartUpload>")
+            }.toByteArray(StandardCharsets.UTF_8)
+            val complete = execute(
+                "S3 multipart complete", "POST", remoteKey,
+                query = mapOf("uploadId" to uploadId),
+                headers = conditionalHeaders + ("Content-Type" to "application/xml"),
+                body = completeBody,
+                extraRetryable = setOf(409)
+            )
+            if (complete.status == STATUS_PRECONDITION_FAILED) {
+                abortMultipart(remoteKey, uploadId)
+                return complete.status
+            }
+            if (complete.status == 404) {
+                // Complete 已成功但响应丢失时重试会得到 NoSuchUpload(404)：
+                // 读回元信息确认目标对象已是本次内容则视为成功收敛。
+                val headResult = execute("S3 HEAD", "HEAD", remoteKey)
+                val landedSha = headResult.header(META_SHA256_HEADER)
+                    ?.lowercase(Locale.US)
+                if (headResult.status in 200..299 && landedSha == sha256Hex(bytes)) {
+                    return 200
+                }
+                if (headResult.status in 200..299 &&
+                    conditionalHeaders.isNotEmpty()
+                ) {
+                    return STATUS_PRECONDITION_FAILED
+                }
+            }
+            ensureSuccess("S3 multipart complete", complete)
+            // S3 Complete 可能 200 内嵌 <Error>，必须检查。
+            val embeddedCode = embeddedErrorCode(complete.body)
+            if (embeddedCode != null) {
+                abortMultipart(remoteKey, uploadId)
+                throw classifyS3Error("S3 multipart complete", complete.status, embeddedCode)
+            }
+            return complete.status
+        } catch (e: SyncException) {
+            abortMultipart(remoteKey, uploadId)
+            throw e
+        }
+    }
+
+    private fun abortMultipart(remoteKey: String, uploadId: String) {
+        try {
+            execute(
+                "S3 multipart abort", "DELETE", remoteKey,
+                query = mapOf("uploadId" to uploadId)
+            )
+        } catch (_: Exception) {
+            // 尽力而为：残留分片由桶生命周期规则清理，不掩盖原始错误。
+        }
+    }
+
+    /** Complete 响应体若含 <Error><Code> 返回错误码，否则 null。 */
+    private fun embeddedErrorCode(body: ByteArray): String? {
+        if (body.isEmpty()) return null
+        return try {
+            val root = parseXmlSecure(body, "S3 multipart complete").documentElement
+            if (root.localName == "Error") root.childText("Code") else null
+        } catch (_: SyncException) {
+            null
+        }
+    }
+
+    /** 非 2xx（且非调用方已处理的 404/412）按 S3 错误码分类抛异常。 */
+    private fun ensureSuccess(op: String, result: HttpSyncResult) {
+        if (result.status in 200..299) return
+        throw classifyS3Error(op, result.status, s3ErrorCode(result.body))
+    }
+
+    private fun classifyS3Error(op: String, status: Int, code: String?): SyncException =
+        when (code) {
+            "SlowDown", "RequestTimeout", "InternalError", "ServiceUnavailable",
+            "OperationAborted", "ConditionalRequestConflict" ->
+                SyncException.Transient("$op: 服务端瞬时失败 (HTTP $status code=$code)，已退避重试")
+            "RequestTimeTooSkewed" -> SyncException.Permanent(
+                "$op: 设备时间与服务端偏差过大 (code=$code)，请校准系统时间"
+            )
+            "NoSuchBucket" -> SyncException.Permanent(
+                "$op: 桶不存在 (code=$code)，请检查 bucket 与 endpoint 配置"
+            )
+            "InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied",
+            "InvalidObjectState", "EntityTooLarge" ->
+                SyncException.Permanent("$op: 请求被拒绝 (HTTP $status code=$code)，请检查凭据与权限")
+            else -> httpStatusException(op, status, code)
+        }
+
+    private fun s3ErrorCode(body: ByteArray): String? {
+        if (body.isEmpty()) return null
+        return try {
+            parseXmlSecure(body, "S3 error").documentElement.childText("Code")
+        } catch (_: SyncException) {
+            null
+        }
+    }
+
+    /**
+     * 构造并签名请求（含重试，每次尝试重新签名）。
+     * remoteKey 为 null 表示桶级操作（ListObjectsV2）。
+     */
+    private fun execute(
+        op: String,
+        method: String,
+        remoteKey: String?,
+        query: Map<String, String> = emptyMap(),
+        headers: Map<String, String> = emptyMap(),
+        body: ByteArray? = null,
+        extraRetryable: Set<Int> = emptySet()
+    ): HttpSyncResult {
+        val canonicalUri = canonicalUri(remoteKey)
+        val url = buildUrl(canonicalUri, query)
+        val payloadHash = sha256Hex(body ?: ByteArray(0))
+        return httpSyncWithRetry(policy, op, sleeper, extraRetryable) {
+            val amzDate = formatAmzDate(clock())
+            val signedHeaders = mutableMapOf(
+                "host" to hostHeader(),
+                "x-amz-content-sha256" to payloadHash,
+                "x-amz-date" to amzDate
+            )
+            config.sessionToken?.let { signedHeaders["x-amz-security-token"] = it }
+            for ((name, value) in headers) {
+                signedHeaders[name.lowercase(Locale.US)] = value
+            }
+            val authorization = S3SigV4.authorizationHeader(
+                method = method,
+                canonicalUri = canonicalUri,
+                query = query,
+                headers = signedHeaders,
+                payloadHashHex = payloadHash,
+                accessKeyId = config.accessKeyId,
+                secretAccessKey = config.secretAccessKey,
+                region = config.region,
+                amzDate = amzDate
+            )
+            val wireHeaders = signedHeaders.toMutableMap()
+            wireHeaders.remove("host") // Host 由 HttpURLConnection 按 URL 生成
+            wireHeaders["Authorization"] = authorization
+            httpSyncRequest(policy, method, url, wireHeaders, body)
+        }
+    }
+
+    /** canonical URI：endpoint 路径 + （path-style 时桶名）+ 远端键，单次编码。 */
+    private fun canonicalUri(remoteKey: String?): String {
+        val basePath = endpointUrl.path.trimEnd('/')
+        val segments = mutableListOf<String>()
+        if (basePath.isNotEmpty()) segments += basePath.trimStart('/')
+        if (config.pathStyle) segments += config.bucket
+        if (remoteKey != null) segments += remoteKey
+        if (segments.isEmpty()) return "/"
+        return "/" + percentEncode(segments.joinToString("/"), keepSlash = true)
+    }
+
+    private fun hostHeader(): String {
+        val host = if (config.pathStyle) {
+            endpointUrl.host
+        } else {
+            config.bucket + "." + endpointUrl.host
+        }
+        val port = endpointUrl.port
+        val defaultPort = if (endpointUrl.protocol == "https") 443 else 80
+        return if (port != -1 && port != defaultPort) "$host:$port" else host
+    }
+
+    private fun buildUrl(canonicalUri: String, query: Map<String, String>): URL {
+        val sb = StringBuilder()
+        sb.append(endpointUrl.protocol).append("://").append(hostHeader())
+        sb.append(canonicalUri)
+        if (query.isNotEmpty()) {
+            sb.append('?')
+            sb.append(
+                query.entries
+                    .map { percentEncode(it.key) to percentEncode(it.value) }
+                    .sortedWith(compareBy({ it.first }, { it.second }))
+                    .joinToString("&") { "${it.first}=${it.second}" }
+            )
+        }
+        return URL(sb.toString())
+    }
+
+    private fun formatAmzDate(epochMilli: Long): String {
+        val format = SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", Locale.US)
+        format.timeZone = TimeZone.getTimeZone("UTC")
+        return format.format(Date(epochMilli))
+    }
+
+    private companion object {
+        const val META_SHA256_HEADER = "x-amz-meta-daytrace-sha256"
+        const val STATUS_PRECONDITION_FAILED = 412
+        const val LIST_PAGE_SIZE = 1000
+    }
+}

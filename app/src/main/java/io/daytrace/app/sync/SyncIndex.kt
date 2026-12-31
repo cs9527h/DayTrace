@@ -99,7 +99,25 @@ data class SyncIndex(
     val nextSeq: Long,
     val entries: List<IndexEntry> = emptyList(),
     /** 已远端回收的墓碑注册记录（删除事实的持久证明）。 */
-    val collectedTombstones: List<VersionedRecord> = emptyList()
+    val collectedTombstones: List<VersionedRecord> = emptyList(),
+    /**
+     * 写入本代索引的数据密钥世代（轮换后递增，见 SyncKeyLifecycle）。
+     * 世代推进是重加密后条目对象摘要合法变化的唯一依据：锚点校验
+     * 只在索引世代高于锚点世代时容忍摘要变化，条目消失仍只允许
+     * 墓碑回收。旧索引无此字段，解码默认 1。
+     */
+    val keyEpoch: Long = 1L,
+    /**
+     * 检查点压缩：seq 不大于此值的条目已移入检查点对象
+     * `index/checkpoint-<checkpointSeq>.sync`，本头只保留其后条目。
+     * 0 表示未压缩。检查点对象明文摘要记在 [checkpointDigest]，
+     * 由本头（及本地锚点）锚定，防回滚/篡改。
+     */
+    val checkpointSeq: Long = 0L,
+    /** 检查点对象明文摘要；未压缩时为 null。 */
+    val checkpointDigest: String? = null,
+    /** 检查点内条目数（诊断与完整性核对）。 */
+    val checkpointEntryCount: Int = 0
 ) {
     init {
         require(spaceId.isNotBlank()) { "spaceId 不得为空" }
@@ -107,6 +125,17 @@ data class SyncIndex(
         require(generation >= 1) { "generation 必须为正数" }
         require(parentDigest == "-" || isSha256Hex(parentDigest)) { "parentDigest 非法" }
         require(nextSeq >= 1) { "nextSeq 必须为正数" }
+        require(keyEpoch >= 1) { "keyEpoch 必须为正数" }
+        require(checkpointSeq >= 0) { "checkpointSeq 不得为负" }
+        require(checkpointEntryCount >= 0) { "checkpointEntryCount 不得为负" }
+        require(
+            (checkpointSeq == 0L && checkpointDigest == null && checkpointEntryCount == 0) ||
+                (checkpointSeq > 0 && checkpointDigest != null &&
+                    isSha256Hex(checkpointDigest) && checkpointEntryCount > 0)
+        ) { "检查点字段不一致" }
+        require(entries.all { it.seq > checkpointSeq }) {
+            "索引头不得保留已进入检查点的条目"
+        }
         require(entries.map { it.changeId }.distinct().size == entries.size) {
             "索引条目 changeId 不得重复"
         }
@@ -152,16 +181,31 @@ data class IndexAnchor(
     /** 已见条目：changeId -> (entityId, objectDigest)。 */
     val entries: Map<String, AnchorEntry>,
     /** 已见墓碑注册的实体 ID 集合。 */
-    val collectedEntityIds: Set<String>
+    val collectedEntityIds: Set<String>,
+    /** 锚点建立时的密钥世代；索引世代更高时容忍重加密摘要变化。 */
+    val keyEpoch: Long = 1L,
+    /** 锚点已确认的检查点序号；远端检查点倒退按回滚拒绝。 */
+    val checkpointSeq: Long = 0L,
+    /** 锚点已确认的检查点摘要；同序号异摘要按回滚/分叉拒绝。 */
+    val checkpointDigest: String? = null
 ) {
     init {
         require(generation >= 1) { "generation 必须为正数" }
         require(isSha256Hex(headDigest)) { "headDigest 必须是 SHA-256 十六进制" }
         require(isSha256Hex(plainDigest)) { "plainDigest 必须是 SHA-256 十六进制" }
+        require(keyEpoch >= 1) { "keyEpoch 必须为正数" }
+        require(checkpointSeq >= 0) { "checkpointSeq 不得为负" }
+        require(checkpointDigest == null || isSha256Hex(checkpointDigest)) {
+            "checkpointDigest 非法"
+        }
     }
 
     companion object {
-        /** 由已验证的索引与对象摘要建立锚点。 */
+        /**
+         * 由已验证的索引与对象摘要建立锚点。已进入检查点的条目
+         * 不再逐条登记（由检查点摘要整体锚定），锚点大小只随
+         * 检查点之后的增量增长，压缩后可回收。
+         */
         fun of(index: SyncIndex, headDigest: String): IndexAnchor = IndexAnchor(
             generation = index.generation,
             headDigest = headDigest,
@@ -169,9 +213,43 @@ data class IndexAnchor(
             entries = index.entries.associate {
                 it.changeId to AnchorEntry(it.entityId, it.objectDigest)
             },
-            collectedEntityIds = index.collectedTombstones.map { it.entityId }.toSet()
+            collectedEntityIds = index.collectedTombstones.map { it.entityId }.toSet(),
+            keyEpoch = index.keyEpoch,
+            checkpointSeq = index.checkpointSeq,
+            checkpointDigest = index.checkpointDigest
         )
     }
+}
+
+/**
+ * 索引检查点对象（index/checkpoint-<throughSeq>.sync）：历史条目的
+ * 不可变快照。拉取时与索引头条目合并（检查点条目在前），新设备
+ * 首次同步靠它拿到完整历史；已拉取设备靠游标跳过。检查点本身
+ * 不含墓碑注册记录（注册记录恒保留在索引头，压缩不触碰）。
+ */
+data class IndexCheckpoint(
+    val spaceId: String,
+    val protocolVersion: Int,
+    /** 本检查点覆盖到的最大条目序号（含）。 */
+    val throughSeq: Long,
+    val entries: List<IndexEntry>
+) {
+    init {
+        require(spaceId.isNotBlank()) { "spaceId 不得为空" }
+        require(protocolVersion >= 1) { "protocolVersion 必须为正数" }
+        require(throughSeq >= 1) { "throughSeq 必须为正数" }
+        require(entries.isNotEmpty()) { "检查点条目不得为空" }
+        require(entries.all { it.seq <= throughSeq }) { "检查点条目序号越界" }
+        require(entries.map { it.changeId }.distinct().size == entries.size) {
+            "检查点条目 changeId 不得重复"
+        }
+        require(entries.map { it.seq }.distinct().size == entries.size) {
+            "检查点条目 seq 不得重复"
+        }
+    }
+
+    /** 检查点明文摘要（索引头与锚点锚定用）。 */
+    val plainDigest: String get() = sha256Hex(SyncIndexCodec.encodeCheckpoint(this))
 }
 
 /** 锚点中的单条已见索引条目摘要。 */
@@ -222,6 +300,7 @@ object SyncIndexCodec {
 
     private const val META_HEADER = "DT-SYNC-SPACE 1"
     private const val INDEX_HEADER = "DT-SYNC-INDEX 1"
+    private const val CHECKPOINT_HEADER = "DT-SYNC-INDEX-CHECKPOINT 1"
     private const val ACK_HEADER = "DT-SYNC-DEVICE-ACK 1"
 
     fun encodeMeta(meta: SpaceMeta): String = withChecksum(
@@ -259,26 +338,15 @@ object SyncIndexCodec {
             "parentDigest=${index.parentDigest}",
             "nextSeq=${index.nextSeq}"
         )
-        for (entry in index.entries.sortedBy { it.seq }) {
-            lines += "entry=" + listOf(
-                entry.seq.toString(),
-                entry.addedGeneration.toString(),
-                b64(entry.changeId),
-                b64(entry.entityId),
-                entry.kind.name,
-                if (entry.tombstone) "1" else "0",
-                entry.objectDigest,
-                entry.sizeBytes.toString()
-            ).joinToString(";")
-            for (blob in entry.blobs) {
-                lines += "blob=" + listOf(
-                    b64(entry.changeId),
-                    blob.objectId,
-                    blob.objectDigest,
-                    blob.sizeBytes.toString()
-                ).joinToString(";")
-            }
+        // 仅非默认值才写新字段：旧版本索引明文逐字不变，
+        // 摘要链与已存锚点在升级后仍可比对；旧解码器忽略未知字段。
+        if (index.keyEpoch > 1L) lines += "keyEpoch=${index.keyEpoch}"
+        if (index.checkpointSeq > 0L) {
+            lines += "checkpointSeq=${index.checkpointSeq}"
+            lines += "checkpointDigest=${index.checkpointDigest}"
+            lines += "checkpointCount=${index.checkpointEntryCount}"
         }
+        lines += entryLines(index.entries)
         for (record in index.collectedTombstones.sortedBy { it.entityId }) {
             lines += "collected=${SyncCodec.encodeInline(SyncCodec.encodeRecord(record))}"
         }
@@ -302,37 +370,7 @@ object SyncIndexCodec {
                     else -> fields[key] = line.substring(sep + 1)
                 }
             }
-            val blobsByChange = mutableMapOf<String, MutableList<BlobRef>>()
-            for (blobLine in blobLines) {
-                val parts = blobLine.split(";")
-                require(parts.size == 4) { "blob 行字段不足" }
-                val changeId = unb64(parts[0])
-                blobsByChange.getOrPut(changeId) { mutableListOf() } += BlobRef(
-                    objectId = parts[1],
-                    objectDigest = parts[2],
-                    sizeBytes = parts[3].toLong()
-                )
-            }
-            val entries = entryLines.map { entryLine ->
-                val parts = entryLine.split(";")
-                require(parts.size == 8) { "entry 行字段不足" }
-                val changeId = unb64(parts[2])
-                IndexEntry(
-                    seq = parts[0].toLong(),
-                    addedGeneration = parts[1].toLong(),
-                    changeId = changeId,
-                    entityId = unb64(parts[3]),
-                    kind = EntityKind.valueOf(parts[4]),
-                    tombstone = parts[5] == "1",
-                    objectDigest = parts[6],
-                    sizeBytes = parts[7].toLong(),
-                    blobs = blobsByChange[changeId] ?: emptyList()
-                )
-            }
-            val knownChangeIds = entries.map { it.changeId }.toSet()
-            if (blobsByChange.keys.any { it !in knownChangeIds }) {
-                throw SyncException.Integrity("索引 blob 引用了不存在的变更条目")
-            }
+            val entries = parseEntries(entryLines, blobLines)
             SyncIndex(
                 spaceId = unb64(fields.required("spaceId")),
                 protocolVersion = fields.required("protocol").toInt(),
@@ -342,13 +380,119 @@ object SyncIndexCodec {
                 entries = entries.sortedBy { it.seq },
                 collectedTombstones = collectedLines.map {
                     SyncCodec.decodeRecord(SyncCodec.decodeInline(it))
-                }
+                },
+                keyEpoch = fields["keyEpoch"]?.toLong() ?: 1L,
+                checkpointSeq = fields["checkpointSeq"]?.toLong() ?: 0L,
+                checkpointDigest = fields["checkpointDigest"],
+                checkpointEntryCount = fields["checkpointCount"]?.toInt() ?: 0
             )
         } catch (e: SyncException) {
             throw e
         } catch (e: Exception) {
             throw SyncException.Integrity("索引解码失败", e)
         }
+    }
+
+    fun encodeCheckpoint(checkpoint: IndexCheckpoint): String {
+        val lines = mutableListOf(
+            CHECKPOINT_HEADER,
+            "spaceId=${b64(checkpoint.spaceId)}",
+            "protocol=${checkpoint.protocolVersion}",
+            "throughSeq=${checkpoint.throughSeq}"
+        )
+        lines += entryLines(checkpoint.entries)
+        return withChecksum(lines)
+    }
+
+    fun decodeCheckpoint(text: String): IndexCheckpoint {
+        val lines = checkedLines(text, CHECKPOINT_HEADER)
+        return try {
+            val fields = LinkedHashMap<String, String>()
+            val entryLines = mutableListOf<String>()
+            val blobLines = mutableListOf<String>()
+            for (line in lines) {
+                val sep = line.indexOf('=')
+                if (sep <= 0) throw SyncException.Integrity("检查点字段行非法")
+                when (val key = line.substring(0, sep)) {
+                    "entry" -> entryLines += line.substring(sep + 1)
+                    "blob" -> blobLines += line.substring(sep + 1)
+                    else -> fields[key] = line.substring(sep + 1)
+                }
+            }
+            IndexCheckpoint(
+                spaceId = unb64(fields.required("spaceId")),
+                protocolVersion = fields.required("protocol").toInt(),
+                throughSeq = fields.required("throughSeq").toLong(),
+                entries = parseEntries(entryLines, blobLines).sortedBy { it.seq }
+            )
+        } catch (e: SyncException) {
+            throw e
+        } catch (e: Exception) {
+            throw SyncException.Integrity("检查点解码失败", e)
+        }
+    }
+
+    /** 条目与 blob 引用的确定性行编码（索引头与检查点共用）。 */
+    private fun entryLines(entries: List<IndexEntry>): List<String> = buildList {
+        for (entry in entries.sortedBy { it.seq }) {
+            add("entry=" + listOf(
+                entry.seq.toString(),
+                entry.addedGeneration.toString(),
+                b64(entry.changeId),
+                b64(entry.entityId),
+                entry.kind.name,
+                if (entry.tombstone) "1" else "0",
+                entry.objectDigest,
+                entry.sizeBytes.toString()
+            ).joinToString(";"))
+            for (blob in entry.blobs) {
+                add("blob=" + listOf(
+                    b64(entry.changeId),
+                    blob.objectId,
+                    blob.objectDigest,
+                    blob.sizeBytes.toString()
+                ).joinToString(";"))
+            }
+        }
+    }
+
+    /** 解析 entry/blob 行；blob 引用不存在的条目按完整性失败。 */
+    private fun parseEntries(
+        entryLines: List<String>,
+        blobLines: List<String>
+    ): List<IndexEntry> {
+        val blobsByChange = mutableMapOf<String, MutableList<BlobRef>>()
+        for (blobLine in blobLines) {
+            val parts = blobLine.split(";")
+            require(parts.size == 4) { "blob 行字段不足" }
+            val changeId = unb64(parts[0])
+            blobsByChange.getOrPut(changeId) { mutableListOf() } += BlobRef(
+                objectId = parts[1],
+                objectDigest = parts[2],
+                sizeBytes = parts[3].toLong()
+            )
+        }
+        val entries = entryLines.map { entryLine ->
+            val parts = entryLine.split(";")
+            require(parts.size == 8) { "entry 行字段不足" }
+            val changeId = unb64(parts[2])
+            IndexEntry(
+                seq = parts[0].toLong(),
+                addedGeneration = parts[1].toLong(),
+                changeId = changeId,
+                entityId = unb64(parts[3]),
+                kind = EntityKind.valueOf(parts[4]),
+                tombstone = parts[5] == "1",
+                objectDigest = parts[6],
+                sizeBytes = parts[7].toLong(),
+                blobs = blobsByChange[changeId] ?: emptyList()
+            )
+        }
+        val knownChangeIds = entries.map { it.changeId }.toSet()
+        if (blobsByChange.keys.any { it !in knownChangeIds }) {
+            throw SyncException.Integrity("索引 blob 引用了不存在的变更条目")
+        }
+        return entries
     }
 
     fun encodeAck(ack: DeviceAck): String = withChecksum(

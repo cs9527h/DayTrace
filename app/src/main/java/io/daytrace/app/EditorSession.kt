@@ -51,7 +51,40 @@ internal class EditorSession(
     var draftWritten by mutableStateOf(false)
         private set
 
+    /**
+     * 保存冲突提示状态：true=已并入同步冲突记录（去冲突界面
+     * 处理），false=未加入同步、草稿已保留等待显式选择。
+     * null 表示无冲突提示。
+     */
+    var saveConflict by mutableStateOf<Boolean?>(null)
+        private set
+
+    /** 冲突提示确认后是否直达设置里的冲突记录。 */
+    var openConflictsAfterClose = false
+        private set
+
     private val initialTime = initial.time
+    private val initialEntry = initial
+
+    // 打开时捕获基版本（版本向量 + 载荷摘要），随草稿持久化；
+    // 捕获完成前 persist 等待，避免无基版本先行落盘。捕获失败
+    // 按 Unknown 处理（保存时冲突保护），绝不放行静默覆盖。
+    private val baseDeferred =
+        kotlinx.coroutines.CompletableDeferred<io.daytrace.app.sync.DraftBaseState>()
+    private var forceSave = false
+
+    init {
+        scope.launch {
+            val base = try {
+                store.captureDraftBase(initialEntry)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                io.daytrace.app.sync.DraftBaseState.Unknown
+            }
+            baseDeferred.complete(base)
+        }
+    }
     private var changed = false
     private var writing = false
     private var pending = false
@@ -138,9 +171,33 @@ internal class EditorSession(
     }
 
     fun finish(action: Finish) {
-        if (busy || (action == Finish.SAVE && !canSave)) return
+        if (busy || saveConflict != null ||
+            (action == Finish.SAVE && !canSave)
+        ) return
         finishing = action
         persist()
+    }
+
+    /** 未加入同步的冲突：用户显式选择用草稿覆盖当前版本。 */
+    fun forceSaveDraft() {
+        if (busy || saveConflict != false) return
+        saveConflict = null
+        forceSave = true
+        finishing = Finish.SAVE
+        persist()
+    }
+
+    /** 未加入同步的冲突：先不处理，继续编辑（草稿保留）。 */
+    fun keepEditingAfterConflict() {
+        if (saveConflict == false) saveConflict = null
+    }
+
+    /** 已并入冲突记录：确认后关闭编辑器，可直达冲突处理界面。 */
+    fun acknowledgeSaveConflict(openConflicts: Boolean) {
+        if (saveConflict != true) return
+        saveConflict = null
+        openConflictsAfterClose = openConflicts
+        completed = Finish.CLOSE
     }
 
     /**
@@ -155,25 +212,46 @@ internal class EditorSession(
         writing = true
         scope.launch {
             try {
+                val base = baseDeferred.await()
                 while (pending) {
                     pending = false
                     val action = finishing
                     val snapshot = entry
                     try {
+                        var conflict: Boolean? = null
                         when (action) {
-                            Finish.SAVE -> { store.save(snapshot); SyncScheduler.enqueueAfterSave(store.context) }
+                            Finish.SAVE -> {
+                                val outcome = store.save(snapshot, base, forceSave)
+                                forceSave = false
+                                when (outcome) {
+                                    DraftSaveOutcome.SAVED,
+                                    DraftSaveOutcome.ALREADY_CURRENT ->
+                                        SyncScheduler.enqueueAfterSave(store.context)
+                                    DraftSaveOutcome.CONFLICT_PRESERVED ->
+                                        conflict = true
+                                    DraftSaveOutcome.CONFLICT_DRAFT_KEPT ->
+                                        conflict = false
+                                }
+                            }
                             Finish.DISCARD -> store.putDraft(null)
                             Finish.CLOSE -> if (changed) {
                                 store.putDraft(snapshot.takeIf {
                                     canSave || it.favorite || it.time != initialTime || it.tags.isNotBlank() ||
                                         it.mood.isNotBlank() || it.weather.isNotBlank()
-                                })
+                                }, base)
                             }
-                            null -> store.putDraft(snapshot)
+                            null -> store.putDraft(snapshot, base)
                         }
                         draftFailed = false
                         draftWritten = !pending
-                        completed = action
+                        if (conflict != null) {
+                            // 冲突已保留双方：停留在编辑器提示用户，
+                            // 不关闭、不覆盖。
+                            finishing = null
+                            saveConflict = conflict
+                        } else {
+                            completed = action
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

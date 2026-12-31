@@ -1,0 +1,44 @@
+# DayTrace 自建同步服务端（单进程 + SQLite + 本地磁盘对象）。
+#
+# 端口策略：只绑定宿主机回环 127.0.0.1:8787，不直接暴露公网；
+# 对外访问必须经反向代理（Caddy/Nginx）终止 HTTPS 后转发到此端口，
+# 配置示例见 README.md。若 8787 已被占用，改冒号左侧端口即可，
+# 不要改成 0.0.0.0 直接裸奔 HTTP（令牌会明文传输）。
+services:
+  daytrace-server:
+    build: .
+    image: daytrace-server:0.1.0
+    container_name: daytrace-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      # 独立命名数据卷：SQLite 元数据 + 密文对象本体都在这里。
+      - daytrace-data:/data
+    environment:
+      # 首次启动初始化管理员：取消注释并改成自己的强密码，
+      # 启动成功后立即注释掉并重启（已有管理员后该变量会被忽略，
+      # 但密码留在 compose 文件里仍是风险）。无默认密码，不设则无管理员，
+      # 也可用 CLI 创建：docker compose run --rm daytrace-server create-admin --username admin
+      # DAYTRACE_ADMIN_USERNAME: "admin"
+      # DAYTRACE_ADMIN_PASSWORD: "改成至少10位的强密码"
+      DAYTRACE_MAX_OBJECT_BYTES: "67108864"        # 单对象上限 64 MiB
+      DAYTRACE_SPACE_QUOTA_BYTES: "10737418240"    # 每空间配额 10 GiB
+      DAYTRACE_RATE_LIMIT_PER_MINUTE: "600"
+      DAYTRACE_LOGIN_RATE_LIMIT_PER_MINUTE: "20"
+      # 仅当反向代理与本服务同机且代理会覆写 X-Forwarded-For 时才开启：
+      # DAYTRACE_TRUST_PROXY: "true"
+    # 资源限制：轻量服务，防异常请求吃满宿主机。
+    mem_limit: 256m
+    cpus: 0.5
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  daytrace-data:
+    name: daytrace-data

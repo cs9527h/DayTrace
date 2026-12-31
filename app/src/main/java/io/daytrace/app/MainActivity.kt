@@ -159,7 +159,10 @@ private fun Diary(
         session.editing?.let { initial ->
             Editor(initial,store,appearance.compact,
                 { session.editing = null; drafts.read() },
-                { session.editing = null; draft = null },view,fail)
+                { session.editing = null; draft = null },view,fail,
+                onOpenSyncConflicts = {
+                    session.editing = null; draft = null; session.settings = true
+                })
         }
         androidx.compose.animation.AnimatedVisibility(
             visible = session.viewer != null,

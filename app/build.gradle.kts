@@ -11,8 +11,8 @@ android {
         applicationId = "io.daytrace.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.1.5"
+        versionCode = 7
+        versionName = "0.1.6"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -30,7 +30,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     sourceSets["test"].java.srcDir("src/androidTest/java")
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // 桌面 JVM 上 WebDAV PROPFIND 等非标准 HTTP 方法经反射设置
+        // HttpURLConnection.method，需要打开 java.net 包。
+        unitTests.all {
+            it.jvmArgs("--add-opens", "java.base/java.net=ALL-UNNAMED")
+        }
+    }
     lint { abortOnError = true }
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }

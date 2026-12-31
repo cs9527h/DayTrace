@@ -243,25 +243,126 @@ class Store internal constructor(context: Context) {
 
     // 草稿是本机未完成编辑，不进同步（也不进 outbox）；保存为日记时才
     // 产生同步变更。草稿仍随本地备份导出/恢复（空库时）。
-    suspend fun putDraft(entry: Entry?) = database {
+    // 基版本与草稿同事务持久化：退出/异常/重启后恢复草稿，
+    // 打开时的基版本不丢，保存冲突判定仍然成立。
+    suspend fun putDraft(
+        entry: Entry?,
+        base: io.daytrace.app.sync.DraftBaseState =
+            io.daytrace.app.sync.DraftBaseState.Unspecified
+    ) = database {
         transaction {
-            if (entry == null) execSQL("DELETE FROM records WHERE slot='draft'") else write(entry, true)
+            if (entry == null) {
+                execSQL("DELETE FROM records WHERE slot='draft'")
+                clearDraftBase()
+            } else {
+                write(entry, true)
+                writeDraftBase(base, entry.id)
+            }
         }
     }
 
-    // 业务写入与同步变更日志同一 SQLite 事务：提交即两者都在，
-    // 强杀/回滚即两者都不在。未加入同步时 SyncTx 为无操作，行为不变。
-    suspend fun save(entry: Entry) = database {
+    /**
+     * 保存日记，带草稿冲突保护：[base] 为打开编辑器时捕获的
+     * 基版本。打开后当前版本被远端/其他路径改过且草稿与之
+     * 不一致时禁止静默覆盖——已加入同步则草稿并入冲突记录
+     * （双方保留，冲突界面处理），未加入则保留草稿槽等待用户
+     * 显式选择（[force] 覆盖或放弃）。业务写入、冲突记录与
+     * 同步变更日志同一 SQLite 事务。
+     */
+    suspend fun save(
+        entry: Entry,
+        base: io.daytrace.app.sync.DraftBaseState =
+            io.daytrace.app.sync.DraftBaseState.Unspecified,
+        force: Boolean = false
+    ): DraftSaveOutcome = database {
         var newState: io.daytrace.app.sync.ReplicaState? = null
+        var outcome = DraftSaveOutcome.SAVED
         transaction {
             val sync = SyncTx(this@Store, this)
-            write(entry, false)
-            delete("records", "slot='draft' AND id=?", arrayOf(entry.id))
-            sync.entries(listOf(entry.id))
+            val decision = if (force ||
+                base == io.daytrace.app.sync.DraftBaseState.Unspecified
+            ) {
+                io.daytrace.app.sync.DraftSaveDecision.SAVE
+            } else {
+                val hashesById = hashes()
+                val photoHashes = entry.photos.map { photoId ->
+                    hashesById[photoId]
+                        ?: throw io.daytrace.app.sync.SyncException.Integrity(
+                            "草稿引用的照片缺少哈希记录"
+                        )
+                }
+                val draftPayload = io.daytrace.app.sync.entryPayload(
+                    entry, photoHashes
+                )
+                val current = if (sync.active) {
+                    sync.currentRecord(entry.id)
+                } else {
+                    // 未加入同步：以业务行载荷为当前版本判定。
+                    read(false).firstOrNull { it.id == entry.id }?.let { row ->
+                        io.daytrace.app.sync.VersionedRecord(
+                            entityId = entry.id,
+                            kind = io.daytrace.app.sync.EntityKind.ENTRY,
+                            vector = io.daytrace.app.sync.VersionVector.EMPTY,
+                            payload = io.daytrace.app.sync.entryPayload(
+                                row,
+                                row.photos.map { photoId ->
+                                    hashesById[photoId]
+                                        ?: throw io.daytrace.app.sync
+                                            .SyncException.Integrity(
+                                                "日记引用的照片缺少哈希记录"
+                                            )
+                                }
+                            ),
+                            lastChangeId = "local",
+                            lastDeviceId = "local",
+                            wallTimeEpochMilli = 0L
+                        )
+                    }
+                }
+                val decided = io.daytrace.app.sync.decideDraftSave(
+                    base, current, draftPayload, sync.conflictVersions(entry.id)
+                )
+                if (decided == io.daytrace.app.sync.DraftSaveDecision.CONFLICT) {
+                    if (sync.active &&
+                        sync.recordDraftConflict(entry.id, draftPayload, base)
+                    ) {
+                        outcome = DraftSaveOutcome.CONFLICT_PRESERVED
+                        // 草稿并入冲突记录后清草稿槽；主版本保持
+                        // 当前版本，冲突界面选保留哪份。
+                        delete("records", "slot='draft' AND id=?", arrayOf(entry.id))
+                        clearDraftBaseIf(entry.id)
+                    } else {
+                        outcome = DraftSaveOutcome.CONFLICT_DRAFT_KEPT
+                        // 未加入同步：草稿槽保留最新草稿与基版本，
+                        // 业务行不动，等用户显式覆盖/放弃。
+                        write(entry, true)
+                        writeDraftBase(base, entry.id)
+                    }
+                }
+                decided
+            }
+            when (decision) {
+                io.daytrace.app.sync.DraftSaveDecision.SAVE -> {
+                    write(entry, false)
+                    delete("records", "slot='draft' AND id=?", arrayOf(entry.id))
+                    clearDraftBaseIf(entry.id)
+                    sync.entries(listOf(entry.id))
+                    outcome = DraftSaveOutcome.SAVED
+                }
+                io.daytrace.app.sync.DraftSaveDecision.ALREADY_CURRENT,
+                io.daytrace.app.sync.DraftSaveDecision.UNCHANGED_FROM_BASE -> {
+                    // 草稿与当前一致或用户未改：清草稿，保留当前版本。
+                    delete("records", "slot='draft' AND id=?", arrayOf(entry.id))
+                    clearDraftBaseIf(entry.id)
+                    outcome = DraftSaveOutcome.ALREADY_CURRENT
+                }
+                io.daytrace.app.sync.DraftSaveDecision.CONFLICT -> Unit
+            }
             newState = sync.finish()
         }
         if (newState != null) lastSyncState = newState
         revision.value += 1
+        outcome
     }
 
     suspend fun favorite(id: String, value: Boolean) = database {

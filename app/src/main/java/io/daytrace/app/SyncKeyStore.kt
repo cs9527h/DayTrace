@@ -34,8 +34,10 @@ import javax.crypto.spec.GCMParameterSpec
  *   解包，且新增指纹不应让同步密钥永久失效；恢复密钥是最终兜底。
  * - 密钥错误/失效时抛 [SyncException.Permanent]，上层暂停同步并
  *   提示用户用恢复密钥重新加入，绝不生成新密钥覆盖旧空间数据。
- * - 设备撤销与密钥轮换尚未实现（门禁：独立安全审查前不开放真实
- *   同步，见 docs/SYNC_ARCHITECTURE.md）。
+ * - 设备登记/撤销与密钥轮换见 sync/SyncKeyLifecycle 与
+ *   [SyncSpaceKeys] 的世代/轮换日志；已获旧密钥的设备无法被
+ *   远程抹除，撤销须配合轮换与渠道凭据吊销（诚实边界见
+ *   SyncKeyLifecycle 文件头）。独立安全审查前不开放真实同步。
  */
 internal class AndroidKeystoreWrapper(private val spaceId: String) : KeyWrapper {
 
@@ -60,7 +62,11 @@ internal class AndroidKeystoreWrapper(private val spaceId: String) : KeyWrapper 
         return out
     }
 
-    override fun unwrap(wrapped: ByteArray, context: String): ByteArray {
+    override fun unwrap(wrapped: ByteArray, context: String): ByteArray =
+        unwrapSized(wrapped, context, SyncCrypto.DATA_KEY_BYTES)
+
+    /** 解包任意长度秘密（设备私钥等），[expectedBytes] 为期望长度。 */
+    fun unwrapSized(wrapped: ByteArray, context: String, expectedBytes: Int): ByteArray {
         require(context == spaceId) { "解包 context 必须与空间一致" }
         if (wrapped.size < 1 + SyncCrypto.NONCE_BYTES + 16 ||
             wrapped[0] != SyncCrypto.FORMAT_VERSION.toByte()
@@ -77,7 +83,7 @@ internal class AndroidKeystoreWrapper(private val spaceId: String) : KeyWrapper 
             )
             cipher.updateAAD(aad(context))
             val dataKey = cipher.doFinal(ciphertext)
-            if (dataKey.size != SyncCrypto.DATA_KEY_BYTES) {
+            if (dataKey.size != expectedBytes) {
                 SyncCrypto.wipe(dataKey)
                 throw SyncCrypto.SyncCryptoException("unwrapped key has unexpected length")
             }
@@ -149,8 +155,12 @@ internal fun sha256Hex(bytes: ByteArray): String =
         .joinToString("") { "%02x".format(it) }
 
 /**
- * 同步实验配置（非秘密）：开关、目录 URI、空间 ID、状态与错误摘要。
- * 密钥与凭据不在此存储。默认全部关闭，未启用时不启动任何后台任务。
+ * 同步实验配置（非秘密）：开关、渠道、渠道非秘密参数（端点/桶/前缀/
+ * 用户名等）、目录 URI、空间 ID、状态与错误摘要。
+ * 数据密钥与渠道凭据（S3 密钥、WebDAV 密码、服务端令牌）不在此存储，
+ * 分别走 [SyncSpaceKeys] 与 SyncCredentialStore 的 Keystore 包装文件；
+ * 应用备份整体关闭（allowBackup=false + extraction 排除全部域），
+ * 凭据不进备份。默认全部关闭，未启用时不启动任何后台任务。
  */
 internal class SyncExperimentConfig(context: Context) {
     private val prefs: SharedPreferences =
@@ -165,6 +175,29 @@ internal class SyncExperimentConfig(context: Context) {
     var spaceId: String?
         get() = prefs.getString("space_id", null)
         set(value) = prefs.edit { putString("space_id", value) }
+
+    /** 当前渠道 id（local/server/s3/webdav）；旧版无此键时按本地目录。 */
+    var channelId: String
+        get() = prefs.getString("channel", null) ?: "local"
+        set(value) = prefs.edit { putString("channel", value) }
+
+    /**
+     * 渠道非秘密参数：key 见 SyncChannelParams 字段名，值一律字符串。
+     * 凭据字段禁止写入此处（界面与保存路径双重约束）。
+     */
+    fun channelParam(key: String): String? = prefs.getString("ch_$key", null)
+
+    fun putChannelParams(params: Map<String, String>) = prefs.edit {
+        params.forEach { (key, value) -> putString("ch_$key", value) }
+    }
+
+    /**
+     * 单写者降级确认绑定的渠道配置指纹（渠道+端点+位置，不含凭据）。
+     * 配置变更后指纹变化，旧确认自动失效，须重新确认。
+     */
+    var singleWriterAckFor: String?
+        get() = prefs.getString("single_writer_ack_for", null)
+        set(value) = prefs.edit { putString("single_writer_ack_for", value) }
     var autoSync: Boolean
         get() = prefs.getBoolean("auto", true)
         set(value) = prefs.edit { putBoolean("auto", value) }
@@ -189,8 +222,11 @@ internal class SyncExperimentConfig(context: Context) {
         remove("space_id"); remove("tree_uri")
         putBoolean("enabled", false)
         putBoolean("single_writer_ack", false)
+        remove("single_writer_ack_for")
         putBoolean("paused_key", false)
         remove("last_error")
+        // 渠道非秘密参数保留，方便重新加入时预填；凭据由
+        // SyncCredentialStore 在退出流程中单独删除。
     }
 }
 
@@ -201,8 +237,29 @@ internal class SyncExperimentConfig(context: Context) {
 internal class SyncSpaceKeys(context: Context) {
     private val dir = File(context.filesDir, "sync-keys")
 
+    private fun spacePrefix(spaceId: String): String =
+        sha256Hex(spaceId.toByteArray()).take(32)
+
     private fun wrappedFile(spaceId: String): File =
-        File(dir, sha256Hex(spaceId.toByteArray()).take(32) + ".wrapped")
+        File(dir, spacePrefix(spaceId) + ".wrapped")
+
+    private fun previousWrappedFile(spaceId: String): File =
+        File(dir, spacePrefix(spaceId) + ".prev.wrapped")
+
+    private fun epochFile(spaceId: String): File =
+        File(dir, spacePrefix(spaceId) + ".epoch")
+
+    private fun rotationWrappedFile(spaceId: String): File =
+        File(dir, spacePrefix(spaceId) + ".rotation.wrapped")
+
+    private fun rotationEpochFile(spaceId: String): File =
+        File(dir, spacePrefix(spaceId) + ".rotation.epoch")
+
+    private fun devicePrivateFile(spaceId: String): File =
+        File(dir, spacePrefix(spaceId) + ".device.wrapped")
+
+    private fun devicePublicFile(spaceId: String): File =
+        File(dir, spacePrefix(spaceId) + ".device.pub")
 
     fun hasKey(spaceId: String): Boolean = wrappedFile(spaceId).isFile
 
@@ -212,13 +269,49 @@ internal class SyncSpaceKeys(context: Context) {
      */
     fun createSpace(): Pair<String, String> {
         val spaceId = "space-" + UUID.randomUUID().toString()
+        return spaceId to createSpaceFor(spaceId)
+    }
+
+    /**
+     * 为既有空间 ID 创建数据密钥（自建服务端空间 ID 由服务端分配）。
+     * 本机已有该空间密钥时拒绝覆盖，防止误操作毁掉旧空间解密能力。
+     * @return 恢复密钥文本（只展示一次，调用方不得落盘/记日志）。
+     */
+    fun createSpaceFor(spaceId: String): String {
+        require(spaceId.isNotBlank()) { "spaceId 不得为空" }
+        if (hasKey(spaceId)) {
+            throw SyncException.Permanent(
+                "本机已有该空间的同步密钥，拒绝生成新密钥覆盖"
+            )
+        }
         val dataKey = SyncCrypto.generateDataKey()
         try {
             storeWrapped(spaceId, dataKey)
-            return spaceId to SyncCrypto.encodeRecoveryKey(dataKey)
+            // 新空间世代从 1 起，清除可能残留的旧世代记录。
+            epochFile(spaceId).delete()
+            previousWrappedFile(spaceId).delete()
+            return SyncCrypto.encodeRecoveryKey(dataKey)
         } finally {
             SyncCrypto.wipe(dataKey)
         }
+    }
+
+    /**
+     * 采纳凭设备私钥取得的新世代数据密钥（轮换后其他设备切换）：
+     * 当前密钥降为上一世代（旧密文回退解密），新密钥成为当前。
+     * 世代不高于本机时拒绝（防回滚到旧密钥）。
+     */
+    fun adoptFetchedKey(spaceId: String, epoch: Long, dataKey: ByteArray) {
+        require(dataKey.size == SyncCrypto.DATA_KEY_BYTES) { "数据密钥长度非法" }
+        if (epoch <= keyEpoch(spaceId)) {
+            throw SyncException.Permanent("取到的密钥世代不高于本机，拒绝回退")
+        }
+        val current = wrappedFile(spaceId)
+        if (current.isFile) {
+            copyFileAtomic(current, previousWrappedFile(spaceId))
+        }
+        storeWrapped(spaceId, dataKey)
+        writeTextAtomic(epochFile(spaceId), epoch.toString())
     }
 
     /**
@@ -277,20 +370,183 @@ internal class SyncSpaceKeys(context: Context) {
         }
     }
 
-    /** 退出空间：删除包装密钥文件与 Keystore 包装密钥，不可恢复。 */
+    /** 当前数据密钥世代（无记录时为 1）。 */
+    fun keyEpoch(spaceId: String): Long =
+        epochFile(spaceId).takeIf { it.isFile }
+            ?.readText()?.trim()?.toLongOrNull() ?: 1L
+
+    /** 上一世代数据密钥（轮换过渡期解密旧密文用），无则 null。 */
+    fun loadPreviousDataKey(spaceId: String): ByteArray? {
+        val file = previousWrappedFile(spaceId)
+        if (!file.isFile) return null
+        val wrapped = file.readBytes()
+        if (wrapped.size > 4096) {
+            throw SyncException.Permanent("上一世代同步密钥文件异常，已暂停同步")
+        }
+        return AndroidKeystoreWrapper(spaceId).unwrap(wrapped, spaceId)
+    }
+
+    /**
+     * 开始（或恢复）一次轮换：生成新世代数据密钥并以轮换日志
+     * 持久化（Keystore 包装），返回新世代与新密钥（调用方用后
+     * 清零）。日志已存在时返回同一把新密钥，发布中断后重跑
+     * [io.daytrace.app.sync.SyncKeyLifecycle.publishRotation]
+     * 幂等收敛，不会生成第二把新密钥导致已包装设备失效。
+     */
+    fun beginRotation(spaceId: String): Pair<Long, ByteArray> {
+        val journal = rotationWrappedFile(spaceId)
+        val journalEpoch = rotationEpochFile(spaceId)
+        if (journal.isFile && journalEpoch.isFile) {
+            val epoch = journalEpoch.readText().trim().toLongOrNull()
+                ?: throw SyncException.Permanent("轮换日志损坏，已暂停轮换")
+            val wrapped = journal.readBytes()
+            if (wrapped.size > 4096) {
+                throw SyncException.Permanent("轮换日志异常，已暂停轮换")
+            }
+            return epoch to AndroidKeystoreWrapper(spaceId).unwrap(wrapped, spaceId)
+        }
+        val newEpoch = keyEpoch(spaceId) + 1
+        val newKey = SyncCrypto.generateDataKey()
+        try {
+            storeWrappedTo(journal, spaceId, newKey)
+            writeTextAtomic(journalEpoch, newEpoch.toString())
+            return newEpoch to newKey.copyOf()
+        } finally {
+            SyncCrypto.wipe(newKey)
+        }
+    }
+
+    /**
+     * 提交轮换（远端清单已推进后调用）：当前密钥降为上一世代
+     * （旧密文仍可读），轮换日志密钥成为当前密钥，世代落盘。
+     * 中断恢复：任一步崩溃后重跑本方法或 [beginRotation] 均可
+     * 收敛——日志在则以日志为准，日志已清且世代已推进视为完成。
+     */
+    fun commitRotation(spaceId: String) {
+        val journal = rotationWrappedFile(spaceId)
+        val journalEpoch = rotationEpochFile(spaceId)
+        if (!journal.isFile || !journalEpoch.isFile) {
+            throw SyncException.Permanent("没有进行中的轮换，无法提交")
+        }
+        val newEpoch = journalEpoch.readText().trim().toLongOrNull()
+            ?: throw SyncException.Permanent("轮换日志损坏，已暂停轮换")
+        val current = wrappedFile(spaceId)
+        if (current.isFile) {
+            copyFileAtomic(current, previousWrappedFile(spaceId))
+        }
+        copyFileAtomic(journal, current)
+        writeTextAtomic(epochFile(spaceId), newEpoch.toString())
+        journal.delete()
+        journalEpoch.delete()
+    }
+
+    /** 放弃未发布的轮换（仅限清单推进前调用，否则设备世代分叉）。 */
+    fun abortRotation(spaceId: String) {
+        rotationWrappedFile(spaceId).delete()
+        rotationEpochFile(spaceId).delete()
+    }
+
+    /** 是否有进行中的轮换日志。 */
+    fun rotationInProgress(spaceId: String): Boolean =
+        rotationWrappedFile(spaceId).isFile
+
+    /**
+     * 本机设备密钥对（与数据密钥、渠道凭据独立）：首次调用生成，
+     * 私钥 Keystore 包装落盘、公钥明文登记文件。撤销本机时由
+     * 远端注册表 + 包装对象删除生效，私钥本身不外传。
+     */
+    fun deviceKeyPair(spaceId: String): java.security.KeyPair {
+        val privateFile = devicePrivateFile(spaceId)
+        val publicFile = devicePublicFile(spaceId)
+        if (privateFile.isFile && publicFile.isFile) {
+            val wrapped = privateFile.readBytes()
+            if (wrapped.size > 8192) {
+                throw SyncException.Permanent("设备私钥文件异常，已暂停同步")
+            }
+            // 私钥长度由编码决定：先按文件内记录的长度解包。
+            val encodedLength = wrappedLengthOf(wrapped)
+            val encoded = AndroidKeystoreWrapper(spaceId)
+                .unwrapSized(wrapped.copyOfRange(4, wrapped.size), spaceId, encodedLength)
+            try {
+                val privateKey =
+                    io.daytrace.app.sync.SyncKeyLifecycle.decodePrivateKey(encoded)
+                val publicKey = io.daytrace.app.sync.SyncKeyLifecycle
+                    .decodePublicKey(publicFile.readText().trim())
+                return java.security.KeyPair(publicKey, privateKey)
+            } finally {
+                SyncCrypto.wipe(encoded)
+            }
+        }
+        val keyPair = io.daytrace.app.sync.SyncKeyLifecycle.generateDeviceKeyPair()
+        val encoded = io.daytrace.app.sync.SyncKeyLifecycle
+            .encodePrivateKey(keyPair.private)
+        try {
+            storeWrappedSized(privateFile, spaceId, encoded)
+            writeTextAtomic(
+                publicFile,
+                io.daytrace.app.sync.SyncKeyLifecycle.encodePublicKey(keyPair.public)
+            )
+        } finally {
+            SyncCrypto.wipe(encoded)
+        }
+        return keyPair
+    }
+
+    /** 退出空间：删除全部密钥文件与 Keystore 包装密钥，不可恢复。 */
     fun forgetSpace(spaceId: String) {
-        wrappedFile(spaceId).delete()
+        listOf(
+            wrappedFile(spaceId), previousWrappedFile(spaceId), epochFile(spaceId),
+            rotationWrappedFile(spaceId), rotationEpochFile(spaceId),
+            devicePrivateFile(spaceId), devicePublicFile(spaceId)
+        ).forEach { it.delete() }
         runCatching { AndroidKeystoreWrapper(spaceId).deleteKey() }
     }
 
-    private fun storeWrapped(spaceId: String, dataKey: ByteArray) {
+    private fun storeWrapped(spaceId: String, dataKey: ByteArray) =
+        storeWrappedTo(wrappedFile(spaceId), spaceId, dataKey)
+
+    private fun storeWrappedTo(target: File, spaceId: String, secret: ByteArray) {
         check(dir.mkdirs() || dir.isDirectory) { "无法创建同步密钥目录" }
-        val wrapped = AndroidKeystoreWrapper(spaceId).wrap(dataKey, spaceId)
-        val target = wrappedFile(spaceId)
+        val wrapped = AndroidKeystoreWrapper(spaceId).wrap(secret, spaceId)
+        writeBytesAtomic(target, wrapped)
+    }
+
+    /**
+     * 包装任意长度秘密：文件头 4 字节大端记录明文长度，
+     * 解包时据此校验（见 [wrappedLengthOf]）。
+     */
+    private fun storeWrappedSized(target: File, spaceId: String, secret: ByteArray) {
+        check(dir.mkdirs() || dir.isDirectory) { "无法创建同步密钥目录" }
+        val wrapped = AndroidKeystoreWrapper(spaceId).wrap(secret, spaceId)
+        val out = ByteArray(4 + wrapped.size)
+        out[0] = (secret.size ushr 24).toByte()
+        out[1] = (secret.size ushr 16).toByte()
+        out[2] = (secret.size ushr 8).toByte()
+        out[3] = secret.size.toByte()
+        wrapped.copyInto(out, 4)
+        writeBytesAtomic(target, out)
+    }
+
+    private fun wrappedLengthOf(fileBytes: ByteArray): Int {
+        if (fileBytes.size < 5) {
+            throw SyncException.Permanent("设备私钥文件异常，已暂停同步")
+        }
+        val length = ((fileBytes[0].toInt() and 0xff) shl 24) or
+            ((fileBytes[1].toInt() and 0xff) shl 16) or
+            ((fileBytes[2].toInt() and 0xff) shl 8) or
+            (fileBytes[3].toInt() and 0xff)
+        if (length !in 1..4096) {
+            throw SyncException.Permanent("设备私钥文件异常，已暂停同步")
+        }
+        return length
+    }
+
+    private fun writeBytesAtomic(target: File, bytes: ByteArray) {
+        check(dir.mkdirs() || dir.isDirectory) { "无法创建同步密钥目录" }
         val tmp = File(dir, ".tmp-" + UUID.randomUUID())
         try {
             FileOutputStream(tmp).use { out ->
-                out.write(wrapped)
+                out.write(bytes)
                 out.flush()
                 out.fd.sync()
             }
@@ -299,6 +555,12 @@ internal class SyncSpaceKeys(context: Context) {
             tmp.delete()
         }
     }
+
+    private fun writeTextAtomic(target: File, text: String) =
+        writeBytesAtomic(target, text.toByteArray(Charsets.UTF_8))
+
+    private fun copyFileAtomic(source: File, target: File) =
+        writeBytesAtomic(target, source.readBytes())
 
     companion object {
         /** 生成随机空间 ID（与 [createSpace] 同格式，供测试与加入流程）。 */

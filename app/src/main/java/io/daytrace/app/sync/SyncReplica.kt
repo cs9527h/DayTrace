@@ -436,6 +436,73 @@ class SyncReplica private constructor(
         return resolveConflict(entityId, chosen.payload, wallTimeEpochMilli)
     }
 
+    /**
+     * 草稿保存冲突落盘：判定为 [DraftSaveDecision.CONFLICT] 时把草稿
+     * 作为一个版本并入冲突记录（双方保留、主版本不被草稿覆盖），
+     * 返回冲突；其余判定不改状态、返回 null，调用方按判定走正常
+     * 保存/清草稿。当前实体不存在但有已回收墓碑时以墓碑为一方；
+     * 两者皆无时以墓碑占位记录为一方（删除与草稿编辑相遇）。
+     */
+    @Synchronized
+    fun recordDraftConflict(
+        entityId: String,
+        kind: EntityKind,
+        base: DraftBaseState,
+        draftPayload: SyncPayload,
+        wallTimeEpochMilli: Long = System.currentTimeMillis()
+    ): SyncConflict? {
+        val current = entities[entityId] ?: collectedTombstones[entityId]
+        val decision = decideDraftSave(
+            base, current, draftPayload,
+            conflictMap[entityId]?.versions ?: emptyList()
+        )
+        if (decision != DraftSaveDecision.CONFLICT) return null
+        val capturedBase = (base as? DraftBaseState.Captured)?.base
+        val draft = draftVersionRecord(
+            entityId, kind, capturedBase, draftPayload,
+            deviceId, "draft-" + UUID.randomUUID(), wallTimeEpochMilli
+        )
+        val otherSide = current ?: VersionedRecord(
+            entityId = entityId,
+            kind = kind,
+            vector = capturedBase?.vector ?: VersionVector.EMPTY,
+            payload = null,
+            lastChangeId = "draft-base-deleted",
+            lastDeviceId = deviceId,
+            wallTimeEpochMilli = wallTimeEpochMilli
+        )
+        val merged = mergeDraftConflict(conflictMap[entityId], otherSide, draft)
+        conflictMap[entityId] = merged
+        // 主版本呈现与远端冲突一致：删除暂停、呈现编辑一方；
+        // 其余保持原主版本（远端新版本），草稿不覆盖。
+        entities[entityId] = pickPrimary(entities[entityId], merged.versions)
+        persist()
+        return merged
+    }
+
+    /**
+     * 修剪已处理集合（索引检查点压缩后调用）：移除已进入检查点且
+     * 拉取游标已越过的变更 ID 的已应用/已见/摘要登记，控制集合
+     * 随历史无限增长。安全性：这些变更不再出现在索引头中，检查点
+     * 对象由摘要锚定；即使旧变更被重投，实体版本向量支配判定会
+     * 把它判为过时，墓碑另有注册表拦截，不会复活。冲突版本与
+     * outbox 中的变更永不修剪。
+     */
+    @Synchronized
+    fun pruneProcessed(changeIds: Collection<String>) {
+        val protectedIds = outboxChanges.map { it.changeId }.toSet()
+        val removable = changeIds.filter { it !in protectedIds }
+        if (removable.isEmpty()) return
+        var changed = false
+        removable.forEach { changeId ->
+            if (appliedChangeIds.remove(changeId)) changed = true
+            if (seenChangeIds.remove(changeId)) changed = true
+            if (appliedDigests.remove(changeId) != null) changed = true
+            if (remoteDigests.remove(changeId) != null) changed = true
+        }
+        if (changed) persist()
+    }
+
     // ---- 查询 ----
 
     /** 某实体的当前主版本，不存在返回 null。冲突中返回呈现用主版本，全部版本见 [conflict]。 */
@@ -741,6 +808,43 @@ class SyncReplica private constructor(
     @Synchronized
     fun blobHashes(): Set<String> =
         backend?.blobHashes() ?: memoryBlobs.keys.toSortedSet()
+
+    /** 附件本体大小（字节），不存在返回 null；大附件判定用，不载入本体。 */
+    @Synchronized
+    fun blobSize(hash: String): Long? {
+        require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        return backend?.blobSize(hash) ?: memoryBlobs[hash]?.size?.toLong()
+    }
+
+    /**
+     * 流式打开附件本体（大附件分片加密路径），不存在返回 null。
+     * 调用方负责关闭流并边读边校验哈希。
+     */
+    @Synchronized
+    fun openBlobStream(hash: String): java.io.InputStream? {
+        require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        return backend?.openBlobStream(hash)
+            ?: memoryBlobs[hash]?.copyOf()?.inputStream()
+    }
+
+    /**
+     * 流式存入附件本体并校验哈希（大附件下载路径）：哈希不符抛
+     * [SyncException.Integrity] 且不留半成品。
+     */
+    @Synchronized
+    fun putBlobStream(input: java.io.InputStream, expectedHash: String): String {
+        require(isSha256Hex(expectedHash)) { "blob 哈希非法: $expectedHash" }
+        val store = backend
+        if (store != null) return store.putBlobStream(input, expectedHash)
+        val bytes = input.readBytes()
+        if (sha256Hex(bytes) != expectedHash) {
+            throw SyncException.Integrity("附件流哈希不符，已丢弃不入本地: $expectedHash")
+        }
+        if (!memoryBlobs.containsKey(expectedHash)) {
+            memoryBlobs[expectedHash] = bytes
+        }
+        return expectedHash
+    }
 
     // ---- 持久化 ----
 

@@ -1,7 +1,6 @@
 package io.daytrace.app
 
 import android.content.Context
-import androidx.core.net.toUri
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -29,10 +28,16 @@ import java.util.concurrent.TimeUnit
  *   （6 小时，WorkManager 最小周期约束内）、启动时检查待同步队列；
  * - 失败指数退避由 WorkManager 承担（起始 1 分钟，上限系统决定），
  *   永久/完整性失败不重试、记录错误等待用户处理；
- * - 仅 Wi-Fi 选项映射为 UNMETERED 约束（本地目录本身不联网，
- *   该约束为后续联网渠道预留，开启后本地同步也会等非计量网络）；
+ * - 仅 Wi-Fi 选项映射为 UNMETERED 约束（联网渠道适用；本地目录
+ *   本身不联网，开启后本地同步也会等非计量网络）；
  * - 不常驻、不轮询、不使用前台服务；停止同步取消全部相关任务；
  * - 同步在 IO 线程运行，不阻塞日记编辑与保存。
+ *
+ * 会话原则（第六阶段统一渠道）：按配置渠道构造适配器 → 会话前
+ * 能力探测（S3/WebDAV probeCapabilities、自建服务器兼容/会话核对）
+ * → 能力不足且未确认单写者降级则拒绝推送 → 轮换世代已推进时凭
+ * 设备私钥取新密钥 → 本机未登记则登记、已被撤销则停机 → 引擎同步
+ * （持当前+上一世代密钥）。凭据只从 Keystore 包装存储读取。
  */
 internal object SyncRunner {
 
@@ -43,35 +48,59 @@ internal object SyncRunner {
     suspend fun runOnce(context: Context): SyncReport? = withContext(Dispatchers.IO) {
         val config = SyncExperimentConfig(context)
         val spaceId = config.spaceId
-        val treeUri = config.treeUri
-        if (!config.enabled || spaceId == null || treeUri == null) return@withContext null
-        if (!config.singleWriterAcknowledged) {
-            throw SyncException.Capability(
-                "本地目录不支持可靠条件写，需确认单写者降级后才能推送"
-            )
-        }
+        if (!config.enabled || spaceId == null) return@withContext null
+        val channel = SyncChannel.fromId(config.channelId)
+        val params = SyncChannelParams.fromConfig(config)
         val store = Store.get(context)
         val status = store.syncStatus()
         if (!status.joined || status.spaceId != spaceId) {
             throw SyncException.Permanent("本机尚未加入该同步空间")
         }
+        val deviceId = status.deviceId
+            ?: throw SyncException.Permanent("本机同步设备身份缺失，已暂停同步")
         val keys = SyncSpaceKeys(context)
-        val dataKey = try {
+        var dataKey = try {
             keys.loadDataKey(spaceId)
         } catch (e: SyncException.Permanent) {
             config.pausedForKey = true
             config.lastError = e.message
             throw e
         }
+        var previousKey: ByteArray? = null
         try {
+            val credentials = SyncCredentialStore(context).load(spaceId, channel)
+            val adapter = SyncChannels.buildAdapter(
+                context, channel, params, credentials, spaceId, config.treeUri
+            )
+            val caps = SyncChannels.probe(channel, adapter)
+            SyncChannels.requireWritable(
+                caps,
+                SyncChannels.isSingleWriterAcknowledged(config, channel, params)
+            )
+            // 轮换已发布：凭设备私钥取新世代密钥并切换（旧钥降为上一世代）。
+            val adopted = SyncDeviceOperations.adoptRotationIfNeeded(
+                adapter, spaceId, deviceId, keys
+            )
+            if (adopted != null) {
+                SyncCrypto.wipe(dataKey)
+                dataKey = adopted
+            }
+            previousKey = keys.loadPreviousDataKey(spaceId)
+            SyncDeviceOperations.ensureRegistered(
+                adapter, spaceId, deviceId, keys, dataKey,
+                keys.keyEpoch(spaceId), previousKey
+            )
             val replica = store.openSyncReplica()
             val engine = SyncEngine(
                 replica = replica,
+                // 能力门禁已在上方按探测结果+单写者确认执行；
+                // 引擎侧不再重复拒绝已确认的降级渠道。
                 requireMultiDeviceSafety = false,
                 expectedSpaceId = spaceId,
-                dataKey = dataKey
+                dataKey = dataKey,
+                previousDataKey = previousKey,
+                keyEpoch = keys.keyEpoch(spaceId)
             )
-            val adapter = SafSyncAdapter(context, treeUri.toUri())
             val report = engine.sync(adapter)
             if (report.succeeded) {
                 config.lastSyncAt = System.currentTimeMillis()
@@ -83,9 +112,16 @@ internal object SyncRunner {
             report
         } catch (e: SyncException) {
             config.lastError = e.message
+            if (e is SyncException.Permanent &&
+                (e.message?.contains("密钥") == true ||
+                    e.message?.contains("撤销") == true)
+            ) {
+                config.pausedForKey = true
+            }
             throw e
         } finally {
             SyncCrypto.wipe(dataKey)
+            previousKey?.let { SyncCrypto.wipe(it) }
         }
     }
 }
