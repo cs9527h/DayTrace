@@ -1,13 +1,34 @@
 ---
-name: Bug report / 问题反馈
-about: Describe a reproducible problem with synthetic data
+name: 问题反馈
+about: 报告可复现的软件问题
+title: "[问题反馈] "
 labels: bug
 ---
 
-请只用虚构的日记和图片。不要提交真实备份、访问凭据、未脱敏日志或用户信息。安全问题请查看 SECURITY.md。
-Use only fictional content. For security issues, follow SECURITY.md.
+> 请只使用虚构日记和合成图片。不要上传真实备份、私人照片、密钥或未脱敏日志。安全漏洞请按 [安全说明](https://github.com/cs9527h/DayTrace/blob/main/SECURITY.md) 私下报告。
 
-* App version, Android version, architecture, screen size
-* Steps to reproduce
-* Expected and actual behavior
-* Can it be reproduced on a clean test device?
+## 使用环境
+
+- 应用版本：
+- 安装来源或构建提交：
+- Android 版本：
+- 设备型号与架构：
+- 主题、字号、输入法（如相关）：
+
+## 复现步骤
+
+1.
+2.
+3.
+
+## 预期结果
+
+## 实际结果
+
+## 发生频率与影响
+
+是否影响已保存的日记、图片、草稿或备份？能否在空白测试设备上复现？
+
+## 截图或脱敏日志（可选）
+
+- [ ] 已检查是否存在重复问题，并移除所有私人信息。

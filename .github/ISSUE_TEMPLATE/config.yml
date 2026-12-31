@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "安全漏洞"
+    url: https://github.com/cs9527h/DayTrace/blob/main/SECURITY.md
+    about: "请按安全说明私下报告，勿在公开问题中披露漏洞或私人数据。"
+  - name: "已知限制"
+    url: https://github.com/cs9527h/DayTrace/blob/main/docs/KNOWN_ISSUES.md
+    about: "反馈前可查看当前候选版已知限制。"

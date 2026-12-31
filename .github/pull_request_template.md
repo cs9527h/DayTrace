@@ -1,9 +1,18 @@
-## User impact
+## 用户影响
 
-## Verification
-- [ ] Unit tests, lint and Android tests run. Include versions and any gaps.
-- [ ] Migrations and restore preserve previously stored diaries and media.
-- [ ] New permissions, outbound requests and license obligations documented.
-- [ ] Screenshots and fixtures use synthetic data only.
+## 改动范围
 
-## Recovery or rollback
+## 验证
+
+- [ ] 相关单元测试、Lint 和构建通过；附结果链接或解释缺口。
+- [ ] 界面改动附实际运行截图或录屏，标注构建提交，使用合成数据。
+- [ ] 完成相关 Android 8 及较新系统检查，或说明尚未验证的场景。
+- [ ] 保留既有日记、图片、草稿、备份恢复行为，或提供迁移验证证据。
+- [ ] 说明新增依赖、权限、许可义务与隐私影响。
+- [ ] 未提交密钥、签名材料、私人日记或参考产品素材。
+
+不适用项请在正文说明原因。
+
+## 恢复与回退
+
+## 关联问题

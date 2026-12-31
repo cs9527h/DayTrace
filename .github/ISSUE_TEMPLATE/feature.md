@@ -1,9 +1,22 @@
 ---
-name: Suggestion / 功能建议
-about: Make everyday recording simpler and safer
+name: 功能建议
+about: 提出日常记录体验与功能的改进建议
+title: "[功能建议] "
 labels: enhancement
 ---
 
-* Which part of keeping a private diary feels difficult?
-* How would this change affect the open, add, write and save flow?
-* What should happen offline and during backup or restore?
+## 当前痛点
+
+希望完成什么操作，遇到了什么不便？
+
+## 改进建议
+
+描述期望的交互或界面，可附自行制作的示意图。
+
+## 其他方案（可选）
+
+## 影响范围
+
+是否影响快捷记录、离线使用、无障碍、性能或备份恢复？
+
+- [ ] 已检查是否存在重复建议，并移除示例中的私人信息。
