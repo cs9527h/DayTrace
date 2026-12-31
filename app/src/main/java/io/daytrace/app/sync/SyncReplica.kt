@@ -1,13 +1,6 @@
 package io.daytrace.app.sync
 
 import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
-import java.nio.charset.StandardCharsets
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.util.Base64
 import java.util.UUID
 
 /** 远端变更应用到本地副本的结果。 */
@@ -26,67 +19,86 @@ enum class ApplyOutcome {
 }
 
 /**
- * 本地同步副本：一台设备眼中的全部同步状态。
+ * 本地同步状态机：一台设备眼中的全部同步状态（实体版本、冲突、outbox、
+ * 已应用/已见集合、墓碑确认与注册表、空间绑定、锚点、恢复日志、游标）。
  *
- * 持有实体当前版本、冲突（双版本保留）、已应用/已见变更集合（拉取游标）、
- * 离线发件箱 outbox、墓碑确认记录与附件 blob 本地存储。
+ * 本类只是状态机视图，不拥有持久化事实源：状态经 [ReplicaBackend] 落盘。
+ * - 业务接入时后端是 Store 的 SQLite 事务存储，实体主版本载荷由业务表
+ *   （records/stamps/appearance_kv）重建，sync 表只存版本信息/队列/冲突/
+ *   墓碑/游标，不再保存一份与业务重复的实体副本（消除双事实源）；
+ * - 测试/演练可用目录文件后端（[open]）或纯内存（[inMemory]）。
  *
- * 持久化（directory 非空时）：全量快照写临时文件、fsync、原子 rename 覆盖，
- * 快照末行带 SHA-256 校验行；加载时校验失败抛 [SyncException.Integrity]
- * 且绝不覆盖原文件——损坏时拒绝加载而不是用空库顶替。blob 以内容哈希为
- * 文件名存放在 directory/blobs/ 下，单独原子写入。
+ * 业务写入路径采用 copy-on-write：由存储重建状态机构造本对象、变更、
+ * 再把 [exportState] 与业务写入放进同一事务提交；提交失败即丢弃本对象，
+ * 内存状态永不领先于已提交的存储状态。引擎长驻使用时每次状态变更经
+ * 后端同步落盘，落盘失败抛错且调用方须重建状态机后再重试。
  *
- * 全部公开方法线程安全（内部串行）。directory 为 null 时为纯内存副本，
- * 供测试与演练使用，进程结束即消失。
- *
- * @param directory 副本持久化目录，null 表示纯内存。
- * @param deviceId 指定设备 ID；持久化副本已存在时必须与已存 ID 一致，
- *   为 null 时沿用已存 ID，新建时随机生成并持久化。设备 ID 只区分变更来源
- *   与墓碑确认，不采集任何硬件指纹。
+ * 全部公开方法线程安全（内部串行）。
  */
-class SyncReplica(
-    private val directory: File? = null,
-    deviceId: String? = null
+class SyncReplica private constructor(
+    initial: ReplicaState,
+    private val backend: ReplicaBackend?
 ) {
 
-    /** 本设备 ID，首次创建时生成并持久化，之后恒定。 */
-    val deviceId: String
+    /** 本设备 ID，首次创建时生成并持久化，之后恒定。只区分变更来源，不采集硬件指纹。 */
+    val deviceId: String = initial.deviceId
 
-    private val entities = sortedMapOf<String, VersionedRecord>()
-    private val conflictMap = sortedMapOf<String, SyncConflict>()
-    private val appliedChangeIds = sortedSetOf<String>()
-    private val seenChangeIds = sortedSetOf<String>()
-    private val outboxChanges = mutableListOf<SyncChange>()
-    private val tombstoneAcks = sortedMapOf<String, MutableSet<String>>()
+    private val entities = sortedMapOf<String, VersionedRecord>().apply { putAll(initial.entities) }
+    private val conflictMap = sortedMapOf<String, SyncConflict>().apply { putAll(initial.conflicts) }
+    private val appliedChangeIds = sortedSetOf<String>().apply { addAll(initial.appliedChangeIds) }
+    private val seenChangeIds = sortedSetOf<String>().apply { addAll(initial.seenChangeIds) }
+    private val outboxChanges = mutableListOf<SyncChange>().apply { addAll(initial.outbox) }
+    private val tombstoneAcks = sortedMapOf<String, MutableSet<String>>().apply {
+        initial.tombstoneAcks.forEach { (entityId, devices) -> put(entityId, devices.toSortedSet()) }
+    }
     private val memoryBlobs = sortedMapOf<String, ByteArray>()
 
-    init {
-        val stateFile = directory?.let { File(it, STATE_FILE) }
-        if (stateFile != null && stateFile.isFile) {
-            val loaded = loadSnapshot(stateFile)
-            if (deviceId != null && deviceId != loaded.deviceId) {
-                throw IllegalArgumentException(
-                    "deviceId 与已持久化副本不一致，重置设备身份须新建副本目录"
-                )
-            }
-            this.deviceId = loaded.deviceId
-            entities.putAll(loaded.entities)
-            conflictMap.putAll(loaded.conflicts)
-            appliedChangeIds.addAll(loaded.applied)
-            seenChangeIds.addAll(loaded.seen)
-            outboxChanges.addAll(loaded.outbox)
-            loaded.acks.forEach { (entityId, devices) ->
-                tombstoneAcks[entityId] = devices.toSortedSet()
-            }
-        } else {
-            require(deviceId == null || deviceId.isNotBlank()) { "deviceId 不得为空" }
-            this.deviceId = deviceId ?: UUID.randomUUID().toString()
-            if (directory != null) {
-                directory.mkdirs()
-                persist()
-            }
-        }
+    // 同步空间绑定与防回滚锚点：首次验证远端空间后持久化，之后空间
+    // 不匹配/索引回滚一律拒绝（见 SyncEngine 预检）。
+    private var boundSpaceId: String? = initial.boundSpaceId
+    private var indexAnchor: IndexAnchor? = initial.indexAnchor
+
+    // 已应用变更的规范明文摘要与远端对象摘要：同 changeId 异内容
+    // （本地重投或索引条目摘要变化）按完整性失败处理，绝不静默跳过。
+    private val appliedDigests = sortedMapOf<String, String>().apply { putAll(initial.appliedDigests) }
+    private val remoteDigests = sortedMapOf<String, String>().apply { putAll(initial.remoteDigests) }
+
+    // 未完成上传/提交日志：崩溃与响应丢失后据此恢复确认（见 SyncIndex.kt）。
+    private val preparedObjects = sortedMapOf<String, PreparedObject>().apply { putAll(initial.preparedObjects) }
+    private var pendingCommitState: PendingCommit? = initial.pendingCommit
+    private val pendingObjectDeletions = sortedSetOf<String>().apply { addAll(initial.pendingObjectDeletions) }
+
+    // 已回收墓碑注册表：实体记录可回收，但删除事实（向量）永久保留，
+    // 旧设备/旧备份重现的旧记录不得复活（见 applyRemote/applyCollectedTombstone）。
+    private val collectedTombstones = sortedMapOf<String, VersionedRecord>().apply {
+        putAll(initial.collectedTombstones)
     }
+
+    // 拉取分页游标：已处理到的索引世代与条目序号。
+    private var pullCursorGeneration: Long = initial.pullCursorGeneration
+    private var pullCursorSeq: Long = initial.pullCursorSeq
+
+    /** 导出当前全部状态（业务层同事务落盘用）；返回的集合均为副本。 */
+    @Synchronized
+    fun exportState(): ReplicaState = ReplicaState(
+        deviceId = deviceId,
+        entities = entities.toMap(),
+        conflicts = conflictMap.toMap(),
+        appliedChangeIds = appliedChangeIds.toSet(),
+        seenChangeIds = seenChangeIds.toSet(),
+        outbox = outboxChanges.toList(),
+        tombstoneAcks = tombstoneAcks.mapValues { it.value.toSet() },
+        boundSpaceId = boundSpaceId,
+        indexAnchor = indexAnchor,
+        appliedDigests = appliedDigests.toMap(),
+        remoteDigests = remoteDigests.toMap(),
+        preparedObjects = preparedObjects.toMap(),
+        pendingCommit = pendingCommitState,
+        pendingObjectDeletions = pendingObjectDeletions.toSet(),
+        collectedTombstones = collectedTombstones.toMap(),
+        pullCursorGeneration = pullCursorGeneration,
+        pullCursorSeq = pullCursorSeq
+    )
 
     // ---- 本地变更 ----
 
@@ -152,6 +164,9 @@ class SyncReplica(
         require(existing == null || existing.kind == kind) { "实体种类不可变更: $entityId" }
         var base = existing?.vector ?: VersionVector.EMPTY
         conflictMap[entityId]?.versions?.forEach { base = base.merge(it.vector) }
+        // 已回收墓碑的向量必须并入父版本：删除后重建是因果上更新的
+        // 新版本，而不是与墓碑并发的旧记录复活。
+        collectedTombstones[entityId]?.let { base = base.merge(it.vector) }
         val change = SyncChange(
             changeId = UUID.randomUUID().toString(),
             entityId = entityId,
@@ -169,8 +184,11 @@ class SyncReplica(
         } else {
             tombstoneAcks.remove(entityId)
         }
+        // 新向量已覆盖已回收墓碑，注册记录使命完成。
+        collectedTombstones.remove(entityId)
         appliedChangeIds += change.changeId
         seenChangeIds += change.changeId
+        appliedDigests[change.changeId] = canonicalDigest(change)
         outboxChanges += change
         persist()
         return change
@@ -197,14 +215,60 @@ class SyncReplica(
                     "${SyncChange.CURRENT_PROTOCOL_VERSION}，暂停拉取并提示升级"
             )
         }
+        val digest = canonicalDigest(change)
         if (change.changeId in appliedChangeIds) {
+            val known = appliedDigests[change.changeId]
+            if (known != null && known != digest) {
+                // 同一变更 ID 出现不同内容：远端对象被替换或 ID 碰撞，
+                // 按完整性失败隔离，绝不按重复投递静默跳过。
+                throw SyncException.Integrity(
+                    "同一变更 ID 内容不一致，已隔离: ${change.changeId}"
+                )
+            }
+            if (known == null) appliedDigests[change.changeId] = digest
             seenChangeIds += change.changeId
             persist()
             return ApplyOutcome.DUPLICATE
         }
         val existing = entities[change.entityId]
-        require(existing == null || existing.kind == change.kind) {
-            "远端变更实体种类与本地不一致: ${change.entityId}"
+        if (existing != null && existing.kind != change.kind) {
+            throw SyncException.Integrity(
+                "远端变更实体种类与本地不一致: ${change.entityId}"
+            )
+        }
+        // 已回收墓碑门禁：旧记录重现不得复活。被墓碑向量覆盖的旧
+        // 版本判过时；与墓碑并发的编辑（作者未见删除）保留为冲突
+        // 待用户确认；支配墓碑的版本是删除后重建，正常应用。
+        val collected = collectedTombstones[change.entityId]
+        if (collected != null && existing == null && !conflictMap.containsKey(change.entityId)) {
+            when {
+                collected.vector.covers(change.vector) -> {
+                    appliedChangeIds += change.changeId
+                    seenChangeIds += change.changeId
+                    appliedDigests[change.changeId] = digest
+                    persist()
+                    return ApplyOutcome.STALE
+                }
+                change.vector.dominates(collected.vector) -> {
+                    collectedTombstones.remove(change.entityId)
+                }
+                else -> {
+                    val incoming = VersionedRecord.fromChange(change)
+                    conflictMap[change.entityId] = SyncConflict(
+                        entityId = change.entityId,
+                        kind = change.kind,
+                        local = collected,
+                        remote = incoming
+                    )
+                    // 删除暂停：主版本呈现编辑一方，文字不丢。
+                    entities[change.entityId] = incoming
+                    appliedChangeIds += change.changeId
+                    seenChangeIds += change.changeId
+                    appliedDigests[change.changeId] = digest
+                    persist()
+                    return ApplyOutcome.CONFLICT
+                }
+            }
         }
         val incoming = VersionedRecord.fromChange(change)
         val conflict = conflictMap[change.entityId]
@@ -255,9 +319,82 @@ class SyncReplica(
         }
         appliedChangeIds += change.changeId
         seenChangeIds += change.changeId
+        appliedDigests[change.changeId] = digest
         persist()
         return outcome
     }
+
+    /** 变更的规范明文摘要：确定性编码的 SHA-256，同 ID 异内容判定依据。 */
+    fun canonicalDigest(change: SyncChange): String =
+        sha256Hex(SyncCodec.encodeChange(change))
+
+    /**
+     * 应用一条已回收墓碑注册记录（来自远端索引或本地回收传播）：
+     * - 本地无实体：只登记删除事实，不造记录，旧版本重现时拦截；
+     * - 本地版本被墓碑覆盖：收敛为墓碑（旧副本不复活）；
+     * - 本地版本支配墓碑：删除后重建，注册记录过时，忽略；
+     * - 与本地并发：保留编辑与墓碑进入冲突，删除暂停待用户确认。
+     */
+    @Synchronized
+    fun applyCollectedTombstone(record: VersionedRecord): ApplyOutcome {
+        require(record.isTombstone) { "注册记录必须是墓碑" }
+        val existingCollected = collectedTombstones[record.entityId]
+        if (existingCollected != null && existingCollected.vector.covers(record.vector)) {
+            return ApplyOutcome.DUPLICATE
+        }
+        val existing = entities[record.entityId]
+        val conflict = conflictMap[record.entityId]
+        val versions = conflict?.versions ?: listOfNotNull(existing)
+        val outcome: ApplyOutcome
+        when {
+            versions.isEmpty() -> {
+                collectedTombstones[record.entityId] = record
+                outcome = ApplyOutcome.APPLIED
+            }
+            versions.any { it.vector.dominates(record.vector) } -> {
+                outcome = ApplyOutcome.STALE
+            }
+            versions.all { record.vector.covers(it.vector) } -> {
+                entities[record.entityId] = record
+                conflictMap.remove(record.entityId)
+                collectedTombstones[record.entityId] = record
+                tombstoneAcks.getOrPut(record.entityId) { sortedSetOf() } += deviceId
+                outcome = ApplyOutcome.APPLIED
+            }
+            versions.any { it.vector == record.vector && it.isTombstone } -> {
+                collectedTombstones[record.entityId] = record
+                outcome = ApplyOutcome.DUPLICATE
+            }
+            else -> {
+                val updated = if (conflict == null) {
+                    SyncConflict(
+                        entityId = record.entityId,
+                        kind = record.kind,
+                        local = versions.single(),
+                        remote = record
+                    )
+                } else {
+                    conflict.copy(extraVersions = conflict.extraVersions + record)
+                }
+                conflictMap[record.entityId] = updated
+                entities[record.entityId] = pickPrimary(existing, updated.versions)
+                collectedTombstones[record.entityId] = record
+                outcome = ApplyOutcome.CONFLICT
+            }
+        }
+        if (outcome != ApplyOutcome.STALE) persist()
+        return outcome
+    }
+
+    /** 全部已回收墓碑注册记录。 */
+    @Synchronized
+    fun collectedTombstoneRecords(): List<VersionedRecord> =
+        collectedTombstones.values.toList()
+
+    /** 某实体的已回收墓碑注册记录，不存在返回 null。 */
+    @Synchronized
+    fun collectedTombstone(entityId: String): VersionedRecord? =
+        collectedTombstones[entityId]
 
     /**
      * 主版本选择：删除与并发编辑相遇时呈现修改一方（暂停删除）；
@@ -350,6 +487,7 @@ class SyncReplica(
             conflict.versions.forEach { devices += it.vector.entries.keys }
         }
         tombstoneAcks.values.forEach { devices += it }
+        collectedTombstones.values.forEach { devices += it.vector.entries.keys }
         return devices
     }
 
@@ -367,6 +505,134 @@ class SyncReplica(
     @Synchronized
     fun markSeen(changeIds: Collection<String>) {
         if (seenChangeIds.addAll(changeIds)) persist()
+    }
+
+    // ---- 空间绑定、锚点与恢复日志（引擎预检/提交用） ----
+
+    /** 本机已绑定的同步空间 ID，未绑定返回 null（新设备首次信任前）。 */
+    @Synchronized
+    fun boundSpaceId(): String? = boundSpaceId
+
+    /**
+     * 绑定同步空间：首次验证远端空间身份后调用并持久化。
+     * 已绑定其他空间时抛 [SyncException.Permanent]，拒绝向错误空间写入。
+     */
+    @Synchronized
+    fun bindSpace(spaceId: String) {
+        require(spaceId.isNotBlank()) { "spaceId 不得为空" }
+        val current = boundSpaceId
+        if (current == spaceId) return
+        if (current != null) {
+            throw SyncException.Permanent(
+                "本机已绑定其他同步空间，拒绝向不匹配的空间同步"
+            )
+        }
+        boundSpaceId = spaceId
+        persist()
+    }
+
+    /** 本地防回滚锚点，未建立返回 null（新设备首次信任边界）。 */
+    @Synchronized
+    fun indexAnchor(): IndexAnchor? = indexAnchor
+
+    /** 更新防回滚锚点（只在索引完整验证通过后调用）并持久化。 */
+    @Synchronized
+    fun updateIndexAnchor(anchor: IndexAnchor) {
+        val current = indexAnchor
+        if (current != null && anchor.generation < current.generation) {
+            throw SyncException.Integrity("锚点世代不得倒退")
+        }
+        indexAnchor = anchor
+        persist()
+    }
+
+    /** 某变更已登记的远端对象摘要，未登记返回 null。 */
+    @Synchronized
+    fun remoteDigest(changeId: String): String? = remoteDigests[changeId]
+
+    /** 登记变更的远端对象摘要；与已登记不一致抛完整性失败。 */
+    @Synchronized
+    fun recordRemoteDigest(changeId: String, digest: String) {
+        val known = remoteDigests[changeId]
+        if (known != null && known != digest) {
+            throw SyncException.Integrity(
+                "同一变更 ID 远端对象摘要不一致，已隔离: $changeId"
+            )
+        }
+        if (known == null) {
+            remoteDigests[changeId] = digest
+            persist()
+        }
+    }
+
+    /** 上传尝试前登记已准备对象身份（键+摘要）并持久化。 */
+    @Synchronized
+    fun journalPrepared(prepared: PreparedObject) {
+        preparedObjects[prepared.key] = prepared
+        persist()
+    }
+
+    /** 某键的已准备对象日志，不存在返回 null。 */
+    @Synchronized
+    fun preparedObject(key: String): PreparedObject? = preparedObjects[key]
+
+    /** 全部已准备对象日志。 */
+    @Synchronized
+    fun preparedObjects(): List<PreparedObject> = preparedObjects.values.toList()
+
+    /** 对象已确认提交后清除其准备日志。 */
+    @Synchronized
+    fun clearPrepared(keys: Collection<String>) {
+        if (preparedObjects.keys.removeAll(keys.toSet())) persist()
+    }
+
+    /** 索引 CAS 尝试前登记未完成提交并持久化。 */
+    @Synchronized
+    fun journalPendingCommit(commit: PendingCommit) {
+        pendingCommitState = commit
+        persist()
+    }
+
+    /** 未完成索引提交日志，不存在返回 null。 */
+    @Synchronized
+    fun pendingCommit(): PendingCommit? = pendingCommitState
+
+    /** 提交已确认（变更已在远端索引中）后清除日志。 */
+    @Synchronized
+    fun clearPendingCommit() {
+        if (pendingCommitState != null) {
+            pendingCommitState = null
+            persist()
+        }
+    }
+
+    /** 登记待删除的远端对象键（墓碑回收删对象前），崩溃后可续删。 */
+    @Synchronized
+    fun journalObjectDeletions(keys: Collection<String>) {
+        if (pendingObjectDeletions.addAll(keys)) persist()
+    }
+
+    /** 待删除远端对象键集合。 */
+    @Synchronized
+    fun pendingObjectDeletions(): Set<String> = pendingObjectDeletions.toSet()
+
+    /** 对象已删除后清除待删登记。 */
+    @Synchronized
+    fun clearObjectDeletions(keys: Collection<String>) {
+        if (pendingObjectDeletions.removeAll(keys.toSet())) persist()
+    }
+
+    /** 拉取分页游标（索引世代, 已处理条目序号）。 */
+    @Synchronized
+    fun pullCursor(): Pair<Long, Long> = pullCursorGeneration to pullCursorSeq
+
+    /** 推进拉取分页游标并持久化；世代变化时序号从新世代重新起算。 */
+    @Synchronized
+    fun recordPullCursor(generation: Long, seq: Long) {
+        if (generation == pullCursorGeneration && seq <= pullCursorSeq) return
+        pullCursorGeneration = generation
+        pullCursorSeq = seq
+        persist()
     }
 
     // ---- 墓碑回收 ----
@@ -408,7 +674,8 @@ class SyncReplica(
 
     /**
      * 回收全部满足 [canCollectTombstone] 的墓碑，返回被回收的实体 ID。
-     * 已应用/已见集合保留，旧变更重拉仍判重复，不会让已删记录复活。
+     * 已应用/已见集合与墓碑注册表保留，旧变更重拉仍判重复、
+     * 旧设备新编辑与墓碑并发进冲突，不会让已删记录静默复活。
      */
     @Synchronized
     fun collectTombstones(
@@ -420,9 +687,11 @@ class SyncReplica(
             canCollectTombstone(it, knownDeviceIds, nowEpochMilli, retentionMillis)
         }
         if (collectable.isEmpty()) return emptyList()
-        collectable.forEach {
-            entities.remove(it)
-            tombstoneAcks.remove(it)
+        collectable.forEach { entityId ->
+            // 记录本体回收，但删除事实移入注册表永久保留：
+            // 旧设备/旧备份重现的旧版本仍被拦截，不会复活。
+            entities.remove(entityId)?.let { collectedTombstones[entityId] = it }
+            tombstoneAcks.remove(entityId)
         }
         persist()
         return collectable
@@ -432,19 +701,17 @@ class SyncReplica(
 
     /**
      * 存入附件本体，返回其 SHA-256 哈希（内容寻址，重复存入幂等）。
-     * 条目载荷引用哈希，引擎推送时先传 blob 再传变更。
+     * 条目载荷引用哈希，引擎推送时先传 blob 再传变更。业务后端把本体
+     * 暂存于同步暂存区，应用变更时再物化为业务照片文件。
      */
     @Synchronized
     fun putBlob(bytes: ByteArray): String {
         val hash = sha256Hex(bytes)
-        if (directory == null) {
+        val store = backend
+        if (store == null) {
             if (!memoryBlobs.containsKey(hash)) memoryBlobs[hash] = bytes.copyOf()
         } else {
-            val target = blobFile(hash)
-            if (!target.isFile) {
-                target.parentFile?.mkdirs()
-                atomicWriteFile(target, bytes)
-            }
+            store.putBlob(bytes)
         }
         return hash
     }
@@ -453,7 +720,7 @@ class SyncReplica(
     @Synchronized
     fun hasBlob(hash: String): Boolean {
         require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
-        return if (directory == null) memoryBlobs.containsKey(hash) else blobFile(hash).isFile
+        return backend?.hasBlob(hash) ?: memoryBlobs.containsKey(hash)
     }
 
     /**
@@ -463,17 +730,7 @@ class SyncReplica(
     @Synchronized
     fun getBlob(hash: String): ByteArray? {
         require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
-        val bytes = if (directory == null) {
-            memoryBlobs[hash]?.copyOf() ?: return null
-        } else {
-            val file = blobFile(hash)
-            if (!file.isFile) return null
-            try {
-                file.readBytes()
-            } catch (e: IOException) {
-                throw SyncException.Transient("读取本地附件失败: $hash", e)
-            }
-        }
+        val bytes = backend?.getBlob(hash) ?: memoryBlobs[hash]?.copyOf() ?: return null
         if (sha256Hex(bytes) != hash) {
             throw SyncException.Integrity("本地附件哈希不符，已损坏: $hash")
         }
@@ -482,174 +739,14 @@ class SyncReplica(
 
     /** 本地全部附件哈希。 */
     @Synchronized
-    fun blobHashes(): Set<String> {
-        if (directory == null) return memoryBlobs.keys.toSet()
-        val dir = File(directory, BLOB_DIR)
-        if (!dir.isDirectory) return emptySet()
-        return dir.listFiles()
-            ?.filter { it.isFile && isSha256Hex(it.name) }
-            ?.map { it.name }
-            ?.toSortedSet()
-            ?: emptySet()
-    }
-
-    private fun blobFile(hash: String): File =
-        File(File(requireNotNull(directory), BLOB_DIR), hash)
+    fun blobHashes(): Set<String> =
+        backend?.blobHashes() ?: memoryBlobs.keys.toSortedSet()
 
     // ---- 持久化 ----
 
-    private class LoadedState(
-        val deviceId: String,
-        val entities: Map<String, VersionedRecord>,
-        val conflicts: Map<String, SyncConflict>,
-        val applied: Set<String>,
-        val seen: Set<String>,
-        val outbox: List<SyncChange>,
-        val acks: Map<String, Set<String>>
-    )
-
-    /** 全量快照原子持久化；纯内存副本为无操作。调用方须已持有本对象锁（init 除外）。 */
+    /** 状态变更后经后端落盘；纯内存/业务 copy-on-write 构造时为无操作。 */
     private fun persist() {
-        val dir = directory ?: return
-        dir.mkdirs()
-        val lines = mutableListOf(STATE_HEADER, "deviceId=${b64(deviceId)}")
-        entities.values.forEach {
-            lines += "entity=${SyncCodec.encodeInline(SyncCodec.encodeRecord(it))}"
-        }
-        conflictMap.values.forEach { conflict ->
-            val parts = mutableListOf(b64(conflict.entityId), b64(conflict.kind.name))
-            conflict.versions.forEach {
-                parts += SyncCodec.encodeInline(SyncCodec.encodeRecord(it))
-            }
-            lines += "conflict=" + parts.joinToString(";")
-        }
-        appliedChangeIds.forEach { lines += "applied=${b64(it)}" }
-        seenChangeIds.forEach { lines += "seen=${b64(it)}" }
-        outboxChanges.forEach {
-            lines += "outbox=${SyncCodec.encodeInline(SyncCodec.encodeChange(it))}"
-        }
-        tombstoneAcks.forEach { (entityId, devices) ->
-            devices.forEach { lines += "ack=${b64(entityId)};${b64(it)}" }
-        }
-        val body = lines.joinToString("\n")
-        val text = body + "\nsha256=" + sha256Hex(body) + "\n"
-        atomicWriteFile(File(dir, STATE_FILE), text.toByteArray(StandardCharsets.UTF_8))
-    }
-
-    /**
-     * 加载并校验快照。任何格式错误或校验不符都抛 [SyncException.Integrity]，
-     * 原文件保持原样，绝不用空状态覆盖。
-     */
-    private fun loadSnapshot(file: File): LoadedState {
-        val text = try {
-            file.readText(StandardCharsets.UTF_8)
-        } catch (e: IOException) {
-            throw SyncException.Integrity("本地同步状态不可读，拒绝加载: ${file.name}", e)
-        }
-        val lines = text.trimEnd('\n', '\r').split("\n")
-        if (lines.size < 3 || lines.first() != STATE_HEADER) {
-            throw SyncException.Integrity("本地同步状态头非法，拒绝加载且不覆盖原文件")
-        }
-        val checksumLine = lines.last()
-        if (!checksumLine.startsWith("sha256=")) {
-            throw SyncException.Integrity("本地同步状态缺少校验行，拒绝加载且不覆盖原文件")
-        }
-        val body = lines.dropLast(1).joinToString("\n")
-        if (sha256Hex(body) != checksumLine.removePrefix("sha256=")) {
-            throw SyncException.Integrity("本地同步状态校验和不符，已损坏，拒绝加载且不覆盖原文件")
-        }
-
-        var loadedDeviceId: String? = null
-        val loadedEntities = sortedMapOf<String, VersionedRecord>()
-        val loadedConflicts = sortedMapOf<String, SyncConflict>()
-        val loadedApplied = sortedSetOf<String>()
-        val loadedSeen = sortedSetOf<String>()
-        val loadedOutbox = mutableListOf<SyncChange>()
-        val loadedAcks = sortedMapOf<String, MutableSet<String>>()
-
-        for (line in lines.subList(1, lines.size - 1)) {
-            val sep = line.indexOf('=')
-            if (sep <= 0) throw SyncException.Integrity("本地同步状态字段行非法")
-            val key = line.substring(0, sep)
-            val value = line.substring(sep + 1)
-            when (key) {
-                "deviceId" -> loadedDeviceId = unb64(value)
-                "entity" -> {
-                    val record = SyncCodec.decodeRecord(SyncCodec.decodeInline(value))
-                    loadedEntities[record.entityId] = record
-                }
-                "conflict" -> {
-                    val parts = value.split(";")
-                    if (parts.size < 4) throw SyncException.Integrity("冲突记录字段不足")
-                    val versions = parts.drop(2).map {
-                        SyncCodec.decodeRecord(SyncCodec.decodeInline(it))
-                    }
-                    val conflict = SyncConflict(
-                        entityId = unb64(parts[0]),
-                        kind = EntityKind.valueOf(unb64(parts[1])),
-                        local = versions[0],
-                        remote = versions[1],
-                        extraVersions = versions.drop(2)
-                    )
-                    loadedConflicts[conflict.entityId] = conflict
-                }
-                "applied" -> loadedApplied += unb64(value)
-                "seen" -> loadedSeen += unb64(value)
-                "outbox" -> loadedOutbox += SyncCodec.decodeChange(SyncCodec.decodeInline(value))
-                "ack" -> {
-                    val parts = value.split(";")
-                    if (parts.size != 2) throw SyncException.Integrity("墓碑确认字段非法")
-                    loadedAcks.getOrPut(unb64(parts[0])) { sortedSetOf() } += unb64(parts[1])
-                }
-                else -> throw SyncException.Integrity("本地同步状态含未知字段: $key")
-            }
-        }
-        val id = loadedDeviceId
-            ?: throw SyncException.Integrity("本地同步状态缺少 deviceId，拒绝加载")
-        return LoadedState(
-            id, loadedEntities, loadedConflicts, loadedApplied, loadedSeen, loadedOutbox, loadedAcks
-        )
-    }
-
-    /** 临时文件 + fsync + 原子 rename 写文件。 */
-    private fun atomicWriteFile(target: File, bytes: ByteArray) {
-        val parent = target.parentFile
-            ?: throw SyncException.Permanent("目标路径无父目录: ${target.path}")
-        if (!parent.exists()) parent.mkdirs()
-        val tmp = File(parent, ".tmp-" + UUID.randomUUID().toString())
-        try {
-            FileOutputStream(tmp).use { out ->
-                out.write(bytes)
-                out.flush()
-                out.channel.force(true)
-            }
-            try {
-                Files.move(
-                    tmp.toPath(), target.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (e: AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-            try {
-                java.io.RandomAccessFile(parent, "r").use { it.channel.force(true) }
-            } catch (_: Exception) {
-                // 目录 fsync 尽力而为，部分文件系统不支持。
-            }
-        } catch (e: IOException) {
-            throw SyncException.Transient("持久化同步状态失败: ${target.name}", e)
-        } finally {
-            if (tmp.exists()) tmp.delete()
-        }
-    }
-
-    private fun b64(value: String): String =
-        Base64.getEncoder().encodeToString(value.toByteArray(StandardCharsets.UTF_8))
-
-    private fun unb64(value: String): String = try {
-        String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8)
-    } catch (e: IllegalArgumentException) {
-        throw SyncException.Integrity("本地同步状态 Base64 字段非法", e)
+        backend?.persist(exportState())
     }
 
     companion object {
@@ -659,16 +756,41 @@ class SyncReplica(
         /** 墓碑默认最短保留期：90 天。 */
         const val DEFAULT_TOMBSTONE_RETENTION_MILLIS: Long = 90L * 24 * 60 * 60 * 1000
 
-        private const val STATE_FILE = "sync-state.txt"
-        private const val STATE_HEADER = "DT-SYNC-STATE 1"
-        private const val BLOB_DIR = "blobs"
-
         /** 纯内存副本（测试/演练），不落盘。 */
-        fun inMemory(deviceId: String = UUID.randomUUID().toString()): SyncReplica =
-            SyncReplica(directory = null, deviceId = deviceId)
+        fun inMemory(deviceId: String = UUID.randomUUID().toString()): SyncReplica {
+            require(deviceId.isNotBlank()) { "deviceId 不得为空" }
+            return SyncReplica(ReplicaState(deviceId = deviceId), backend = null)
+        }
 
-        /** 打开（或新建）目录持久化副本。 */
-        fun open(directory: File, deviceId: String? = null): SyncReplica =
-            SyncReplica(directory = directory, deviceId = deviceId)
+        /**
+         * 打开（或新建）目录持久化副本（测试/演练后端，格式与第五阶段
+         * 第 1 批一致）。已存副本的 deviceId 与传入不一致时拒绝打开，
+         * 重置设备身份须新建副本目录。
+         */
+        fun open(directory: File, deviceId: String? = null): SyncReplica {
+            val backend = FileReplicaBackend(directory)
+            val loaded = backend.load()
+            if (loaded != null) {
+                if (deviceId != null && deviceId != loaded.deviceId) {
+                    throw IllegalArgumentException(
+                        "deviceId 与已持久化副本不一致，重置设备身份须新建副本目录"
+                    )
+                }
+                return SyncReplica(loaded, backend)
+            }
+            require(deviceId == null || deviceId.isNotBlank()) { "deviceId 不得为空" }
+            val fresh = ReplicaState(deviceId = deviceId ?: UUID.randomUUID().toString())
+            directory.mkdirs()
+            backend.persist(fresh)
+            return SyncReplica(fresh, backend)
+        }
+
+        /**
+         * 由已持久化状态重建状态机（业务接入入口）。
+         * [backend] 非空时后续状态变更同步落盘（引擎长驻）；业务写入
+         * 路径传 null 做 copy-on-write，由调用方同事务提交 [exportState]。
+         */
+        fun fromState(state: ReplicaState, backend: ReplicaBackend? = null): SyncReplica =
+            SyncReplica(state, backend)
     }
 }

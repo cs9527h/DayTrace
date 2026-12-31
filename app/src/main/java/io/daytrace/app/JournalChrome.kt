@@ -159,7 +159,7 @@ internal fun DayHeader(day: LocalDate, records: List<Entry>, store: Store) {
             contentAlignment = Alignment.Center) {
             Postage(day, records, store, Modifier.width(41.dp))
         }
-        if (picking) StampPicker(day) { picking = false }
+        if (picking) StampPicker(day, store) { picking = false }
         val pattern = tr("M月d日 EEE", "M月d日 EEE", "MMM d, EEE")
         val locale = uiLocale()
         val heading = remember(day, pattern, locale) {

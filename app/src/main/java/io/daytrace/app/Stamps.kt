@@ -1,6 +1,5 @@
 package io.daytrace.app
 
-import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,7 +17,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,6 +37,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /** One mark at two scales. Keep the small silhouette clear of lettering and hairlines. */
@@ -125,7 +127,7 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
     val dark = colors.background.luminance() < .35f
     val date = day.toEpochDay()
     val shape = modifier.aspectRatio(.8f)
-    val override = stampOverride(day)
+    val override = stampOverride(store, day)
     if (override in plates.indices) {
         Box(shape.perforated(if (dark) Color(0xFFD5DDE0) else Color.White,
             if (dark) Color(0x66FFFAEA) else Color(0x248195A1)).padding(3.1.dp)) {
@@ -158,8 +160,9 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
     }
 }
 
-/** User-chosen day marks. Stored outside the journal database (no migration),
- * but carried in backups as Snapshot.stamps and merged fill-missing only. */
+/** User-chosen day marks. Stored in the journal database (stamps table,
+ * same transaction as sync changes), carried in backups as Snapshot.stamps
+ * and merged fill-missing only. */
 internal val plateNames = listOf(
     "学习" to "STUDY", "考试" to "EXAM", "健身" to "FITNESS", "游戏" to "GAMING",
     "阅读" to "READING", "编程" to "CODING", "做饭" to "COOKING", "咖啡" to "COFFEE",
@@ -175,111 +178,25 @@ internal val plateNames = listOf(
     "灵感" to "IDEA", "爱" to "LOVE", "糟糕日" to "BAD DAY", "期待" to "HOPE"
 )
 
-/** Stable stamp IDs: persisted in preferences and backups, never reorder or reuse.
- * Display order may change; these strings are the identity. */
-internal val stampIds = listOf(
-    "study", "exam", "fitness", "gaming", "reading", "coding",
-    "cooking", "coffee", "shopping", "movie", "music", "sleep",
-    "running", "cycling", "cat", "dog", "plants", "birthday",
-    "dinner", "tea", "hotpot", "overtime", "diary", "travel",
-    "sunny", "rain", "snow", "cloudy", "sakura", "autumn",
-    "beach", "mountain", "sunset", "stars", "rainbow", "camp",
-    "happy", "calm", "tired", "sad", "excited", "focus",
-    "relax", "lucky", "idea", "love", "bad-day", "hope"
-)
-internal val stampIdPattern = Regex("[a-z0-9][a-z0-9-]{0,63}")
-
-/** Legacy index -> stable ID. 0..47 keep their current plate; 48..59 were the
- * retired 60-plate city stamps (Beijing..London, Mt. Fuji) and map to the
- * closest surviving plate instead of being silently dropped. */
-internal fun legacyStampId(index: Int): String? = when (index) {
-    in stampIds.indices -> stampIds[index]
-    in 48..58 -> "travel"
-    59 -> "mountain"
-    else -> null
-}
-internal fun stampIndex(id: String): Int = stampIds.indexOf(id)
-
-private val stampVersion = mutableStateOf(0)
-
-
-private fun stampPrefs(context: Context) =
-    context.getSharedPreferences("day-stamps", Context.MODE_PRIVATE)
-
-private fun stampDate(key: String): LocalDate? =
-    runCatching { LocalDate.parse(key) }.getOrNull()?.takeIf { it.toString() == key }
-
-/** A stored mark as display index, or -1 when absent/unknown/corrupt.
- * Legacy Int values are migrated in place to stable IDs; unknown future IDs
- * are left untouched (data preserved, just not displayable by this version). */
-internal fun readStamp(context: Context, day: LocalDate): Int = runCatching {
-    when (val value = stampPrefs(context).all[day.toString()]) {
-        is String -> stampIndex(value)
-        is Int -> legacyStampId(value)?.also { id ->
-            stampPrefs(context).edit().putString(day.toString(), id).commit()
-        }?.let { stampIndex(it) } ?: -1
-        else -> -1
-    }
-}.getOrDefault(-1)
-
-/** All marks keyed by ISO date with stable IDs, sorted by date. Legacy Int
- * values are migrated; unknown-but-well-formed IDs are preserved. */
-internal fun stampMarks(context: Context): Map<String, String> = runCatching {
-    val prefs = stampPrefs(context)
-    val editor = prefs.edit()
-    var migrated = false
-    val marks = prefs.all.entries.mapNotNull { (key, value) ->
-        if (stampDate(key) == null) return@mapNotNull null
-        when (value) {
-            is String -> if (stampIdPattern.matches(value)) key to value else null
-            is Int -> legacyStampId(value)?.also {
-                editor.putString(key, it); migrated = true
-            }?.let { key to it }
-            else -> null
-        }
-    }.toMap().toSortedMap()
-    if (migrated) editor.commit()
-    marks
-}.getOrDefault(emptyMap())
-
-/** Fill in only marks missing locally (local always wins). Returns added count. */
-internal fun applyStampMarks(context: Context, marks: Map<String, String>): Int {
-    val existing = stampMarks(context)
-    val additions = marks.filter { (key, id) ->
-        key !in existing && stampDate(key) != null && stampIdPattern.matches(id)
-    }
-    if (additions.isEmpty()) return 0
-    val editor = stampPrefs(context).edit()
-    additions.forEach { (key, id) -> editor.putString(key, id) }
-    check(editor.commit()) { "Could not save stamp marks" }
-    stampVersion.value++
-    return additions.size
-}
-
-/** Persist one day's mark by stable ID (clear when out of range). */
-private fun commitStamp(context: Context, day: LocalDate, value: Int): Boolean {
-    val editor = stampPrefs(context).edit()
-    if (value in stampIds.indices) editor.putString(day.toString(), stampIds[value])
-    else editor.remove(day.toString())
-    if (!editor.commit()) return false
-    stampVersion.value++
-    return true
-}
-
+/**
+ * 邮票标记存于事务存储（Store stamps 表，与同步变更同事务），界面经
+ * [Store.stampsFlow] 同步读取。未知未来 ID 保留数据、本版不展示。
+ */
 @Composable
-internal fun stampOverride(day: LocalDate): Int {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    return remember(day, stampVersion.value) { readStamp(context, day) }
+internal fun stampOverride(store: Store, day: LocalDate): Int {
+    val marks by store.stampsFlow.collectAsState()
+    return marks[day.toString()]?.let { stampIndex(it) } ?: -1
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+internal fun StampPicker(day: LocalDate, store: Store, dismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
     // Transient selection: taps, clear and the detail dialog only change
     // [chosen]. Nothing is written until Save commits; closing, Back or
     // tapping outside discards the pending choice.
-    val initial = remember(day) { readStamp(context, day) }
+    val initialId = remember(day) { store.stampMarks()[day.toString()] }
+    val initial = initialId?.let { stampIndex(it) } ?: -1
     var chosen by rememberSaveable(day) { mutableStateOf(initial) }
     var category by rememberSaveable(day) {
         mutableStateOf(if (initial in plates.indices) initial / 12 + 1 else 0)
@@ -399,7 +316,17 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                         androidx.compose.material3.Text(tr("清除", "清除", "Clear"))
                     }
                     androidx.compose.material3.Button(onClick = {
-                        if (commitStamp(context, day, chosen)) dismiss()
+                        // 保存才落盘（事务表 + 同步变更同事务）；失败留在
+                        // 选择器内可重试。未知未来 ID 未做选择时不清除。
+                        val target = when {
+                            chosen in stampIds.indices -> stampIds[chosen]
+                            chosen < 0 && initial >= 0 -> null
+                            else -> initialId
+                        }
+                        scope.launch {
+                            runCatching { store.setStamp(day, target) }
+                                .onSuccess { dismiss() }
+                        }
                     }) {
                         androidx.compose.material3.Text(tr("保存", "儲存", "Save"))
                     }

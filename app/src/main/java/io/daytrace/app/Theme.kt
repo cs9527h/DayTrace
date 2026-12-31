@@ -1,9 +1,7 @@
 package io.daytrace.app
 
-import android.content.SharedPreferences
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
-import androidx.core.content.edit
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -91,17 +89,6 @@ private val journalShapes = Shapes(
     medium = JournalStyle.field, large = JournalStyle.group, extraLarge = JournalStyle.panel
 )
 
-data class Appearance(val dark:Int, val scale:Float, val compact:Boolean, val calendar:Boolean, val language:String) {
-    constructor(p:SharedPreferences):this(p.getInt("dark",0),p.getFloat("scale",1f),p.getBoolean("compact",false),
-        p.getBoolean("calendar",true),p.getString("language","zh-CN") ?: "zh-CN")
-    fun write(p: SharedPreferences) = p.edit {
-        putInt("dark", dark)
-        putFloat("scale", scale)
-        putBoolean("compact", compact)
-        putBoolean("calendar", calendar)
-        putString("language", language)
-    }
-}
 @Composable
 fun JournalTheme(config:Appearance, content:@Composable (Boolean)->Unit) {
     val dark = when(config.dark) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }

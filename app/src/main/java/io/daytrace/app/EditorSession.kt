@@ -161,7 +161,7 @@ internal class EditorSession(
                     val snapshot = entry
                     try {
                         when (action) {
-                            Finish.SAVE -> store.save(snapshot)
+                            Finish.SAVE -> { store.save(snapshot); SyncScheduler.enqueueAfterSave(store.context) }
                             Finish.DISCARD -> store.putDraft(null)
                             Finish.CLOSE -> if (changed) {
                                 store.putDraft(snapshot.takeIf {

@@ -597,12 +597,8 @@ class SyncEngineTest {
 
     private fun encryptedDevice(deviceId: String, dataKey: ByteArray): Device {
         val replica = SyncReplica.inMemory(deviceId)
-        val engine = SyncEngine(
-            replica,
-            transform = { key, bytes -> SyncCrypto.encrypt(dataKey, bytes, key) },
-            inverseTransform = { key, bytes -> SyncCrypto.decrypt(dataKey, bytes, key) }
-        )
-        return Device(replica, engine)
+        // 正式加密模式：dataKey 参数（附件键 HMAC 标识、索引整体加密）。
+        return Device(replica, SyncEngine(replica, dataKey = dataKey))
     }
 
     @Test
@@ -617,10 +613,17 @@ class SyncEngineTest {
         a.replica.upsertEntry("entry-1", entry("加密条目", listOf(hash)))
         a.sync(remote)
 
-        val remoteBlob = remote.get(SyncEngine.blobKey(hash))!!.bytes
+        val blobKeys = remote.list(SyncEngine.BLOB_PREFIX).map { it.key }
+        assertEquals(1, blobKeys.size)
+        assertFalse("加密附件键不得暴露明文哈希", blobKeys.single().contains(hash))
+        val remoteBlob = remote.get(blobKeys.single())!!.bytes
         assertFalse(
             "远端附件不得含明文",
             String(remoteBlob, Charsets.ISO_8859_1).contains(marker)
+        )
+        assertFalse(
+            "远端附件不得含明文哈希",
+            String(remoteBlob, Charsets.ISO_8859_1).contains(hash)
         )
         b.sync(remote)
         assertEquals("加密条目", b.entryText("entry-1"))

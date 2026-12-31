@@ -40,7 +40,10 @@ sealed interface SyncPayload {
  * @property epochMilli 条目时间（毫秒纪元），是业务时间而非同步判定时间。
  * @property zoneId 条目所属时区 ID（如 Asia/Shanghai），与 [epochMilli] 一起还原本地日期。
  * @property photoHashes 照片内容 SHA-256 十六进制哈希的有序列表，顺序即展示顺序；
- *   照片本体按哈希寻址单独同步（blobs/<hash>），不在变更对象内嵌。
+ *   照片本体单独同步、不在变更对象内嵌。明文哈希只存在于本地与加密后的
+ *   变更元数据中：加密模式下远端附件键是 HMAC 密钥化标识（见
+ *   SyncCrypto.blobObjectId），明文哈希永不出现在远端键或未加密字段中；
+ *   未加密模式下渠道本就能读内容，才允许用明文哈希作附件键去重。
  * @property tags 标签列表（有序、去重由调用方保证）。
  * @property mood 心情标记，空字符串表示未设置。
  * @property weather 天气标记，空字符串表示未设置。
@@ -508,11 +511,13 @@ object SyncCodec {
         return (0 until count).map { fields.required("$prefix$it") }
     }
 
-    private fun encodeVector(vector: VersionVector): String =
+    /** 编码版本向量为确定性文本（索引/墓碑注册表共用）。 */
+    fun encodeVector(vector: VersionVector): String =
         vector.entries.toSortedMap().entries
             .joinToString(",") { (device, count) -> "${b64(device)}:$count" }
 
-    private fun decodeVector(value: String): VersionVector {
+    /** 解码 [encodeVector] 的确定性文本（本地版本信息表共用）。 */
+    fun decodeVector(value: String): VersionVector {
         if (value.isEmpty()) return VersionVector.EMPTY
         val entries = sortedMapOf<String, Long>()
         for (part in value.split(",")) {

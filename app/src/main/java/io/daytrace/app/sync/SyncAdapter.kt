@@ -4,9 +4,12 @@ package io.daytrace.app.sync
  * 存储适配器抽象：引擎只依赖能力声明与本接口，不依赖渠道名称做分支判断。
  *
  * 对象模型是不可变键值存储：变更对象与附件本体都以 putIfAbsent 写入，
- * 已存在即视为幂等成功；条件写用于推进共享索引等需要防并发覆盖的场景。
- * 对象键只由 ID 与内容哈希构成（changes/<changeId>、blobs/<sha256>），
- * 不包含正文、标签、日期等可推断内容。
+ * 已存在不等于成功——引擎必须读回校验摘要/认证与语义一致后才确认；
+ * 条件写用于推进共享索引等需要防并发覆盖的场景。
+ * 对象键只由随机 ID 与密钥化标识构成（changes/<changeId>、
+ * blobs/<objectId>、index/head.sync、meta/space.sync、devices/<id>.sync），
+ * 不包含正文、标签、日期等可推断内容；加密模式下附件键是 HMAC
+ * 密钥化标识，绝不使用明文 SHA-256（见 SyncCrypto.blobObjectId）。
  */
 
 /**
@@ -130,8 +133,9 @@ interface SyncAdapter {
 
     /**
      * 仅当键不存在时写入（If-None-Match 等价语义）。
-     * @return true 表示本次写入成功；false 表示对象已存在（内容未被覆盖），
-     *   对不可变变更/附件对象而言这是幂等成功。
+     * @return true 表示本次写入成功；false 表示对象已存在（内容未被覆盖）。
+     *   false 本身不是成功证明：调用方必须读回校验既有对象与期望内容
+     *   一致（摘要/认证/语义），不一致按完整性失败处理。
      */
     fun putIfAbsent(key: String, bytes: ByteArray): Boolean
 
@@ -147,6 +151,20 @@ interface SyncAdapter {
      */
     fun list(prefix: String): List<ObjectMeta>
 
+    /**
+     * 分页列举：返回键字典序中严格大于 [cursor]（null 表示从头）且以
+     * [prefix] 开头的前 [limit] 项；[ListPage.nextCursor] 为本页最后一键，
+     * 已穷尽时为 null。游标是键本身，不依赖偏移量，分页期间插入字典序
+     * 更小的键不会让已翻页内容重复出现。默认实现基于 [list] 切片，
+     * 渠道有原生分页时应覆写以避免全量列举。
+     */
+    fun listPage(prefix: String, cursor: String?, limit: Int): ListPage {
+        require(limit > 0) { "limit 必须为正数" }
+        val all = list(prefix).filter { cursor == null || it.key > cursor }
+        val page = all.take(limit)
+        return ListPage(page, if (all.size > limit) page.last().key else null)
+    }
+
     /** 删除对象；@return true 表示删掉了已存在的对象，false 表示本来就不存在。 */
     fun delete(key: String): Boolean
 
@@ -157,6 +175,12 @@ interface SyncAdapter {
      */
     fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String?
 }
+
+/** 一页列举结果；[nextCursor] 为 null 表示已穷尽。 */
+data class ListPage(
+    val metas: List<ObjectMeta>,
+    val nextCursor: String?
+)
 
 /**
  * 校验对象键合法性，防路径穿越与含糊键。非法键抛 [IllegalArgumentException]。

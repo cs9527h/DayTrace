@@ -68,7 +68,11 @@ class MainActivity : FragmentActivity() {
         val prefs = getSharedPreferences("appearance", MODE_PRIVATE)
         val store = Store.get(applicationContext)
         setContent {
-            var config by remember { mutableStateOf(Appearance(prefs)) }
+            // 首帧用 SharedPreferences 镜像，随后以事务存储为准对账
+            // （旧版迁移也在此触发）；变更先落事务表再更新镜像。
+            var config by remember { mutableStateOf(Appearance.fromPrefs(prefs)) }
+            val scope = rememberCoroutineScope()
+            LaunchedEffect(store) { config = store.appearance(); SyncScheduler.checkOnStartup(applicationContext) }
             val holder = rememberSaveableStateHolder()
             JournalTheme(config) { dark ->
                 // API 26–28 draws a navigation scrim. Set its color and icon
@@ -93,9 +97,9 @@ class MainActivity : FragmentActivity() {
                     }
                     else holder.SaveableStateProvider("journal") {
                         Diary(session, store, guard, config, {
-                            it.write(prefs)
                             config = it
-                        }, { config = Appearance(prefs) }, ::secure)
+                            scope.launch { store.setAppearance(it) }
+                        }, { scope.launch { config = store.appearance() } }, ::secure)
                     }
                 }
             }

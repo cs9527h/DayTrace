@@ -7,6 +7,7 @@ import java.security.SecureRandom
 import java.util.Arrays
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
@@ -165,30 +166,92 @@ object SyncCrypto {
         "$AAD_PREFIX\u0000$objectKey".toByteArray(StandardCharsets.UTF_8)
 
     // ------------------------------------------------------------------
-    // 哈希边界（blob 寻址）
+    // 哈希边界与密钥化对象标识（blob 寻址）
     //
-    // 远端 blob 只能用「密文哈希」寻址，禁止用明文哈希寻址：
+    // 加密模式下远端 blob 键禁止用明文 SHA-256 寻址：
     // - 明文哈希是内容确认预言机：渠道方或任何拿到哈希的人可以离线
     //   验证「某张已知图片/某段已知文字是否在你的日记里」。
     // - 明文哈希还会跨同步空间、跨用户去重，泄露「两人存了同一内容」。
-    // - 密文每次加密 nonce 随机，密文哈希不泄露明文相等性；代价是
-    //   同一图片在不同设备加密后密文不同、无法跨设备去重，只能靠
-    //   加密元数据里的媒体映射在本地去重。这是为隐私接受的代价。
-    // 明文哈希只允许出现在加密容器内部（如变更元数据）做本地完整性
-    // 对账，永不出现在对象键、索引或任何未加密的远端字段中。
+    // 改用密钥化标识：objectId = HMAC(派生子密钥, spaceId | 明文哈希)。
+    // 无数据密钥者无法由已知明文算出 objectId，也无法反推明文哈希；
+    // 持有同一空间数据密钥的设备算出同一 objectId，保留跨设备去重与
+    // 重试幂等。代价：同一空间内同一附件的相等性对渠道可见（同一键），
+    // 这是为去重接受的、限定在空间内的泄露面，隐私说明须如实披露。
+    //
+    // AAD 循环依赖的解法：objectId 在加密之前即可由明文哈希与密钥
+    // 确定，对象键 blobs/<objectId> 直接作 AAD；密文哈希只用于索引
+    // 中的完整性校验，永不参与键名推导，因此不存在「键依赖密文、
+    // 密文 AAD 又依赖键」的循环。明文哈希只允许出现在加密容器内部
+    // （如加密后的变更元数据）与本地存储，永不出现在对象键、未加密
+    // 索引或任何未加密的远端字段中。
     // ------------------------------------------------------------------
 
-    /** 密文容器的 SHA-256 十六进制摘要，用作远端 blob 对象键的一部分。 */
-    fun ciphertextHashHex(container: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(container)
-        val hex = StringBuilder(digest.size * 2)
-        for (byte in digest) {
+    private const val BLOB_ID_KEY_DOMAIN = "daytrace/sync/blob-id-key/v1"
+    private const val BLOB_ID_DOMAIN = "daytrace/sync/blob-id/v1"
+    private const val SPACE_FINGERPRINT_DOMAIN = "daytrace/sync/space-fingerprint/v1"
+
+    /**
+     * 加密附件的远端对象标识（64 位小写十六进制）：以数据密钥派生的
+     * 子密钥对「域分隔串 | spaceId | 明文哈希字节」做 HMAC-SHA256。
+     * 同一空间同一明文恒得同一标识（去重/重试幂等），不同空间或不同
+     * 密钥不可关联。明文哈希本身不出现在结果中。
+     */
+    fun blobObjectId(dataKey: ByteArray, spaceId: String, plaintextHashHex: String): String {
+        requireDataKey(dataKey)
+        requireObjectKey(spaceId)
+        if (!isSha256Hex(plaintextHashHex)) {
+            throw SyncCryptoException("plaintext hash must be sha256 hex")
+        }
+        val subKey = hmac(dataKey, BLOB_ID_KEY_DOMAIN.toByteArray(StandardCharsets.UTF_8))
+        try {
+            val message = BLOB_ID_DOMAIN.toByteArray(StandardCharsets.UTF_8) +
+                byteArrayOf(0) + spaceId.toByteArray(StandardCharsets.UTF_8) +
+                byteArrayOf(0) + hexToBytes(plaintextHashHex)
+            return bytesToHex(hmac(subKey, message))
+        } finally {
+            wipe(subKey)
+        }
+    }
+
+    /**
+     * 同步空间加密配置指纹（32 位十六进制，HMAC 截断 16 字节）：
+     * 写入未加密的空间元数据，供加入设备在任何写入前核对「本机数据
+     * 密钥与该空间是否匹配」。指纹是密钥化摘要，无密钥者无法由它
+     * 验证候选密钥之外的任何内容，也不泄露明文信息。
+     */
+    fun spaceFingerprint(dataKey: ByteArray, spaceId: String): String {
+        requireDataKey(dataKey)
+        requireObjectKey(spaceId)
+        val message = SPACE_FINGERPRINT_DOMAIN.toByteArray(StandardCharsets.UTF_8) +
+            byteArrayOf(0) + spaceId.toByteArray(StandardCharsets.UTF_8)
+        return bytesToHex(hmac(dataKey, message).copyOf(16))
+    }
+
+    private fun hmac(key: ByteArray, message: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(message)
+    }
+
+    private fun hexToBytes(hex: String): ByteArray =
+        ByteArray(hex.length / 2) { i ->
+            ((Character.digit(hex[i * 2], 16) shl 4) or
+                Character.digit(hex[i * 2 + 1], 16)).toByte()
+        }
+
+    private fun bytesToHex(bytes: ByteArray): String {
+        val hex = StringBuilder(bytes.size * 2)
+        for (byte in bytes) {
             val value = byte.toInt() and 0xFF
             hex.append(HEX_DIGITS[value ushr 4])
             hex.append(HEX_DIGITS[value and 0x0F])
         }
         return hex.toString()
     }
+
+    /** 密文容器的 SHA-256 十六进制摘要，只作完整性校验，不作对象键。 */
+    fun ciphertextHashHex(container: ByteArray): String =
+        bytesToHex(MessageDigest.getInstance("SHA-256").digest(container))
 
     private const val HEX_DIGITS = "0123456789abcdef"
 

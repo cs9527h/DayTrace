@@ -163,13 +163,13 @@ class StoreTest {
     }
 
     @Test fun stampMarksRoundTripMergeAndLegacyBackup() = runBlocking(Dispatchers.IO) {
-        val prefs = context.getSharedPreferences("day-stamps", Context.MODE_PRIVATE)
-        prefs.edit().clear().commit()
-        val marks = mapOf("2024-02-29" to "gaming", "2024-03-01" to "focus", "2024-03-02" to "study")
-        assertEquals(3, applyStampMarks(context, marks))
-        assertEquals(0, applyStampMarks(context, marks))
-        assertEquals(marks, stampMarks(context))
+        // 邮票存于事务表（stamps），不再写 SharedPreferences。
         val store = Store(context)
+        val marks = mapOf("2024-02-29" to "gaming", "2024-03-01" to "focus", "2024-03-02" to "study")
+        marks.forEach { (day, id) -> store.setStamp(java.time.LocalDate.parse(day), id) }
+        marks.forEach { (day, id) -> store.setStamp(java.time.LocalDate.parse(day), id) }
+        assertEquals(marks, store.snapshot().stamps)
+        assertEquals(marks, store.stampMarks())
         store.save(Entry(text = "active", time = 1709164800000L, zone = "UTC"))
         store.save(Entry(text = "trashed", time = 1709251200000L, zone = "UTC", deleted = true))
         // Visible JSON keeps only stamps on days with a non-deleted entry.
@@ -187,18 +187,19 @@ class StoreTest {
         }
         assertEquals(1, journal.getInt("version"))
         assertEquals(3, journal.getJSONObject("stamps").length())
-        prefs.edit().clear().commit()
+        marks.keys.forEach { store.setStamp(java.time.LocalDate.parse(it), null) }
+        assertTrue(store.snapshot().stamps.isEmpty())
         val preview = store.preview(archive)
         assertEquals(3, preview.stamps)
         assertEquals(0, preview.stampConflicts)
         store.restore(archive, preview)
-        assertEquals(marks, stampMarks(context))
+        assertEquals(marks, store.snapshot().stamps)
         // A conflicting local mark wins and is counted in the preview.
-        prefs.edit().putString("2024-02-29", "dog").commit()
+        store.setStamp(java.time.LocalDate.parse("2024-02-29"), "dog")
         val conflicted = store.preview(archive)
         assertEquals(1, conflicted.stampConflicts)
         store.restore(archive, conflicted)
-        assertEquals(marks + ("2024-02-29" to "dog"), stampMarks(context))
+        assertEquals(marks + ("2024-02-29" to "dog"), store.snapshot().stamps)
         // Rewrite journal.json (no photos in this archive) for legacy/invalid cases.
         fun rewritten(name: String, mutate: (JSONObject) -> Unit) = uri(document(name).also { file ->
             val edited = JSONObject(journal.toString()).also(mutate)
@@ -207,7 +208,7 @@ class StoreTest {
                 .joinToString("") { "%02x".format(it) }
             ZipOutputStream(file.outputStream()).use { zip ->
                 zip.putNextEntry(ZipEntry("manifest.json"))
-                zip.write("""{"version":1,"journal.json":"$hash"}""".toByteArray())
+                zip.write("{\"version\":1,\"journal.json\":\"$hash\"}".toByteArray())
                 zip.closeEntry()
                 zip.putNextEntry(ZipEntry("journal.json"))
                 zip.write(bytes)
@@ -220,7 +221,7 @@ class StoreTest {
         assertEquals(0, legacyPreview.stamps)
         assertEquals(0, legacyPreview.stampConflicts)
         store.restore(legacy, legacyPreview)
-        assertEquals(marks + ("2024-02-29" to "dog"), stampMarks(context))
+        assertEquals(marks + ("2024-02-29" to "dog"), store.snapshot().stamps)
         // Legacy indices migrate: 48 (retired city plate) maps to travel,
         // truly out-of-range indices are skipped, valid ones previewed.
         val outOfRange = rewritten("range.zip") {
@@ -232,7 +233,7 @@ class StoreTest {
         assertEquals(3, rangePreview.stamps)
         store.restore(outOfRange, rangePreview)
         assertEquals(marks + mapOf("2024-02-29" to "dog",
-            "2024-03-07" to "travel", "2024-03-08" to "mountain"), stampMarks(context))
+            "2024-03-07" to "travel", "2024-03-08" to "mountain"), store.snapshot().stamps)
         // Illegal date key or value type rejects the whole backup.
         for ((name, stamps) in listOf(
             "bad-key.zip" to JSONObject(mapOf("2024-13-01" to 1)),
@@ -244,16 +245,28 @@ class StoreTest {
             assertTrue(name, runCatching { store.preview(bad) }.isFailure)
         }
         assertEquals(marks + mapOf("2024-02-29" to "dog",
-            "2024-03-07" to "travel", "2024-03-08" to "mountain"), stampMarks(context))
-        // Legacy Int preferences migrate in place to stable IDs.
-        prefs.edit().clear().putInt("2024-04-01", 0).putInt("2024-04-02", 59)
-            .putString("2024-04-03", "future-stamp").commit()
+            "2024-03-07" to "travel", "2024-03-08" to "mountain"), store.snapshot().stamps)
+    }
+
+    @Test fun legacyStampAndAppearancePrefsMigrateOnce() = runBlocking(Dispatchers.IO) {
+        // v0.1.3 形态：邮票在 day-stamps 偏好（旧下标 + 稳定 ID + 未知
+        // 未来 ID），外观在 appearance 偏好。首次打开迁入事务表。
+        val stampPrefs = context.getSharedPreferences("day-stamps", Context.MODE_PRIVATE)
+        stampPrefs.edit().clear().putInt("2024-04-01", 0).putInt("2024-04-02", 59)
+            .putString("2024-04-03", "future-stamp").putInt("2024-04-04", 999)
+            .putString("not-a-date", "study").commit()
+        context.getSharedPreferences("appearance", Context.MODE_PRIVATE).edit().clear()
+            .putInt("dark", 2).putFloat("scale", 1.15f).putString("language", "en").commit()
+        val store = Store(context)
         assertEquals(mapOf("2024-04-01" to "study", "2024-04-02" to "mountain",
-            "2024-04-03" to "future-stamp"), stampMarks(context))
-        assertEquals("study", prefs.getString("2024-04-01", null))
-        assertEquals(0, readStamp(context, java.time.LocalDate.parse("2024-04-01")))
-        // Unknown future ID is preserved but not displayable.
-        assertEquals(-1, readStamp(context, java.time.LocalDate.parse("2024-04-03")))
+            "2024-04-03" to "future-stamp"), store.snapshot().stamps)
+        assertEquals(Appearance(2, 1.15f, false, true, "en"), store.appearance())
+        // 旧偏好原样保留（迁移备份），但改动旧偏好不再影响读取源。
+        assertEquals(0, stampPrefs.getInt("2024-04-01", -1))
+        stampPrefs.edit().putString("2024-04-01", "dog").commit()
+        assertEquals("study", Store(context).snapshot().stamps["2024-04-01"])
+        // 重复打开幂等：标记与数据不变。
+        assertEquals(store.snapshot().stamps, Store(context).snapshot().stamps)
     }
 
     @Test fun invalidArchivesDoNotMutateLocalData() = runBlocking(Dispatchers.IO) {
@@ -305,8 +318,8 @@ class StoreTest {
         val original = Entry(text = "schema-v1")
         store.save(original)
         context.openOrCreateDatabase("daytrace.db", 0, null).use { db ->
-            assertEquals(1, db.version)
-            db.version = 2
+            assertEquals(2, db.version)
+            db.version = 3
         }
         assertTrue(runCatching { Store(context).entries.first() }.isFailure)
         context.openOrCreateDatabase("daytrace.db", 0, null).use { db ->

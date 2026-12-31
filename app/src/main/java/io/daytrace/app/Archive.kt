@@ -1,10 +1,8 @@
 package io.daytrace.app
 
-import android.content.Context
 import android.net.Uri
 import android.util.JsonReader
 import android.util.JsonToken
-import androidx.core.content.edit
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -48,7 +46,6 @@ internal fun Snapshot.compare(target: Snapshot, digest: String): Preview {
 private const val JSON_LIMIT = 16L * 1024 * 1024
 private const val TOTAL_LIMIT = 2_000_000_000L
 private const val PHOTO_COUNT = 20000
-private fun Context.appearance() = getSharedPreferences("appearance", Context.MODE_PRIVATE)
 
 private fun Entry.json() = JSONObject().apply {
     put("id", id)
@@ -63,8 +60,8 @@ private fun Entry.json() = JSONObject().apply {
     put("photos", JSONArray(photos))
 }
 
-private fun Snapshot.json(context: Context): ByteArray {
-    val prefs = context.appearance()
+private fun Snapshot.json(): ByteArray {
+    val appearance = Appearance.fromValues(this.appearance)
     return JSONObject().apply {
         put("version", 1)
         put("entries", JSONArray().also { a -> entries.forEach { a.put(it.json()) } })
@@ -72,11 +69,11 @@ private fun Snapshot.json(context: Context): ByteArray {
         put("media", JSONObject(hashes))
         put("stamps", JSONObject(stamps))
         put("appearance", JSONObject().apply {
-            put("dark", prefs.getInt("dark", 0))
-            put("scale", prefs.getFloat("scale", 1f).toDouble())
-            put("calendar", prefs.getBoolean("calendar", true))
-            put("compact", prefs.getBoolean("compact", false))
-            put("language", prefs.getString("language", "zh-CN"))
+            put("dark", appearance.dark)
+            put("scale", appearance.scale.toDouble())
+            put("calendar", appearance.calendar)
+            put("compact", appearance.compact)
+            put("language", appearance.language)
         })
     }.toString().toByteArray()
 }
@@ -85,7 +82,7 @@ private fun ByteArray.digest() = MessageDigest.getInstance("SHA-256").digest(thi
     .joinToString("") { "%02x".format(it) }
 
 private fun Store.zip(data: Snapshot, stream: OutputStream, progress: (Int) -> Unit) {
-    val bytes = data.json(context)
+    val bytes = data.json()
     val rows = data.entries + listOfNotNull(data.draft)
     val nodes = 11 + rows.sumOf { 11 + it.photos.size } + data.hashes.size + data.stamps.size
     require(nodes <= 800000 && bytes.size <= JSON_LIMIT && data.hashes.size <= PHOTO_COUNT &&
@@ -164,7 +161,7 @@ suspend fun Store.export(uri: Uri, format: String = "zip", progress: (Int) -> Un
             Instant.ofEpochMilli(it.time).atZone(ZoneId.of(it.zone)).toLocalDate().toString()
         }
         val visible = Snapshot(active, null, data.hashes.filterKeys { it in used },
-            data.stamps.filterKeys { it in activeDays })
+            data.stamps.filterKeys { it in activeDays }, data.appearance)
         val update: (Int) -> Unit = { percent ->
             ensureActive()
             progress(percent)
@@ -172,7 +169,7 @@ suspend fun Store.export(uri: Uri, format: String = "zip", progress: (Int) -> Un
         requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).buffered().use { output ->
             when (format) {
                 "zip" -> zip(data, output, update)
-                "json" -> output.write(visible.json(context))
+                "json" -> output.write(visible.json())
                 else -> readable(visible, output, format, update)
             }
         }
@@ -263,25 +260,28 @@ private fun JSONObject.parseSnapshot(): Snapshot {
             }
         }.toSortedMap()
     }
+    // 外观对象旧备份必有；缺失时按无外观处理（不清空本地），类型
+    // 不符整包拒绝，与邮票字段的宽严规则一致。
+    val appearance = if (!has("appearance")) emptyMap() else {
+        val obj = optJSONObject("appearance")
+        require(obj != null) { "Invalid appearance" }
+        require(obj.get("dark") is Int && obj.get("scale") is Number &&
+            obj.get("calendar") is Boolean && obj.get("compact") is Boolean &&
+            (obj.get("language") as String).matches(Regex("[a-zA-Z_-]{0,20}"))) {
+            "Invalid appearance"
+        }
+        mapOf(
+            Appearance.KEY_DARK to obj.getInt("dark").coerceIn(0, 2).toString(),
+            Appearance.KEY_SCALE to obj.getDouble("scale").toFloat().coerceIn(0.75f, 1.75f).toString(),
+            Appearance.KEY_CALENDAR to obj.getBoolean("calendar").toString(),
+            Appearance.KEY_COMPACT to obj.getBoolean("compact").toString(),
+            Appearance.KEY_LANGUAGE to (obj.getString("language")
+                .takeIf { it in listOf("zh-CN", "zh-TW", "en") } ?: "zh-CN")
+        )
+    }
     return Snapshot(entries, draft, ids.associateWith {
         (media.get(it) as String).also { sha -> require(digest.matches(sha)) }
-    }, stamps)
-}
-
-private fun JSONObject.applyAppearance(context: Context) {
-    context.appearance().edit {
-        putInt("dark", getInt("dark").coerceIn(0, 2))
-        putFloat("scale", getDouble("scale").toFloat().coerceIn(0.75f, 1.75f))
-        putBoolean("calendar", getBoolean("calendar"))
-        putBoolean("compact", getBoolean("compact"))
-        putString("language", getString("language").takeIf { it in listOf("zh-CN", "zh-TW", "en") } ?: "zh-CN")
-    }
-}
-
-private fun JSONObject.validateAppearance() {
-    require(get("dark") is Int && get("scale") is Number &&
-        get("calendar") is Boolean && get("compact") is Boolean &&
-        (get("language") as String).matches(Regex("[a-zA-Z_-]{0,20}")))
+    }, stamps, appearance)
 }
 
 // Parse in manifest order. Never extract by user-supplied names or trust ZIP header lengths.
@@ -352,7 +352,6 @@ private suspend fun Store.process(
             val manifest = readJson("manifest.json", 4096)
             val journal = readJson("journal.json", JSON_LIMIT, manifest.getString("journal.json"))
             val data = journal.parseSnapshot()
-            val appearance = journal.getJSONObject("appearance").also { it.validateAppearance() }
             val preview = data.compare(snapshot(), digest)
             require(central.keys == data.hashes.keys.map { "images/$it" }.toSet() +
                 setOf("manifest.json", "journal.json")) { "File list mismatch" }
@@ -381,11 +380,8 @@ private suspend fun Store.process(
             }
             require(zip.nextEntry == null) { "Unexpected file" }
             ensureActive()
-            val inserted = if (expected != null) {
-                merge(data, images, expected).also {
-                    if (expected.emptyTarget) appearance.applyAppearance(context)
-                }
-            } else 0
+            // 外观与邮票在 merge 内与日记同一事务应用（仅空库恢复外观）。
+            val inserted = if (expected != null) merge(data, images, expected) else 0
             progress(100)
             preview to inserted
         }

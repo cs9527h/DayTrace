@@ -255,6 +255,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     val job:Transfer = viewModel()
     val context = LocalContext.current
     var tagsOpen by rememberSaveable { mutableStateOf(false) }
+    var syncOpen by rememberSaveable { mutableStateOf(false) }
     val browserError = tr("无法打开浏览器，请检查浏览器设置。","無法開啟瀏覽器，請檢查瀏覽器設定。","Could not open a browser. Check your browser settings.")
     val pickerError = tr("无法打开文件选择器，请检查系统文件应用。","無法開啟檔案選擇器，請檢查系統檔案應用程式。","Could not open the file picker. Check the system Files app.")
     // A missing documents provider must surface as a message, not a crash
@@ -303,7 +304,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         revision++
         privacy()
     }
-    BackHandler(enabled = !tagsOpen) { if (!job.busy) back() }
+    BackHandler(enabled = !tagsOpen && !syncOpen) { if (!job.busy) back() }
     LaunchedEffect(job.error) { job.error?.let { job.error=null; fail(it) } }
     var license by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -401,6 +402,11 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             schedule=true
                         }
                     }
+                    Group(tr("实验功能","實驗功能","Experimental")) {
+                        Setting(tr("实验性同步（本地目录）","實驗性同步（本機目錄）","Experimental sync (local folder)"),
+                            tr("默认关闭。加密未经独立安全审查，请勿用真实重要日记测试。","預設關閉。加密未經獨立安全審查，請勿用真實重要日記測試。","Off by default. Encryption has not had an independent security review."),
+                            mark = PreferenceMark.Schedule, divider = false) { syncOpen = true }
+                    }
                     Group(tr("关于拾光日记","關於拾光日記","About DayTrace")) {
                         Row(Modifier.fillMaxWidth().padding(start=14.dp, end=14.dp, top=17.dp, bottom=6.dp),
                             verticalAlignment = Alignment.CenterVertically) {
@@ -455,6 +461,17 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                 fadeOut(tween(Motion.State))
     ) {
         TagManagement(store, job, { tagsOpen = false }, fail, active = tagsOpen)
+    }
+    AnimatedVisibility(
+        visible = syncOpen,
+        enter = if (reducedMotion) EnterTransition.None
+            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } +
+                fadeIn(tween(Motion.Press)),
+        exit = if (reducedMotion) ExitTransition.None
+            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 } +
+                fadeOut(tween(Motion.State))
+    ) {
+        SyncSettings(store, { syncOpen = false }, fail)
     }
     license?.let { content ->
         PaperDialog(onDismissRequest={license=null},text={

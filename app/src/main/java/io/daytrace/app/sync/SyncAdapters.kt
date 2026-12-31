@@ -58,6 +58,21 @@ class MemoryAdapter(
         }
     }
 
+    override fun listPage(prefix: String, cursor: String?, limit: Int): ListPage {
+        require(limit > 0) { "limit 必须为正数" }
+        synchronized(lock) {
+            val keys = objects.keys.filter {
+                it.startsWith(prefix) && (cursor == null || it > cursor)
+            }
+            val pageKeys = keys.take(limit)
+            val metas = pageKeys.map { key ->
+                val bytes = objects.getValue(key)
+                ObjectMeta(key, bytes.size.toLong(), sha256Hex(bytes))
+            }
+            return ListPage(metas, if (keys.size > limit) pageKeys.last() else null)
+        }
+    }
+
     override fun delete(key: String): Boolean {
         validateSyncKey(key)
         synchronized(lock) {
@@ -84,6 +99,9 @@ class MemoryAdapter(
  * - [failNext]：接下来 N 次任意操作抛指定异常（默认瞬时失败），之后恢复。
  * - [corruptNext]：接下来 N 次 get 返回被翻转首字节的内容（空对象追加一字节），
  *   模拟远端损坏；引擎应靠校验和/哈希发现并隔离，不得覆盖本地完好数据。
+ * - [dropResponseNext]：接下来 N 次写操作先在被包装适配器上真实执行、
+ *   再抛瞬时失败，模拟「请求已落远端但响应丢失」；引擎必须靠读回
+ *   校验恢复确认，不得重复覆盖或误判失败丢队列。
  */
 class FaultAdapter(
     private val delegate: SyncAdapter
@@ -97,6 +115,7 @@ class FaultAdapter(
         SyncException.Transient("故障注入: 模拟瞬时失败")
     }
     private var corruptionsRemaining = 0
+    private var droppedResponsesRemaining = 0
 
     /** 让接下来 [count] 次操作抛 [exception] 构造的异常（默认瞬时失败）。 */
     fun failNext(
@@ -118,11 +137,20 @@ class FaultAdapter(
         }
     }
 
+    /** 让接下来 [count] 次写操作真实执行后抛瞬时失败（响应丢失）。 */
+    fun dropResponseNext(count: Int) {
+        require(count >= 0) { "count 不得为负" }
+        synchronized(lock) {
+            droppedResponsesRemaining = count
+        }
+    }
+
     /** 清除全部已注入故障。 */
     fun clearFaults() {
         synchronized(lock) {
             failuresRemaining = 0
             corruptionsRemaining = 0
+            droppedResponsesRemaining = 0
         }
     }
 
@@ -138,9 +166,23 @@ class FaultAdapter(
         if (factory != null) throw factory()
     }
 
+    /** 写操作完成后按注入计划模拟响应丢失。 */
+    private fun <T> maybeDropResponse(result: T): T {
+        val drop = synchronized(lock) {
+            if (droppedResponsesRemaining > 0) {
+                droppedResponsesRemaining--
+                true
+            } else {
+                false
+            }
+        }
+        if (drop) throw SyncException.Transient("故障注入: 响应丢失（写已落远端）")
+        return result
+    }
+
     override fun putIfAbsent(key: String, bytes: ByteArray): Boolean {
         maybeFail()
-        return delegate.putIfAbsent(key, bytes)
+        return maybeDropResponse(delegate.putIfAbsent(key, bytes))
     }
 
     override fun get(key: String): StoredObject? {
@@ -174,14 +216,19 @@ class FaultAdapter(
         return delegate.list(prefix)
     }
 
+    override fun listPage(prefix: String, cursor: String?, limit: Int): ListPage {
+        maybeFail()
+        return delegate.listPage(prefix, cursor, limit)
+    }
+
     override fun delete(key: String): Boolean {
         maybeFail()
-        return delegate.delete(key)
+        return maybeDropResponse(delegate.delete(key))
     }
 
     override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? {
         maybeFail()
-        return delegate.putConditional(key, bytes, expectedEtag)
+        return maybeDropResponse(delegate.putConditional(key, bytes, expectedEtag))
     }
 }
 
@@ -249,6 +296,14 @@ class LocalDirAdapter(
             }
             return result.sortedBy { it.key }
         }
+    }
+
+    override fun listPage(prefix: String, cursor: String?, limit: Int): ListPage {
+        require(limit > 0) { "limit 必须为正数" }
+        // 本地目录无原生分页游标，基于全量列举切片；语义与契约一致。
+        val all = list(prefix).filter { cursor == null || it.key > cursor }
+        val page = all.take(limit)
+        return ListPage(page, if (all.size > limit) page.last().key else null)
     }
 
     override fun delete(key: String): Boolean {
