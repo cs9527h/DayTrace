@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -38,6 +41,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -56,12 +60,15 @@ internal fun localPhotoRequest(file: File, maxEdge: Int, retry: Int = 0): ImageR
     }
 }
 
+// Bounded in-memory aspect cache so list photos keep their width on return.
+private val aspectCache = mutableMapOf<String, Float>()
+
 @Composable
 fun Photo(store: Store, id: String, modifier: Modifier, keepAspect: Boolean = false) {
     var attempt by remember(id) { mutableIntStateOf(0) }
     var fallback by remember(id) { mutableStateOf(false) }
     var failed by remember(id) { mutableStateOf(false) }
-    var aspect by remember(id) { mutableFloatStateOf(1f) }
+    var aspect by remember(id) { mutableFloatStateOf(aspectCache[id] ?: 1f) }
     val frame = if (keepAspect) modifier.layout { child, bounds ->
         val width = (bounds.maxHeight * aspect).roundToInt().coerceIn(bounds.minWidth, bounds.maxWidth)
         val height = (width / aspect).roundToInt().coerceIn(bounds.minHeight, bounds.maxHeight)
@@ -81,8 +88,16 @@ fun Photo(store: Store, id: String, modifier: Modifier, keepAspect: Boolean = fa
                     contentScale = if (keepAspect) ContentScale.Fit else ContentScale.Crop,
                     onSuccess = {
                         val image = it.result.drawable
-                        if (keepAspect && image.intrinsicWidth > 0 && image.intrinsicHeight > 0) {
-                            aspect = image.intrinsicWidth.toFloat() / image.intrinsicHeight
+                        if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0) {
+                            val ratio = image.intrinsicWidth.toFloat() / image.intrinsicHeight
+                            // Evict oldest entries only. Clearing the whole
+                            // cache made every visible single photo jump
+                            // width on its next decode.
+                            while (aspectCache.size >= 512 && id !in aspectCache) {
+                                aspectCache.remove(aspectCache.keys.first())
+                            }
+                            aspectCache[id] = ratio
+                            if (keepAspect) aspect = ratio
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
@@ -102,7 +117,7 @@ fun Viewer(
         LaunchedEffect(Unit) { onBack() }
         return
     }
-    val pager = rememberPagerState(index.coerceIn(ids.indices)) { ids.size }
+    val pager = key(ids, index) { rememberPagerState(index.coerceIn(ids.indices)) { ids.size } }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
@@ -116,7 +131,9 @@ fun Viewer(
             saving = true
             scope.launch {
                 try {
-                    store.savePhotoCopy(id, uri)
+                    // A half-written copy is worse than a late toast:
+                    // rotation must not cancel the write midway.
+                    withContext(NonCancellable) { store.savePhotoCopy(id, uri) }
                     Toast.makeText(context, saved, Toast.LENGTH_SHORT).show()
                 } catch (e: CancellationException) {
                     throw e
@@ -129,14 +146,18 @@ fun Viewer(
         }
     }
 
-    var controls by rememberSaveable { mutableStateOf(true) }
+    var controls by rememberSaveable(ids, index) { mutableStateOf(true) }
+    val reducedMotion = rememberReducedMotion()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(state = pager, pageSpacing = 10.dp, modifier = Modifier.fillMaxSize()) { page ->
             ZoomPhoto(store, ids[page], page == pager.settledPage) { controls = !controls }
         }
-        AnimatedVisibility(controls, enter = fadeIn(tween(Motion.State)), exit = fadeOut(tween(Motion.State))) {
+        AnimatedVisibility(controls,
+            enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(Motion.State)),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(Motion.State))) {
             Row(
-                Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .54f))
+                Modifier.fillMaxWidth().background(Brush.verticalGradient(
+                    listOf(Color.Black.copy(alpha = .55f), Color.Transparent)))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -174,8 +195,9 @@ fun Viewer(
                         }
                     }
                 ) {
-                    if (saving) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                    else Ink(Glyph.Save, tr("另存照片", "另存相片", "Save copy"), color = Color.White)
+                    if (saving && !reducedMotion) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                    else Ink(Glyph.Save, tr("另存照片", "另存相片", "Save copy"),
+                        color = Color.White.copy(alpha = if (saving) .45f else 1f))
                 }
             }
         }
@@ -185,6 +207,7 @@ fun Viewer(
 @Composable
 private fun ZoomPhoto(store: Store, id: String, current: Boolean, toggle: () -> Unit) {
     val tap by rememberUpdatedState(toggle)
+    val reducedMotion = rememberReducedMotion()
     val zoomScope = rememberCoroutineScope()
     var zoomJob by remember(id, current) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     DisposableEffect(id, current) { onDispose { zoomJob?.cancel() } }
@@ -211,7 +234,7 @@ private fun ZoomPhoto(store: Store, id: String, current: Boolean, toggle: () -> 
             Button(onClick = { failed = false; attempt++ }) {
                 Text(tr("照片无法加载，重试", "相片無法載入，重試", "Can't load photo · Retry"))
             }
-        } else key(id, current, attempt) {
+        } else key(id, attempt) {
             val maxEdge = if (Runtime.getRuntime().maxMemory() < 200_000_000) 1536 else 2560
             val request = localPhotoRequest(store.file(id), maxEdge, attempt)
             var loaded by remember { mutableStateOf(false) }
@@ -221,11 +244,12 @@ private fun ZoomPhoto(store: Store, id: String, current: Boolean, toggle: () -> 
                 model = request, contentDescription = tr("照片", "相片", "Photo"),
                 modifier = Modifier.fillMaxSize()
                     .onSizeChanged { bounds = it }
-                    .pointerInput(id, current) {
+                    .pointerInput(id, current, reducedMotion) {
                         detectTapGestures(onTap = { tap() }, onDoubleTap = { pivot ->
                             zoomJob?.cancel()
-                            zoomJob = zoomScope.launch {
-                                val target = if (scale > 1f) 1f else 2.5f
+                            val target = if (scale > 1f) 1f else 2.5f
+                            if (reducedMotion) zoom(target / scale, pivot, Offset.Zero)
+                            else zoomJob = zoomScope.launch {
                                 androidx.compose.animation.core.animate(scale, target,
                                     animationSpec = androidx.compose.animation.core.tween(Motion.Photo, easing = Motion.Ease)
                                 ) { value, _ -> zoom(value / scale, pivot, Offset.Zero) }

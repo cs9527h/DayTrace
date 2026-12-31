@@ -71,16 +71,18 @@ class ScheduledBackup(context: Context, parameters: WorkerParameters) :
         val days = prefs.getInt("days", 0)
         if (days == 0) return@withContext Result.success()
         val keep = prefs.getInt("keep", 7).coerceIn(1, 100)
+        var destination: DocumentFile? = null
+        var verified = false
         try {
             val store = Store.get(applicationContext)
             val root = requireNotNull(DocumentFile.fromTreeUri(applicationContext, tree.toUri()))
             val name = "DayTrace-${System.currentTimeMillis()}-${UUID.randomUUID()}.zip"
-            val destination = requireNotNull(root.createFile("application/zip", name))
+            destination = requireNotNull(root.createFile("application/zip", name))
             val previousValue = prefs.getString("history", "").orEmpty()
             val previous = previousValue.lines().filter { it.isNotEmpty() }
             // Some providers reuse document IDs. Never truncate an earlier backup or
             // later delete the newly verified replacement through an old URI.
-            check(previous.none { it.substringAfter(' ') == destination.uri.toString() }) {
+            check(previous.none { it.substringAfter(' ') == destination!!.uri.toString() }) {
                 "Reused backup destination"
             }
             fun checkPolicy() {
@@ -91,11 +93,12 @@ class ScheduledBackup(context: Context, parameters: WorkerParameters) :
                 }
             }
             checkPolicy()
-            store.export(destination.uri)
-            val checked = store.preview(destination.uri)
+            store.export(destination!!.uri)
+            val checked = store.preview(destination!!.uri)
+            verified = true
             checkPolicy()
             // Delete only our own previous URI with a matching digest after a verified replacement.
-            val history = previous + "${checked.digest} ${destination.uri}"
+            val history = previous + "${checked.digest} ${destination!!.uri}"
             val obsolete = history.dropLast(keep)
             val retained = history.takeLast(keep)
             val children = if (obsolete.isEmpty()) emptyMap() else root.listFiles().associateBy { it.uri }
@@ -116,6 +119,9 @@ class ScheduledBackup(context: Context, parameters: WorkerParameters) :
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            // Never leave a partial/unverified backup behind to be mistaken
+            // for a good one or to accumulate on every retry.
+            if (!verified) runCatching { destination?.delete() }
             if (prefs.getString("tree", null) != tree || prefs.getInt("days", 0) == 0) {
                 return@withContext Result.failure()
             }

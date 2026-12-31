@@ -141,11 +141,13 @@ internal fun RoundAction(
     val down by presses.collectIsPressedAsState()
     val amount = animateFloatAsState(if (down) .90f else 1f, tween(Motion.Press), label = "press")
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.size(48.dp).clickable(
-        interactionSource = presses, indication = null, role = Role.Button, onClick = action
+    // A clipped ripple keeps press feedback visible even when the user has
+    // removed animations and the scale below snaps instead of easing.
+    Box(Modifier.size(48.dp).clip(CircleShape).clickable(
+        interactionSource = presses, indication = ripple(), role = Role.Button, onClick = action
     ), contentAlignment = Alignment.Center) {
         val face = if (!lifted) Modifier else Modifier
-            .shadow(4.dp, CircleShape, ambientColor = Color(0x45647780), spotColor = Color(0x39647780))
+            .shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = .08f), spotColor = Color.Black.copy(alpha = .12f))
             .background(colors.surface, CircleShape)
         Box(Modifier.size(38.dp).graphicsLayer {
             scaleX = amount.value
@@ -163,12 +165,17 @@ internal fun PaperMenu(expanded: Boolean, onDismissRequest: () -> Unit, content:
 }
 
 @Composable
-internal fun MenuOption(text: String, mark: Glyph, danger: Boolean = false, click: () -> Unit) {
+internal fun MenuOption(
+    text: String, mark: Glyph?, danger: Boolean = false,
+    modifier: Modifier = Modifier, click: () -> Unit
+) {
     val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     DropdownMenuItem(
         text = { Text(text, style = MaterialTheme.typography.bodyMedium, color = color) },
-        leadingIcon = { Ink(mark, modifier = Modifier.size(19.dp), color = color) },
-        modifier = Modifier.widthIn(min = 166.dp),
+        leadingIcon = mark?.let { glyph ->
+            { Ink(glyph, modifier = Modifier.size(19.dp), color = color) }
+        },
+        modifier = modifier.widthIn(min = 166.dp),
         onClick = click
     )
 }
@@ -185,7 +192,8 @@ internal fun PaperDialog(
         val colors = MaterialTheme.colorScheme
         Surface(
             modifier = Modifier.padding(horizontal = 26.dp, vertical = 16.dp).widthIn(max = 404.dp)
-                .fillMaxWidth(), shape = JournalStyle.panel, color = colors.surface
+                .fillMaxWidth(), shape = JournalStyle.panel, color = colors.surface,
+            shadowElevation = 8.dp
         ) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (title != null) {
@@ -247,12 +255,12 @@ internal fun EmptyJournal(section: Section, message: String, modifier: Modifier 
                         }
                     }
                     drawCircle(colors.tertiary.copy(alpha = .54f), 3.5f, Offset(81f,17f))
-                    drawCircle(colors.primary.copy(alpha = .32f), 2.3f, Offset(8f,48f))
+                    drawCircle(colors.secondary.copy(alpha = .32f), 2.3f, Offset(8f,48f))
                 }
             }
             Box(Modifier.align(Alignment.BottomEnd).padding(end = 5.dp, bottom = 1.dp).size(38.dp)
                 .background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                Ink(glyph, color = colors.primary)
+                Ink(glyph, color = colors.onPrimaryContainer)
             }
         }
         Spacer(Modifier.height(16.dp))

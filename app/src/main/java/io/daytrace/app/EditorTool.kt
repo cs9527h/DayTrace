@@ -43,12 +43,14 @@ internal fun EditorTool(
     kind: Tool,
     label: String,
     enabled: Boolean = true,
-    tint: Color = MaterialTheme.colorScheme.primary,
+    // Tools are quiet ink; the save disc is the one green action here.
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     sending: Boolean = false,
     saved: Boolean = false,
     action: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotion()
     val send = kind == Tool.Save
     val active = enabled || sending
     val interaction = remember { MutableInteractionSource() }
@@ -79,7 +81,7 @@ internal fun EditorTool(
         }
         // Keep a stable send target. Fast writes go straight to the checkmark;
         // an unusually slow write also shows a ring in the same slot.
-        if (sending && !saved) {
+        if (sending && !saved && !reducedMotion) {
             var slow by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
                 delay(400)

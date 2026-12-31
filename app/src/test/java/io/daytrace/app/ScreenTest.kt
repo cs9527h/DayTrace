@@ -18,6 +18,8 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /** Real composables in Android's JVM test environment. No system keyboard is emulated here. */
 @RunWith(RobolectricTestRunner::class)
@@ -105,7 +107,7 @@ class ScreenTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             it.onActivity { screen -> activity = screen }
             await(hasContentDescription("新建日记"))
-            await(hasContentDescription("${today.withDayOfMonth(1)} · 查看当天 · 1"))
+            await(hasContentDescription("${today.withDayOfMonth(1).format(DateTimeFormatter.ofPattern("uuuu年M月d日 EEE", Locale.SIMPLIFIED_CHINESE))} · 查看当天 · 1"))
             capture("calendar")
             ui.onNodeWithContentDescription("新建日记").performClick()
             await(hasTestTag("editor.body"))
@@ -140,7 +142,7 @@ class ScreenTest {
             ui.onNodeWithText("115%",substring=true).performClick()
             ui.onNodeWithContentDescription("返回").performClick()
             ui.onNodeWithContentDescription("日历").performClick()
-            await(hasContentDescription("${today.withDayOfMonth(1)} · 查看当天 · ${if(today.dayOfMonth==1) 2 else 1}"))
+            await(hasContentDescription("${today.withDayOfMonth(1).format(DateTimeFormatter.ofPattern("uuuu年M月d日 EEE", Locale.SIMPLIFIED_CHINESE))} · 查看当天 · ${if(today.dayOfMonth==1) 2 else 1}"))
             capture("night")
         }
     }
