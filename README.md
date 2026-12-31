@@ -12,11 +12,13 @@
 
 ## 下载与试用
 
-**目前处于开发预览阶段，尚无公开稳定版 APK。** 应用版本 0.1.0（1），候选标识 v0.1.0-rc.1。源码已经公开，正式签名包仍需完成真机与发布验收。公开下载以 [官方版本页](https://github.com/cs9527h/DayTrace/releases) 为准；不要把未签名 CI 制品当作升级包。
+**目前处于开发预览阶段，尚无公开稳定版 APK。** 应用版本 0.1.4（5）开发候选。源码已经公开，正式签名包仍需完成真机与发布验收。公开下载以 [官方版本页](https://github.com/cs9527h/DayTrace/releases) 为准；不要把未签名 CI 制品当作升级包。
 
 [安装与真机验收](docs/INSTALL.md) · [项目状态](docs/PROJECT_STATUS.md) · [已知限制](docs/KNOWN_ISSUES.md)
 
 ## 界面预览
+
+以下为早期签名候选在 Android 8.0 模拟器上的运行截图，数据为合成样本；当前邮票与视觉细节已更新，截图待真机验收后重拍。
 
 <p align="center">
   <img width="23%" src="docs/screens/api26/ux-month.png" alt="月历">
