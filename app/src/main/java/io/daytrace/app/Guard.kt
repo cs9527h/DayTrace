@@ -89,6 +89,7 @@ fun Unlock(guard:Guard, unlocked:()->Unit) {
     var password by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
+    var biometricError by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val title = tr("解锁拾光日记","解鎖拾光日記","Unlock DayTrace")
     val cancel = tr("取消","取消","Cancel")
@@ -97,6 +98,14 @@ fun Unlock(guard:Guard, unlocked:()->Unit) {
             object:BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result:BiometricPrompt.AuthenticationResult) {
                     if (guard.biometric && !guard.activity.isFinishing) unlocked()
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    // A failed or locked-out prompt used to close in silence,
+                    // leaving the button looking unresponsive. Cancelling is
+                    // the user's own choice and needs no error.
+                    if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                        errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                        errorCode != BiometricPrompt.ERROR_CANCELED) biometricError = true
                 }
             })
     }
@@ -127,11 +136,16 @@ fun Unlock(guard:Guard, unlocked:()->Unit) {
         if(error) Text(tr("无法解锁，请核对密码和设备密钥。","無法解鎖，請核對密碼和裝置金鑰。","Check the password and device key."),
             color=MaterialTheme.colorScheme.error, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier.padding(top = 10.dp))
+        if(biometricError) Text(tr("生物识别未通过，请重试或输入密码。","生物辨識未通過，請重試或輸入密碼。","Biometrics did not pass. Try again or enter your password."),
+            color=MaterialTheme.colorScheme.error, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.padding(top = 10.dp))
         Spacer(Modifier.height(16.dp))
-        Button(enabled=password.isNotEmpty() && !busy,onClick={ submit() }) {
+        Button(enabled=password.isNotEmpty() && !busy,onClick={ submit() },
+            modifier = Modifier.widthIn(min = 160.dp).heightIn(min = 48.dp)) {
             Text(if(busy) "…" else tr("解锁","解鎖","Unlock"))
         }
         if(guard.biometric && guard.available) TextButton({
+            biometricError = false
             prompt.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle(title)
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .setNegativeButtonText(cancel).build())

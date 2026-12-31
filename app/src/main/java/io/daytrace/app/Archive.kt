@@ -37,8 +37,8 @@ internal fun Snapshot.compare(target: Snapshot, digest: String): Preview {
     hashes.forEach { (id, sha) ->
         require(target.hashes[id]?.let { it == sha } != false) { "Conflicting attachment" }
     }
-    val stampConflicts = stamps.count { (day, index) ->
-        target.stamps[day]?.let { it != index } == true
+    val stampConflicts = stamps.count { (day, id) ->
+        target.stamps[day]?.let { it != id } == true
     }
     return Preview(entries.size, hashes.size, duplicates, conflicts, stamps.size,
         stampConflicts, digest, draft != null,
@@ -141,7 +141,7 @@ private fun Store.readable(data: Snapshot, stream: OutputStream, format: String,
             val f = file(id)
             val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeFile(f.path, options)
-            val mime = requireNotNull(options.outMimeType)
+            val mime = requireNotNull(options.outMimeType) { "Damaged photo $id" }
             emit("<img alt=\"$id\" src=\"data:$mime;base64,")
             val encoded = Base64.getEncoder().wrap(object : java.io.FilterOutputStream(stream) {
                 override fun close() = flush()
@@ -248,9 +248,18 @@ private fun JSONObject.parseSnapshot(): Snapshot {
                 // (e.g. marks from a larger plate set).
                 require(runCatching { LocalDate.parse(day) }.getOrNull()
                     ?.toString() == day) { "Invalid stamp date" }
-                val index = marks.get(day)
-                require(index is Int) { "Invalid stamp index" }
-                if (index in 0 until stampPlateCount) put(day, index)
+                // New backups carry stable string IDs; old backups carry
+                // legacy indices, migrated here (48..59 city plates map to
+                // travel/mountain, never silently dropped). Truly
+                // out-of-range indices are skipped; wrong types reject.
+                when (val value = marks.get(day)) {
+                    is String -> {
+                        require(stampIdPattern.matches(value)) { "Invalid stamp id" }
+                        put(day, value)
+                    }
+                    is Int -> legacyStampId(value)?.let { put(day, it) }
+                    else -> error("Invalid stamp value")
+                }
             }
         }.toSortedMap()
     }
@@ -265,7 +274,7 @@ private fun JSONObject.applyAppearance(context: Context) {
         putFloat("scale", getDouble("scale").toFloat().coerceIn(0.75f, 1.75f))
         putBoolean("calendar", getBoolean("calendar"))
         putBoolean("compact", getBoolean("compact"))
-        putString("language", getString("language"))
+        putString("language", getString("language").takeIf { it in listOf("zh-CN", "zh-TW", "en") } ?: "zh-CN")
     }
 }
 

@@ -17,6 +17,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -30,6 +32,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
@@ -92,14 +95,17 @@ private fun PreferenceSwitch(checked: Boolean) {
 @Composable
 private fun Setting(
     name: String, subtitle: String? = null, checked: Boolean? = null, value: String? = null,
-    mark: PreferenceMark? = null, divider: Boolean = true, action: () -> Unit
+    mark: PreferenceMark? = null, divider: Boolean = true, enabled: Boolean = true,
+    action: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val control = if (checked == null) Modifier.clickable(role = Role.Button, onClick = action)
-        else Modifier.toggleable(checked, role = Role.Switch) { action() }
+    val control = if (checked == null)
+        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = action)
+        else Modifier.toggleable(checked, enabled = enabled, role = Role.Switch) { action() }
     val stack = value != null && LocalDensity.current.fontScale > 1.2f
     val edge = if (mark == null) 0.dp else 13.dp
-    Row(Modifier.fillMaxWidth().then(control).heightIn(min = 53.dp)
+    Row(Modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else .45f }
+        .then(control).heightIn(min = 53.dp)
         .drawBehind {
             if (mark != null && divider) {
                 val end = size.height - .25.dp.toPx()
@@ -228,8 +234,10 @@ class Transfer : ViewModel() {
     var error by mutableStateOf<Throwable?>(null)
     val busy get() = progress >= 0
 
-    fun submit(action:suspend ((Int)->Unit)->String?) {
-        if (busy) return
+    /** False when another transfer owns the slot, so callers keep their
+     *  dialog or page open instead of silently dropping the action. */
+    fun submit(action:suspend ((Int)->Unit)->String?): Boolean {
+        if (busy) return false
         progress = 0
         viewModelScope.launch {
             try { result = action { value -> progress = value } }
@@ -237,6 +245,7 @@ class Transfer : ViewModel() {
             catch (e:Exception) { error=e }
             finally { progress=-1 }
         }
+        return true
     }
 }
 
@@ -247,6 +256,14 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     val context = LocalContext.current
     var tagsOpen by rememberSaveable { mutableStateOf(false) }
     val browserError = tr("无法打开浏览器，请检查浏览器设置。","無法開啟瀏覽器，請檢查瀏覽器設定。","Could not open a browser. Check your browser settings.")
+    val pickerError = tr("无法打开文件选择器，请检查系统文件应用。","無法開啟檔案選擇器，請檢查系統檔案應用程式。","Could not open the file picker. Check the system Files app.")
+    // A missing documents provider must surface as a message, not a crash
+    // or a row that appears to ignore the tap.
+    fun launchSafely(block: () -> Unit) {
+        if (job.busy) return
+        try { block() } catch (_: ActivityNotFoundException) { job.result = pickerError }
+        catch (_: SecurityException) { job.result = pickerError }
+    }
     val prefs = guard.prefs
     val backups = LocalContext.current.getSharedPreferences("backups",0)
     var revision by remember { mutableIntStateOf(0) }
@@ -303,7 +320,12 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         Choice(tr("主题","主題","Theme"),listOf(tr("跟随系统","跟隨系統","System"),
                             tr("浅色","淺色","Light"),tr("深色","深色","Dark")),config.dark, mark = PreferenceMark.Theme) { change(config.copy(dark=it)) }
                         val scales = listOf(.9f,1f,1.15f,1.3f)
-                        Choice(tr("字号","字級","Font size"),listOf("90%","100%","115%","130%"),scales.indexOf(config.scale).coerceAtLeast(0),scales, PreferenceMark.Type) {
+                        // A restored scale between presets shows its nearest
+                        // preset instead of falsely claiming 90%.
+                        val scaleIndex = scales.indices.minByOrNull {
+                            kotlin.math.abs(scales[it] - config.scale)
+                        } ?: 1
+                        Choice(tr("字号","字級","Font size"),listOf("90%","100%","115%","130%"),scaleIndex,scales, PreferenceMark.Type) {
                             change(config.copy(scale=scales[it]))
                         }
                         val languages = listOf("zh-CN","zh-TW","en")
@@ -347,24 +369,34 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                     Group(tr("数据与备份","資料與備份","Data & backup")) {
                         Text(tr("备份和导出均未加密。请选择可信位置，ZIP 包含回收站和草稿。","備份和匯出均未加密。請選擇可信位置，ZIP 包含回收筒和草稿。","Files are unencrypted. Choose a trusted location. ZIP includes trash and draft."),
                             style=MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp))
-                        Setting(tr("完整备份","完整備份","Full backup"),value = "ZIP", mark = PreferenceMark.Archive) {
-                            destination.launch("DayTrace-${System.currentTimeMillis()}.zip")
+                        Setting(tr("完整备份","完整備份","Full backup"),value = "ZIP", mark = PreferenceMark.Archive,
+                            enabled = !job.busy) {
+                            launchSafely { destination.launch("DayTrace-${System.currentTimeMillis()}.zip") }
                         }
-                        Setting(tr("预览与合并备份","預覽與合併備份","Preview & merge ZIP"), mark = PreferenceMark.Restore) { source.launch(arrayOf("*/*")) }
-                        Setting(tr("导出日记","匯出日記","Export entries"),"JSON · Markdown · HTML · CSV", mark = PreferenceMark.Export) { formats=true }
+                        Setting(tr("预览与合并备份","預覽與合併備份","Preview & merge ZIP"), mark = PreferenceMark.Restore,
+                            enabled = !job.busy) { launchSafely { source.launch(arrayOf("*/*")) } }
+                        Setting(tr("导出日记","匯出日記","Export entries"),"JSON · Markdown · HTML · CSV", mark = PreferenceMark.Export,
+                            enabled = !job.busy) { formats=true }
                         val intact = tr("照片校验通过","相片驗證通過","All photo checks passed")
                         val broken = tr("缺失或损坏的照片","遺失或損壞的相片","Missing or damaged photos")
-                        Setting(tr("检查照片完整性","檢查相片完整性","Check photo integrity"), mark = PreferenceMark.Verify) {
+                        Setting(tr("检查照片完整性","檢查相片完整性","Check photo integrity"), mark = PreferenceMark.Verify,
+                            enabled = !job.busy) {
                             job.submit { store.verify().let {
                                 if(it.isEmpty()) intact else "$broken (${it.size})\n"+it.take(20).joinToString("\n")
                             } }
                         }
                         val active = backups.getInt("days",0)
                         val last = backups.getLong("last",0)
-                        val status = if (backups.getBoolean("failed",false)) tr("最近一次失败","最近一次失敗","Last run failed")
-                            else if(last!=0L) DateFormat.getDateTimeInstance().format(Date(last)) else tr("尚无备份","尚無備份","No runs yet")
+                        val failedLabel = tr("最近一次失败","最近一次失敗","Last run failed")
+                        val noRunsLabel = tr("尚无备份","尚無備份","No runs yet")
+                        val lastLabel = remember(last) {
+                            if (last != 0L) DateFormat.getDateTimeInstance().format(Date(last)) else null
+                        }
+                        val status = if (backups.getBoolean("failed",false)) failedLabel
+                            else lastLabel ?: noRunsLabel
                         Setting(tr("自动备份","自動備份","Scheduled backup"),
-                            (when(active){1->daily;7->weekly;else->close})+" · "+status, mark = PreferenceMark.Schedule, divider = false) {
+                            (when(active){1->daily;7->weekly;else->close})+" · "+status, mark = PreferenceMark.Schedule, divider = false,
+                            enabled = !job.busy) {
                             days=if(active==7) 7 else 1
                             schedule=true
                         }
@@ -412,12 +444,15 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
             }
         }
     }
+    val reducedMotion = rememberReducedMotion()
     AnimatedVisibility(
         visible = tagsOpen,
-        enter = slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } +
-            fadeIn(tween(Motion.Press)),
-        exit = slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 } +
-            fadeOut(tween(Motion.State))
+        enter = if (reducedMotion) EnterTransition.None
+            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } +
+                fadeIn(tween(Motion.Press)),
+        exit = if (reducedMotion) ExitTransition.None
+            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 } +
+                fadeOut(tween(Motion.State))
     ) {
         TagManagement(store, job, { tagsOpen = false }, fail, active = tagsOpen)
     }
@@ -435,7 +470,10 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                 Spacer(Modifier.height(8.dp))
                 listOf("JSON","Markdown","HTML","CSV").zip(listOf("json","md","html","csv")).forEach { (name,ext) ->
                     HorizontalDivider(thickness = JournalStyle.rule)
-                    Setting(name, value = ".$ext") { format=ext; formats=false; textDestination.launch("DayTrace-${System.currentTimeMillis()}.$ext") }
+                    Setting(name, value = ".$ext", enabled = !job.busy) {
+                        format=ext; formats=false
+                        launchSafely { textDestination.launch("DayTrace-${System.currentTimeMillis()}.$ext") }
+                    }
                 }
             }
         })
@@ -446,8 +484,14 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
             val choices=listOf(1,3,7,14,30)
             if(days!=0) Choice(tr("保留份数","保留份數","Copies to keep"),choices.map(Int::toString),choices.indexOf(keep).coerceAtLeast(0)){keep=choices[it]}
         }},confirmButton={TextButton({
-            schedule=false
-            if(days==0) job.submit { store.schedule(null,0,keep); applied } else tree.launch(null)
+            // Keep the dialog if a transfer already owns the slot instead
+            // of closing on a silently dropped action.
+            if(days==0) {
+                if (job.submit { store.schedule(null,0,keep); applied }) schedule=false
+            } else if (!job.busy) {
+                schedule=false
+                launchSafely { tree.launch(null) }
+            }
         }){ Text(if(days==0) close else tr("选择文件夹","選擇資料夾","Choose folder")) }},
         dismissButton={TextButton({schedule=false}) {Text(cancel)}})
     job.preview?.let { (uri,p) ->
@@ -459,8 +503,8 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                 Spacer(Modifier.height(12.dp))
                 Text(tr("重复和冲突将跳过，邮票只补本地缺失的日期、冲突保留本地。仅空库恢复草稿和外观设置。","重複和衝突將略過，郵票只補本地缺失的日期、衝突保留本地。僅空資料庫還原草稿和外觀設定。","Duplicates and conflicts are skipped; stamps only fill missing days and local marks win conflicts. Only an empty library receives the draft and appearance."))
             }},confirmButton={TextButton({
-                job.preview=null
-                job.submit { tick -> "$restored · ${store.restore(uri,p,tick)}" }
+                if (job.submit { tick -> "$restored · ${store.restore(uri,p,tick)}" })
+                    job.preview=null
             }){Text(tr("合并","合併","Merge"))}},dismissButton={TextButton({job.preview=null}){Text(cancel)}})
     }
     if(job.busy) PaperDialog(onDismissRequest={},confirmButton=null,text={

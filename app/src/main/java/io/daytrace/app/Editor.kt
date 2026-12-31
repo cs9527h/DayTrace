@@ -10,6 +10,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.contentDescription
@@ -59,6 +61,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -86,10 +89,13 @@ fun Editor(
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember(session) { FocusRequester() }
-    val reveal = remember(session) { Animatable(0f) }
+    val reducedMotion = rememberReducedMotion()
+    val reveal = remember(session) { Animatable(if (reducedMotion) 1f else 0f) }
     var expanded by rememberSaveable(session) { mutableStateOf(false) }
     val expansion = animateFloatAsState(
-        if (expanded) 1f else 0f, tween(Motion.Page, easing = Motion.Ease), label = "writing space"
+        if (expanded) 1f else 0f,
+        if (reducedMotion) snap() else tween(Motion.Page, easing = Motion.Ease),
+        label = "writing space"
     )
     var options by rememberSaveable(session) { mutableStateOf(false) }
     var discard by rememberSaveable(session) { mutableStateOf(false) }
@@ -104,7 +110,10 @@ fun Editor(
             val cleanup: () -> Unit = {
                 scope.launch {
                     try {
-                        withContext(Dispatchers.IO) { context.contentResolver.delete(uri, null, null) }
+                        // Rotating away must not strand the camera temp file.
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            context.contentResolver.delete(uri, null, null)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -122,11 +131,13 @@ fun Editor(
     LaunchedEffect(session, session.completed) {
         val action = session.completed
         if (action == null) {
-            reveal.animateTo(1f, tween(Motion.Sheet, easing = Motion.Ease))
+            if (reducedMotion) reveal.snapTo(1f)
+            else reveal.animateTo(1f, tween(Motion.Sheet, easing = Motion.Ease))
             return@LaunchedEffect
         }
         keyboard?.hide()
-        reveal.animateTo(0f, tween(Motion.State, easing = Motion.Ease))
+        if (reducedMotion) reveal.snapTo(0f)
+        else reveal.animateTo(0f, tween(Motion.State, easing = Motion.Ease))
         holder.release(session)
         if (action == Finish.SAVE) onSaved() else onClose()
     }
@@ -180,7 +191,8 @@ fun Editor(
                     short -> 66.dp
                     else -> 88.dp
                 },
-                tween(Motion.State, easing = Motion.Ease), label = "photo row"
+                if (reducedMotion) snap() else tween(Motion.State, easing = Motion.Ease),
+                label = "photo row"
             )
             Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
                 Surface(
@@ -228,10 +240,11 @@ fun Editor(
                             val details = listOf(entry.mood, entry.weather, entry.tags).filter { it.isNotBlank() }
                             if (details.isNotEmpty()) {
                                 Text(
-                                    details.joinToString("  ·  "), color = colors.primary,
+                                    details.joinToString("  ·  "), color = colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyMedium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable { options = true }.padding(horizontal = 24.dp, vertical = 8.dp)
+                                    modifier = Modifier.clickable(role = Role.Button) { options = true }
+                                        .padding(horizontal = 24.dp, vertical = 12.dp)
                                 )
                             }
                         }
@@ -248,15 +261,15 @@ fun Editor(
                             ) {
                                 itemsIndexed(entry.photos, key = { _, id -> id }) { index, id ->
                                     Box(Modifier.animateItem(
-                                        fadeInSpec = tween(Motion.Photo, easing = Motion.Ease),
-                                        placementSpec = tween(Motion.State, easing = Motion.Ease),
-                                        fadeOutSpec = tween(Motion.Press)
+                                        fadeInSpec = if (reducedMotion) null else tween(Motion.Photo, easing = Motion.Ease),
+                                        placementSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
+                                        fadeOutSpec = if (reducedMotion) null else tween(Motion.Press)
                                     )) {
                                         Photo(store, id, Modifier.size(if (short) 56.dp else 74.dp).clip(RoundedCornerShape(10.dp))
                                             .clickable { keyboard?.hide(); onView(entry.photos, index) })
                                         IconButton(
                                             onClick = { session.update(session.entry.copy(photos = session.entry.photos - id)) },
-                                            modifier = Modifier.align(Alignment.TopEnd).size(40.dp)
+                                            modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
                                         ) {
                                             Ink(
                                                 Glyph.Close, tr("移除照片", "移除相片", "Remove photo"),
@@ -275,7 +288,13 @@ fun Editor(
                                 modifier = Modifier.clickable { session.persist() }.padding(horizontal = 16.dp)
                             )
                         } else if (progress != null) {
-                            if (progress.second == 1) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            if (progress.second == 1 && reducedMotion) Text(
+                                tr("导入照片中…", "匯入相片中…", "Importing photo…"),
+                                color = colors.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                            )
+                            else if (progress.second == 1) LinearProgressIndicator(Modifier.fillMaxWidth())
                             else LinearProgressIndicator(
                                 progress = { (progress.first - 1f) / progress.second },
                                 modifier = Modifier.fillMaxWidth()
@@ -395,12 +414,12 @@ private fun EditorDate(time: Long, zone: String, withIcon: Boolean, modifier: Mo
         val day = remember(date, pattern, locale) { date.format(DateTimeFormatter.ofPattern(pattern, locale)) }
         val hour = remember(date, locale) { date.format(DateTimeFormatter.ofPattern("HH:mm", locale)) }
         Row(
-            Modifier.weight(1f, fill = false).clickable { picker = "date" }
-                .heightIn(min = 44.dp).padding(horizontal = 4.dp),
+            Modifier.weight(1f, fill = false).clickable(role = Role.Button) { picker = "date" }
+                .heightIn(min = 48.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (withIcon) {
-                Ink(Glyph.Calendar, modifier = Modifier.size(17.dp), color = colors.primary)
+                Ink(Glyph.Calendar, modifier = Modifier.size(17.dp), color = colors.onSurfaceVariant)
                 Spacer(Modifier.width(7.dp))
             }
             Text(
@@ -410,7 +429,8 @@ private fun EditorDate(time: Long, zone: String, withIcon: Boolean, modifier: Mo
         }
         Box(Modifier.padding(horizontal = 3.dp).size(3.dp).background(colors.outline, CircleShape))
         Box(
-            Modifier.clickable { picker = "time" }.heightIn(min = 44.dp).padding(horizontal = 5.dp),
+            Modifier.clickable(role = Role.Button) { picker = "time" }
+                .heightIn(min = 48.dp).padding(horizontal = 5.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             Text(hour, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,
@@ -446,7 +466,7 @@ private fun Formatting(session: EditorSession) {
     Box {
         val label = tr("文字格式", "文字格式", "Formatting")
         IconButton(onClick = { open = true }, modifier = Modifier.semantics { contentDescription = label }) {
-            Text("Aa", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.primary)
+            Text("Aa", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         PaperMenu(expanded = open, onDismissRequest = { open = false }) {
             for ((prefix, title) in listOf(
@@ -467,7 +487,7 @@ private fun MoreEditorActions(session: EditorSession, preparingCamera: Boolean, 
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }, enabled = !session.busy && !preparingCamera, modifier = Modifier.testTag("editor.more")) {
-            MoreInk(tr("更多", "更多", "More"), MaterialTheme.colorScheme.primary)
+            MoreInk(tr("更多", "更多", "More"), MaterialTheme.colorScheme.onSurfaceVariant)
         }
         PaperMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuOption(

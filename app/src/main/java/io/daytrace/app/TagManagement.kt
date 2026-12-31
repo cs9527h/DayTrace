@@ -59,6 +59,7 @@ internal fun TagManagement(
     BackHandler(enabled = active) { back() }
     val list = rememberLazyListState()
     val colors = MaterialTheme.colorScheme
+    val reducedMotion = rememberReducedMotion()
     val overlay = if (active) Modifier else Modifier.clearAndSetSemantics {}
     Surface(overlay.fillMaxSize(), color = colors.background) {
         Box(Modifier.safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
@@ -67,9 +68,10 @@ internal fun TagManagement(
                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = .45f))
                 if (source.isNotEmpty()) {
                     // Move only this layer. The editor and IME have a stable height contract.
-                    val entrance = remember { Animatable(0f) }
+                    val entrance = remember { Animatable(if (reducedMotion) 1f else 0f) }
                     LaunchedEffect(entrance) {
-                        entrance.animateTo(1f, tween(Motion.State, easing = Motion.Ease))
+                        if (reducedMotion) entrance.snapTo(1f)
+                        else entrance.animateTo(1f, tween(Motion.State, easing = Motion.Ease))
                     }
                     Column(Modifier.graphicsLayer {
                         translationX = (1f - entrance.value) * 18.dp.toPx()
@@ -89,18 +91,25 @@ internal fun TagManagement(
                             supportingText = { Text(if (valid) tr("留空仅移除标签，保留日记。",
                                 "留空只移除標籤，保留日記。","Leave blank to remove only the tag.")
                                 else tr("请输入单个标签","請輸入單一標籤","Enter one tag")) })
-                        Button(enabled = active && valid && dest != source && n > 0, onClick = {
+                        Button(enabled = active && valid && dest != source && n > 0 && !job.busy, onClick = {
                             val old = source
                             val newName = dest
-                            close()
-                            job.submit { "$done · ${store.replaceTag(old, newName, n)}" }
+                            // Close only once the transfer slot accepts the
+                            // work; a busy slot used to drop it silently.
+                            if (job.submit { "$done · ${store.replaceTag(old, newName, n)}" }) close()
                         }, colors = ButtonDefaults.buttonColors(
                             containerColor = if (dest.isEmpty()) colors.error else colors.primary,
                             contentColor = if (dest.isEmpty()) colors.onError else colors.onPrimary
                         ), shape = JournalStyle.field,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(action) }
                     }
-                } else if (counts == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else if (counts == null) {
+                    if (reducedMotion) Text(
+                        tr("加载中…", "載入中…", "Loading…"),
+                        Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    else LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
                 else {
                     Text(tr("不含回收站及有草稿的日记。","不含回收筒及有草稿的日記。",
                         "Excludes trash and entries with drafts."),

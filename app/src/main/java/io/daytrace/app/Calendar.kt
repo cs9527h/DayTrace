@@ -41,9 +41,15 @@ internal fun chooseDay(context: Context, day: LocalDate, dark: Boolean, onChoose
 }
 
 @Composable
-internal fun monthName(month: YearMonth) = month.format(
-    DateTimeFormatter.ofPattern(tr("uuuu年M月", "uuuu年M月", "MMMM uuuu"), uiLocale())
-)
+internal fun monthName(month: YearMonth): String {
+    val pattern = tr("uuuu年M月", "uuuu年M月", "MMMM uuuu")
+    val locale = uiLocale()
+    // The masthead recomposes on scroll-adjacent state; do not rebuild a
+    // formatter for the same month and language every time.
+    return remember(month, pattern, locale) {
+        month.format(DateTimeFormatter.ofPattern(pattern, locale))
+    }
+}
 
 /** One title moves with the finger, from the first list row into the toolbar.
  * The scroll offset is read only during measurement/placement. In particular no
@@ -142,7 +148,9 @@ internal fun DateNumber(day: LocalDate, today: LocalDate, filled: Boolean = true
     val diameter = with(LocalDensity.current) { style.lineHeight.toDp() + 3.dp }.coerceAtLeast(21.dp)
     val highlight = when {
         active -> JournalStyle.today
-        chosen -> ink.primary
+        // The last-opened day is a pale wash; solid green is reserved for
+        // the one primary action on screen.
+        chosen -> ink.primaryContainer
         else -> Color.Transparent
     }
     Box(Modifier.size(diameter).background(highlight, CircleShape), contentAlignment = Alignment.Center) {
@@ -150,7 +158,7 @@ internal fun DateNumber(day: LocalDate, today: LocalDate, filled: Boolean = true
             fontWeight = if (filled || active || chosen) FontWeight.Medium else FontWeight.Normal,
             color = when {
                 active -> JournalStyle.onToday
-                chosen -> ink.onPrimary
+                chosen -> ink.onPrimaryContainer
                 filled -> ink.onSurface
                 else -> ink.onSurfaceVariant
             })
@@ -192,6 +200,13 @@ internal fun MonthGrid(
     HorizontalPager(state = pager, verticalAlignment = Alignment.Top, pageSpacing = 10.dp) { page ->
         val month = start.plusMonths(page.toLong())
         val shift = month.atDay(1).dayOfWeek.value % 7
+        // Spoken dates, formatted once per page instead of an ISO string
+        // TalkBack reads out digit by digit.
+        val dayPattern = tr("uuuu年M月d日 EEE", "uuuu年M月d日 EEE", "EEE, d MMM uuuu")
+        val dayLabels = remember(month, dayPattern, locale) {
+            val format = DateTimeFormatter.ofPattern(dayPattern, locale)
+            (1..month.lengthOfMonth()).map { month.atDay(it).format(format) }
+        }
         // Keep a constant row rhythm across page boundaries, including February.
         Column(Modifier.padding(top = 5.dp).graphicsLayer {
             val distance = kotlin.math.abs(pager.getOffsetDistanceInPages(page)).coerceIn(0f, 1f)
@@ -211,7 +226,7 @@ internal fun MonthGrid(
                                 Modifier.weight(1f).clip(MaterialTheme.shapes.small)
                                     .clickable { open(date) }
                                     .semantics(mergeDescendants = true) {
-                                        contentDescription = "$date · $action · ${entries.size}"
+                                        contentDescription = "${dayLabels[d - 1]} · $action · ${entries.size}"
                                         this.selected = chosen
                                     }
                                     .padding(start = 2.dp, end = 2.dp, bottom = weekGap),
@@ -243,27 +258,37 @@ internal fun WeekStrip(day: LocalDate, today: LocalDate, choose: (LocalDate) -> 
             choose(next.coerceIn(LocalDate.of(1,1,1), LocalDate.of(9999,12,31)))
         }
     }
+    val colors = MaterialTheme.colorScheme
+    val locale = uiLocale()
     HorizontalPager(state = pager) { page ->
+        val dayPattern = tr("uuuu年M月d日 EEE", "uuuu年M月d日 EEE", "EEE, d MMM uuuu")
+        val dayLabels = remember(page, dayPattern, locale) {
+            val format = DateTimeFormatter.ofPattern(dayPattern, locale)
+            (0..6).map { start.plusWeeks(page.toLong()).plusDays(it.toLong()).format(format) }
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             repeat(7) { i ->
                 val date = start.plusWeeks(page.toLong()).plusDays(i.toLong())
                 val active = date == day
                 Box(Modifier.weight(1f).heightIn(min = 48.dp)
                     .clickable(enabled = date.year in 1..9999) { choose(date) }
-                    .semantics { contentDescription = date.toString(); selected = active },
+                    .semantics { contentDescription = dayLabels[i]; selected = active },
                     contentAlignment = Alignment.Center) {
-                    val colors = MaterialTheme.colorScheme
+                    // Selected is a pale wash ringed in pine; today keeps its
+                    // orange fill, and the ring still marks it when selected.
                     Box(Modifier.sizeIn(minWidth = 34.dp, minHeight = 34.dp)
                         .background(when {
-                            active -> colors.primary
                             date == today -> JournalStyle.today
+                            active -> colors.primaryContainer
                             else -> Color.Transparent
-                        }, CircleShape),
+                        }, CircleShape)
+                        .then(if (active) Modifier.border(1.5.dp, colors.primary, CircleShape)
+                            else Modifier),
                         contentAlignment = Alignment.Center) {
                         Text(date.dayOfMonth.toString(), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
                             color = when {
-                                active -> colors.onPrimary
                                 date == today -> JournalStyle.onToday
+                                active -> colors.onPrimaryContainer
                                 else -> colors.onSurface
                             })
                     }
@@ -276,8 +301,12 @@ internal fun WeekStrip(day: LocalDate, today: LocalDate, choose: (LocalDate) -> 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMonth) -> Unit) {
-    var year by rememberSaveable { mutableIntStateOf(initial.year) }
-    var month by rememberSaveable { mutableIntStateOf(initial.monthValue) }
+    // Keyed by the month being opened: unkeyed saveable state survives
+    // dismissal, so reopening from another month restored the last pick
+    // instead of the month on screen. Rotation within one opening still
+    // keeps the wheels where the user left them.
+    var year by rememberSaveable(initial) { mutableIntStateOf(initial.year) }
+    var month by rememberSaveable(initial) { mutableIntStateOf(initial.monthValue) }
     // Native wheels otherwise inherit the Activity theme even if the journal is dark.
     val wheelStyle = if (MaterialTheme.colorScheme.surface.luminance() < .5f)
         android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar

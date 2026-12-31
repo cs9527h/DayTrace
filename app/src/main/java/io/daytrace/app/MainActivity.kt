@@ -121,6 +121,7 @@ private fun Diary(
     LaunchedEffect(retry) { drafts.read() }
     val view:(List<String>,Int)->Unit = { ids, index -> session.viewer = ids to index }
     val pages = rememberSaveableStateHolder()
+    val reducedMotion = rememberReducedMotion()
     Box(Modifier.fillMaxSize()) {
         if (entries != null) pages.SaveableStateProvider("timeline") {
             Journal(entries!!, store, appearance.calendar, draft != null,
@@ -134,11 +135,16 @@ private fun Diary(
                     else session.editing = it ?: entry
                 } },
                 { session.settings = true }, view, fail)
-        } else CircularProgressIndicator(Modifier.align(Alignment.Center))
+        } else if (reducedMotion) Text(tr("加载中…", "載入中…", "Loading…"),
+            Modifier.align(Alignment.Center), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else CircularProgressIndicator(Modifier.align(Alignment.Center))
         androidx.compose.animation.AnimatedVisibility(
             visible = session.settings,
-            enter = slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } + fadeIn(tween(Motion.State)),
-            exit = slideOutHorizontally(tween(Motion.State)) { it / 8 } + fadeOut(tween(Motion.State))
+            enter = if (reducedMotion) EnterTransition.None
+                else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } + fadeIn(tween(Motion.State)),
+            exit = if (reducedMotion) ExitTransition.None
+                else slideOutHorizontally(tween(Motion.State)) { it / 8 } + fadeOut(tween(Motion.State))
         ) {
             Settings(store,guard,appearance,change,{
                 session.settings = false
@@ -153,8 +159,10 @@ private fun Diary(
         }
         androidx.compose.animation.AnimatedVisibility(
             visible = session.viewer != null,
-            enter = scaleIn(tween(Motion.Photo, easing = Motion.Ease), .92f) + fadeIn(tween(Motion.State)),
-            exit = scaleOut(tween(Motion.State), .96f) + fadeOut(tween(Motion.State))
+            enter = if (reducedMotion) EnterTransition.None
+                else scaleIn(tween(Motion.Photo, easing = Motion.Ease), .92f) + fadeIn(tween(Motion.State)),
+            exit = if (reducedMotion) ExitTransition.None
+                else scaleOut(tween(Motion.State), .96f) + fadeOut(tween(Motion.State))
         ) {
             // Preserve only the IDs during exit. Disposal releases the image subtree.
             var previous by remember { mutableStateOf(session.viewer) }

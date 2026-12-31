@@ -32,7 +32,9 @@ internal fun PreferenceBadge(mark: PreferenceMark) {
     val colors = MaterialTheme.colorScheme
     val privacy = mark in setOf(PreferenceMark.Screen, PreferenceMark.Lock,
         PreferenceMark.Timer, PreferenceMark.Recent, PreferenceMark.Fingerprint)
-    val ink = if (privacy) colors.tertiary else colors.primary
+    // Secondary, not primary: a column of full-strength green badges
+    // out-shouts the setting names they sit beside.
+    val ink = if (privacy) colors.tertiary else colors.secondary
     val ground = if (privacy) colors.tertiaryContainer else colors.primaryContainer
     Box(Modifier.size(29.dp).background(ground.copy(alpha = .55f),
         RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
@@ -44,7 +46,7 @@ internal fun PreferenceBadge(mark: PreferenceMark) {
 @Composable
 internal fun PreferenceIcon(mark: PreferenceMark, modifier: Modifier = Modifier, tint: Color? = null) {
     val colors = MaterialTheme.colorScheme
-    val ink = tint ?: if (mark == PreferenceMark.Next) colors.outline.copy(alpha=.75f) else colors.primary
+    val ink = tint ?: if (mark == PreferenceMark.Next) colors.outline.copy(alpha=.75f) else colors.secondary
     val accent = ink
     Canvas(modifier.size(22.dp)) {
         val line = Stroke(1.65f, cap = StrokeCap.Round, join = StrokeJoin.Round)

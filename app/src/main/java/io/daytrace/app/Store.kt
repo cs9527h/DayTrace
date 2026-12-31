@@ -48,7 +48,7 @@ internal data class Snapshot(
     val entries: List<Entry>,
     val draft: Entry?,
     val hashes: Map<String, String>,
-    val stamps: Map<String, Int> = emptyMap()
+    val stamps: Map<String, String> = emptyMap()
 )
 
 // The framework default handler may delete a corrupt database. Never create a blank
@@ -176,7 +176,8 @@ class Store internal constructor(context: Context) {
             require(existing.sha() == sha) { "Unregistered original has different content" }
         } else {
             val pending = marker(id)
-            pending.parentFile!!.mkdirs()
+            check(pending.parentFile!!.mkdirs() || pending.parentFile!!.isDirectory) {
+                "Could not create pending directory" }
             check(pending.createNewFile()) { "Unfinished import, restart before retrying" }
         }
         image.publish(this, id)
@@ -227,7 +228,7 @@ class Store internal constructor(context: Context) {
     }
 
     suspend fun favorite(id: String, value: Boolean) = database {
-        execSQL("UPDATE records SET favorite=? WHERE id=?", arrayOf<Any>(if (value) 1 else 0, checkId(id)))
+        execSQL("UPDATE records SET favorite=? WHERE slot=?", arrayOf<Any>(if (value) 1 else 0, checkId(id)))
         revision.value += 1
     }
 
@@ -285,8 +286,8 @@ class Store internal constructor(context: Context) {
                     arrayOf(id, id)) == 1
             }
         }
-        revision.value += 1
         candidates.forEach { file(it).delete(); thumb(it).delete() }
+        revision.value += 1
     }
 
     suspend fun importPhoto(uri: Uri, compact: Boolean): String = withContext(Dispatchers.IO) {

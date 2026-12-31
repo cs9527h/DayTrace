@@ -10,6 +10,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.SolidColor
@@ -122,11 +123,13 @@ fun Journal(
     }
     fun move(ids: Set<String>, trash: Boolean) {
         runAction {
-            store.trash(ids, trash)
+            // The write itself must survive rotation; only the snackbar
+            // (and its undo offer) belongs to this composition.
+            withContext(NonCancellable) { store.trash(ids, trash) }
             snack.currentSnackbarData?.dismiss()
             if (trash) {
                 if (snack.showSnackbar(moved, undo, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed)
-                    store.trash(ids, false)
+                    withContext(NonCancellable) { store.trash(ids, false) }
             } else snack.showSnackbar(restored)
         }
     }
@@ -207,11 +210,12 @@ fun Journal(
     }
     val collapsed by remember(state) { derivedStateOf { state.firstVisibleItemIndex > 0 } }
     if (picking) MonthSheet(visibleMonth, { picking = false }, ::jump)
+    val reducedMotion = rememberReducedMotion()
     val motion = Modifier.pageMotion(Place(page, selected.takeIf { dayOpen }, detail != null))
     if (detail != null) {
         Box(Modifier.fillMaxSize().then(motion)) {
             DetailPage(detail, store, { back() }, { onEdit(detail) },
-                { runAction { store.favorite(detail.id, !detail.favorite) } },
+                { runAction { withContext(NonCancellable) { store.favorite(detail.id, !detail.favorite) } } },
                 { detailId = null; move(setOf(detail.id), true) }, onView)
         }
         return
@@ -375,9 +379,9 @@ fun Journal(
                         itemsIndexed(rows, key = { _, row -> row.key },
                             contentType = { _, row -> row is JournalRow.Heading }) { rowIndex, row ->
                           Box(Modifier.animateItem(
-                              fadeInSpec = tween(Motion.State, easing = Motion.Ease),
-                              placementSpec = tween(Motion.State, easing = Motion.Ease),
-                              fadeOutSpec = tween(Motion.State, easing = Motion.Ease))) {
+                              fadeInSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
+                              placementSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
+                              fadeOutSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease))) {
                             Column {
                             when (row) {
                                 is JournalRow.Heading -> {
@@ -395,7 +399,7 @@ fun Journal(
                                             if (row.first) days[row.day].orEmpty() else emptyList(), onView,
                                             { detailId = entry.id }, { openDay(row.day) })
                                     } else EntryRow(entry, store, onView, { detailId = entry.id },
-                                        { runAction { store.favorite(entry.id, !entry.favorite) } },
+                                        { runAction { withContext(NonCancellable) { store.favorite(entry.id, !entry.favorite) } } },
                                         { move(setOf(entry.id), !entry.deleted) }, { purge = listOf(entry.id) })
                                 }
                             }
@@ -425,7 +429,7 @@ fun Journal(
                     val ids = purge.toSet()
                     purge = emptyList()
                     runAction {
-                        store.purge(ids)
+                        withContext(NonCancellable) { store.purge(ids) }
                         Toast.makeText(context, removed, Toast.LENGTH_SHORT).show()
                     }
                 }) { Text(tr("永久删除", "永久刪除", "Delete forever"), color = MaterialTheme.colorScheme.error) }
@@ -445,8 +449,15 @@ private fun DayList(
     detail: (Entry) -> Unit, add: () -> Unit
 ) {
     val index = browsing.value
+    val reducedMotion = rememberReducedMotion()
     if (index == null) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+        // Indeterminate indicators keep looping even with animations
+        // removed; a quiet label carries the same information.
+        if (reducedMotion) Text(tr("加载中…", "載入中…", "Loading…"),
+            Modifier.padding(horizontal = JournalStyle.pageInset, vertical = 16.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
     val records = index.days[date].orEmpty()
@@ -462,9 +473,9 @@ private fun DayList(
             }
             itemsIndexed(records, key = { _, entry -> entry.id }) { index, entry ->
                 Box(Modifier.animateItem(
-                    fadeInSpec = tween(Motion.State, easing = Motion.Ease),
-                    placementSpec = tween(Motion.State, easing = Motion.Ease),
-                    fadeOutSpec = tween(Motion.State, easing = Motion.Ease))) {
+                    fadeInSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
+                    placementSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
+                    fadeOutSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease))) {
                     Column {
                         RailEntry(entry, store, date, today, null, onView, { detail(entry) }, {})
                         if (index < records.lastIndex) HorizontalDivider(
@@ -487,7 +498,7 @@ private fun DayHeading(day: LocalDate, today: LocalDate) {
     Text(prefix + heading,
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
         style = MaterialTheme.typography.titleSmall,
-        color = if (day == today) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+        color = if (day == today) JournalStyle.today else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -504,8 +515,11 @@ private fun EntryRow(
         .padding(start = 22.dp, end = 22.dp, bottom = 14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val time = local.toLocalTime().withSecond(0).withNano(0).toString()
-            Text(listOf(time, entry.mood, entry.weather).filter { it.isNotBlank() }.joinToString("   "),
+            val meta = remember(local, entry.mood, entry.weather) {
+                val time = local.toLocalTime().withSecond(0).withNano(0).toString()
+                listOf(time, entry.mood, entry.weather).filter { it.isNotBlank() }.joinToString("   ")
+            }
+            Text(meta,
                 style = MaterialTheme.typography.labelLarge, color = color.onSurfaceVariant,
                 modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (!entry.deleted) {
@@ -588,7 +602,7 @@ private fun RailEntry(
 @Composable
 private fun Tags(entry: Entry, modifier: Modifier) {
     Text(remember(entry.tags) { entry.tagList().joinToString("   ") { "#$it" } }, modifier,
-        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium,
         maxLines = 3, overflow = TextOverflow.Ellipsis)
 }
 
@@ -597,8 +611,14 @@ internal fun EntryBody(entry: Entry, store: Store, onView: (List<String>, Int) -
     Column(Modifier.fillMaxWidth()) {
         if (entry.text.isNotBlank()) {
             var limit by rememberSaveable(entry.id) { mutableIntStateOf(if (detail) 8000 else 900) }
-            val end = if (limit < entry.text.length && entry.text[limit - 1].isHighSurrogate()) limit - 1 else limit
-            Text(entry.text.take(end), style = if (detail) MaterialTheme.typography.bodyLarge.copy(
+            // Slicing up to 8000 chars on every recomposition (favorite
+            // toggles, menu state) is pure allocation; keep the slice.
+            val shown = remember(entry.text, limit) {
+                val end = if (limit < entry.text.length && entry.text[limit - 1].isHighSurrogate())
+                    limit - 1 else limit
+                entry.text.take(end)
+            }
+            Text(shown, style = if (detail) MaterialTheme.typography.bodyLarge.copy(
                 fontSize = 17.sp, lineHeight = 30.sp) else MaterialTheme.typography.bodyLarge)
             if (limit < entry.text.length) {
                 TextButton(onClick = { limit += 8000 }) {
@@ -674,8 +694,9 @@ private fun SearchBarFields(
     val filter = tr("按日期或标签筛选", "依日期或標籤篩選", "Filter by date or tag")
     Row(Modifier.fillMaxWidth().padding(start = 15.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).shadow(3.dp, CircleShape, spotColor = Color.Black.copy(alpha = .16f),
-            ambientColor = Color.Black.copy(alpha = .10f)).clip(CircleShape).background(colors.surface)
+        Row(Modifier.weight(1f).shadow(1.5.dp, CircleShape, spotColor = Color.Black.copy(alpha = .12f),
+            ambientColor = Color.Black.copy(alpha = .07f)).clip(CircleShape).background(colors.surface)
+            .border(JournalStyle.rule, colors.outlineVariant.copy(alpha = .7f), CircleShape)
             .padding(start = 14.dp, end = 1.dp).heightIn(min = 46.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Ink(Glyph.Search, modifier = Modifier.size(18.dp), color = colors.onSurfaceVariant)
@@ -700,7 +721,8 @@ private fun SearchBarFields(
             }
         }
         Spacer(Modifier.width(8.dp))
-        Box(Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(onClick = back)
+        Box(Modifier.heightIn(min = 48.dp).clip(CircleShape)
+            .clickable(role = Role.Button, onClick = back)
             .semantics { contentDescription = closeLabel }.padding(horizontal = 5.dp),
             contentAlignment = Alignment.Center) {
             Text(cancel, style = type.titleSmall, maxLines = 1)
@@ -769,13 +791,18 @@ private fun ReviewFields(
         }
     }
     val dark = MaterialTheme.colorScheme.background.luminance() < .5f
+    val dayPattern = tr("M月d日", "M月d日", "d MMM")
+    val locale = uiLocale()
+    val dayLabel = remember(day, dayPattern, locale) {
+        day.format(DateTimeFormatter.ofPattern(dayPattern, locale))
+    }
     Row(Modifier.padding(horizontal = JournalStyle.pageInset), verticalAlignment = Alignment.CenterVertically) {
         if (period != ReviewPeriod.Photos && period != ReviewPeriod.Anniversary) {
             TextButton(onClick = { chooseDay(context, day, dark, setDay) }) {
                 Text(when (period) {
                     ReviewPeriod.Month -> monthName(YearMonth.from(day))
                     ReviewPeriod.Year -> day.year.toString()
-                    else -> day.format(DateTimeFormatter.ofPattern(tr("M月d日", "M月d日", "d MMM"), uiLocale()))
+                    else -> dayLabel
                 })
                 Ink(Glyph.Arrow, modifier = Modifier.size(16.dp))
             }

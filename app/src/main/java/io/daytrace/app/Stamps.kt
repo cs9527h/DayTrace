@@ -175,9 +175,33 @@ internal val plateNames = listOf(
     "灵感" to "IDEA", "爱" to "LOVE", "糟糕日" to "BAD DAY", "期待" to "HOPE"
 )
 
+/** Stable stamp IDs: persisted in preferences and backups, never reorder or reuse.
+ * Display order may change; these strings are the identity. */
+internal val stampIds = listOf(
+    "study", "exam", "fitness", "gaming", "reading", "coding",
+    "cooking", "coffee", "shopping", "movie", "music", "sleep",
+    "running", "cycling", "cat", "dog", "plants", "birthday",
+    "dinner", "tea", "hotpot", "overtime", "diary", "travel",
+    "sunny", "rain", "snow", "cloudy", "sakura", "autumn",
+    "beach", "mountain", "sunset", "stars", "rainbow", "camp",
+    "happy", "calm", "tired", "sad", "excited", "focus",
+    "relax", "lucky", "idea", "love", "bad-day", "hope"
+)
+internal val stampIdPattern = Regex("[a-z0-9][a-z0-9-]{0,63}")
+
+/** Legacy index -> stable ID. 0..47 keep their current plate; 48..59 were the
+ * retired 60-plate city stamps (Beijing..London, Mt. Fuji) and map to the
+ * closest surviving plate instead of being silently dropped. */
+internal fun legacyStampId(index: Int): String? = when (index) {
+    in stampIds.indices -> stampIds[index]
+    in 48..58 -> "travel"
+    59 -> "mountain"
+    else -> null
+}
+internal fun stampIndex(id: String): Int = stampIds.indexOf(id)
+
 private val stampVersion = mutableStateOf(0)
 
-internal val stampPlateCount: Int get() = plates.size
 
 private fun stampPrefs(context: Context) =
     context.getSharedPreferences("day-stamps", Context.MODE_PRIVATE)
@@ -185,41 +209,57 @@ private fun stampPrefs(context: Context) =
 private fun stampDate(key: String): LocalDate? =
     runCatching { LocalDate.parse(key) }.getOrNull()?.takeIf { it.toString() == key }
 
-/** A stored mark, or -1 when absent, out of range (e.g. legacy 60-plate
- * indices) or corrupt (wrong type); never throws on damaged preferences. */
+/** A stored mark as display index, or -1 when absent/unknown/corrupt.
+ * Legacy Int values are migrated in place to stable IDs; unknown future IDs
+ * are left untouched (data preserved, just not displayable by this version). */
 internal fun readStamp(context: Context, day: LocalDate): Int = runCatching {
-    stampPrefs(context).getInt(day.toString(), -1).takeIf { it in plates.indices } ?: -1
+    when (val value = stampPrefs(context).all[day.toString()]) {
+        is String -> stampIndex(value)
+        is Int -> legacyStampId(value)?.also { id ->
+            stampPrefs(context).edit().putString(day.toString(), id).commit()
+        }?.let { stampIndex(it) } ?: -1
+        else -> -1
+    }
 }.getOrDefault(-1)
 
-/** All valid marks keyed by ISO date, sorted by date. Invalid entries are skipped. */
-internal fun stampMarks(context: Context): Map<String, Int> = runCatching {
-    stampPrefs(context).all.entries.mapNotNull { (key, value) ->
-        val index = value as? Int ?: return@mapNotNull null
-        if (stampDate(key) != null && index in plates.indices) key to index else null
+/** All marks keyed by ISO date with stable IDs, sorted by date. Legacy Int
+ * values are migrated; unknown-but-well-formed IDs are preserved. */
+internal fun stampMarks(context: Context): Map<String, String> = runCatching {
+    val prefs = stampPrefs(context)
+    val editor = prefs.edit()
+    var migrated = false
+    val marks = prefs.all.entries.mapNotNull { (key, value) ->
+        if (stampDate(key) == null) return@mapNotNull null
+        when (value) {
+            is String -> if (stampIdPattern.matches(value)) key to value else null
+            is Int -> legacyStampId(value)?.also {
+                editor.putString(key, it); migrated = true
+            }?.let { key to it }
+            else -> null
+        }
     }.toMap().toSortedMap()
+    if (migrated) editor.commit()
+    marks
 }.getOrDefault(emptyMap())
 
-/** Fill in only marks that are missing locally (a valid local mark always wins;
- * a corrupt local value counts as missing and is overwritten). Returns how
- * many marks were added. */
-internal fun applyStampMarks(context: Context, marks: Map<String, Int>): Int {
+/** Fill in only marks missing locally (local always wins). Returns added count. */
+internal fun applyStampMarks(context: Context, marks: Map<String, String>): Int {
     val existing = stampMarks(context)
-    val additions = marks.filter { (key, index) ->
-        key !in existing && stampDate(key) != null && index in plates.indices
+    val additions = marks.filter { (key, id) ->
+        key !in existing && stampDate(key) != null && stampIdPattern.matches(id)
     }
     if (additions.isEmpty()) return 0
     val editor = stampPrefs(context).edit()
-    additions.forEach { (key, index) -> editor.putInt(key, index) }
+    additions.forEach { (key, id) -> editor.putString(key, id) }
     check(editor.commit()) { "Could not save stamp marks" }
     stampVersion.value++
     return additions.size
 }
 
-/** Persist one day's mark (or clear it when [value] is out of range, which
- * also removes any corrupt residue for that day). */
+/** Persist one day's mark by stable ID (clear when out of range). */
 private fun commitStamp(context: Context, day: LocalDate, value: Int): Boolean {
     val editor = stampPrefs(context).edit()
-    if (value in plates.indices) editor.putInt(day.toString(), value)
+    if (value in stampIds.indices) editor.putString(day.toString(), stampIds[value])
     else editor.remove(day.toString())
     if (!editor.commit()) return false
     stampVersion.value++

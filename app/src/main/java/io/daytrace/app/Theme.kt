@@ -32,7 +32,8 @@ internal object JournalStyle {
     val panel = RoundedCornerShape(20.dp)
     val group = RoundedCornerShape(18.dp)
     val field = RoundedCornerShape(14.dp)
-    val today = Color(0xfff59e0b)
+    // Deep enough to read as text on the paper ground, not just as a fill.
+    val today = Color(0xffd97706)
     val onToday = Color.White
     val rule = .5.dp
 }
@@ -41,32 +42,34 @@ internal object JournalStyle {
 internal val light = lightColorScheme(
     background = Color(0xfff1f4f3), surface = Color.White,
     onSurface = Color(0xff202628), onBackground = Color(0xff202628),
-    primary = Color(0xff2e9e4f), onPrimary = Color.White,
+    // A deeper pine than a signal green: it carries text (tags, links,
+    // buttons) at AA contrast on white and stays quiet as a large fill.
+    primary = Color(0xff2f7d46), onPrimary = Color.White,
     secondary = Color(0xff4c7a5b), tertiary = Color(0xffe07b24),
     secondaryContainer = Color(0xffe9f1ed), onSecondaryContainer = Color(0xff275b41),
     primaryContainer = Color(0xffddf3e7), onPrimaryContainer = Color(0xff12593f),
     tertiaryContainer = Color(0xffffe5cd), onTertiaryContainer = Color(0xff86370f),
-    surfaceVariant = Color(0xffebeff1), onSurfaceVariant = Color(0xff646e74),
+    surfaceVariant = Color(0xffe9edeb), onSurfaceVariant = Color(0xff5f6b66),
     surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
-    surfaceContainer = Color(0xfff4f6f8), surfaceContainerHigh = Color(0xffeef1f4),
-    surfaceContainerHighest = Color(0xffe7ebef), surfaceTint = Color.Transparent,
-    outline = Color(0xff838e96), outlineVariant = Color(0xffdfe4e8),
+    surfaceContainer = Color(0xfff3f5f4), surfaceContainerHigh = Color(0xffecf0ee),
+    surfaceContainerHighest = Color(0xffe4e8e6), surfaceTint = Color.Transparent,
+    outline = Color(0xff7e8a84), outlineVariant = Color(0xffdee3e0),
     error = Color(0xffbb3930), inverseSurface = Color(0xff272e2e),
     inverseOnSurface = Color.White, inversePrimary = Color(0xff8fe3bd)
 )
 internal val night = darkColorScheme(
     background = Color(0xff121614), surface = Color(0xff1c211e),
     onSurface = Color(0xffebeeef), onBackground = Color(0xffebeeef),
-    primary = Color(0xff4cc96f), onPrimary = Color(0xff0c2b16),
+    primary = Color(0xff52be74), onPrimary = Color(0xff0c2b16),
     secondary = Color(0xffb7cec2), tertiary = Color(0xffffa578),
     secondaryContainer = Color(0xff2c4139), onSecondaryContainer = Color(0xffd6f1e0),
     primaryContainer = Color(0xff204b3c), onPrimaryContainer = Color(0xffbaf4d7),
     tertiaryContainer = Color(0xff613b28), onTertiaryContainer = Color(0xffffddc5),
-    surfaceVariant = Color(0xff2c3338), onSurfaceVariant = Color(0xffacb6bd),
-    surfaceContainerLowest = Color(0xff14181a), surfaceContainerLow = Color(0xff202528),
-    surfaceContainer = Color(0xff252a2e), surfaceContainerHigh = Color(0xff2b3136),
-    surfaceContainerHighest = Color(0xff333a40), surfaceTint = Color.Transparent,
-    outline = Color(0xff8d9aa3), outlineVariant = Color(0xff373e43),
+    surfaceVariant = Color(0xff2b322e), onSurfaceVariant = Color(0xffa9b4ad),
+    surfaceContainerLowest = Color(0xff141816), surfaceContainerLow = Color(0xff1f2421),
+    surfaceContainer = Color(0xff242a26), surfaceContainerHigh = Color(0xff2a302c),
+    surfaceContainerHighest = Color(0xff313832), surfaceTint = Color.Transparent,
+    outline = Color(0xff8a968f), outlineVariant = Color(0xff363d39),
     error = Color(0xffff9689), inverseSurface = Color(0xffeff4f3),
     inverseOnSurface = Color(0xff191d20), inversePrimary = Color(0xff125e45)
 )
