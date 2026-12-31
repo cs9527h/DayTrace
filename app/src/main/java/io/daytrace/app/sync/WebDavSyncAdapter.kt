@@ -445,28 +445,57 @@ class WebDavSyncAdapter(
         }
     }
 
-    /** 逐级 MKCOL 建父目录（405 视为已存在）。 */
+    /**
+     * 逐级 MKCOL 建父目录（405 视为已存在）。
+     *
+     * 必须连配置前缀一起建：逻辑键的父目录在远端是
+     * `prefix/dir`，只建 `dir` 时其父集合（前缀）不存在，
+     * 服务端返回 409。此前 409 分支递归调用自身补建同一目录，
+     * 前缀缺失时无限递归直至 StackOverflowError。
+     * 现在自顶向下迭代创建前缀与父目录的每一级，不递归；
+     * 迭代到某一级仍 409 只可能是 baseUrl 指向的集合本身
+     * 不存在（其父级不在本适配器可创建范围内），明确报错。
+     */
     private fun ensureParentDirs(key: String) {
         val dir = key.substringBeforeLast('/', "")
-        if (dir.isEmpty()) return
-        val segments = dir.split("/")
+        val remoteDir = when {
+            dir.isEmpty() -> prefix
+            prefix.isEmpty() -> dir
+            else -> "$prefix/$dir"
+        }
+        if (remoteDir.isEmpty()) return
         var current = ""
-        for (segment in segments) {
+        for (segment in remoteDir.split("/")) {
             current = if (current.isEmpty()) segment else "$current/$segment"
             val already = synchronized(ensuredDirs) { current in ensuredDirs }
             if (already) continue
-            val result = execute("WebDAV MKCOL", "MKCOL", current, collection = true)
-            if (result.status == 201 || result.status == 405 || result.status == 301) {
-                synchronized(ensuredDirs) { ensuredDirs += current }
-            } else if (result.status == 409) {
-                // 父级仍缺失（缓存过期等）：清缓存递归补建一次。
-                synchronized(ensuredDirs) { ensuredDirs.clear() }
-                ensureParentDirs("$current/.keep")
-                synchronized(ensuredDirs) { ensuredDirs += current }
-            } else {
-                ensureSuccess("WebDAV MKCOL", result)
-                synchronized(ensuredDirs) { ensuredDirs += current }
+            val result = executeRemotePath("WebDAV MKCOL", "MKCOL", current)
+            when {
+                result.status == 201 || result.status == 405 || result.status == 301 ->
+                    synchronized(ensuredDirs) { ensuredDirs += current }
+                result.status == 409 -> throw SyncException.Permanent(
+                    "WebDAV MKCOL: 父集合不存在 (HTTP 409)，" +
+                        "请确认 baseUrl 指向已存在的集合"
+                )
+                else -> {
+                    ensureSuccess("WebDAV MKCOL", result)
+                    synchronized(ensuredDirs) { ensuredDirs += current }
+                }
             }
+        }
+    }
+
+    /** 对 basePath 下的远端相对路径（已含前缀）发集合请求。 */
+    private fun executeRemotePath(op: String, method: String, remotePath: String): HttpSyncResult {
+        val path = basePath + "/" + percentEncode(remotePath, keepSlash = true) + "/"
+        val portPart = if (baseUrlParsed.port != -1) ":${baseUrlParsed.port}" else ""
+        val url = URL("${baseUrlParsed.protocol}://${baseUrlParsed.host}$portPart$path")
+        return httpSyncWithRetry(policy, op, sleeper) {
+            httpSyncRequest(
+                policy, method, url,
+                mapOf("Authorization" to authorization),
+                null
+            )
         }
     }
 

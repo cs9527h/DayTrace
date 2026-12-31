@@ -157,7 +157,8 @@ class SyncNetworkAdapterTest {
 
     private fun davAdapter(
         password: String = "test-app-password",
-        assumeAtomicWrite: Boolean = false
+        assumeAtomicWrite: Boolean = false,
+        prefix: String = "daytrace"
     ): WebDavSyncAdapter {
         assumeReachable()
         return WebDavSyncAdapter(
@@ -165,7 +166,7 @@ class SyncNetworkAdapterTest {
                 baseUrl = "http://127.0.0.1:$port/dav",
                 username = "test-user",
                 password = password,
-                prefix = "daytrace",
+                prefix = prefix,
                 allowInsecureLocalhost = true,
                 assumeAtomicWrite = assumeAtomicWrite,
                 baseRetryDelayMs = 1,
@@ -516,6 +517,20 @@ class SyncNetworkAdapterTest {
         // WebDAV GET 本身无完整性头，适配器不假装能发现损坏。
         assertEquals(sha256Hex(body), adapter.head("changes/a.sync")!!.etag)
         assertFalse(adapter.head("changes/a.sync")!!.etag == stored.etag)
+    }
+
+    @Test
+    fun webDavCreatesMissingPrefixCollections() {
+        // 回归：前缀集合不存在时 MKCOL 返回 409，旧实现递归补建
+        // 同一目录直至 StackOverflowError。须自顶向下迭代创建
+        // 前缀的每一级（含嵌套前缀）与逻辑父目录。
+        val adapter = davAdapter(prefix = "daytrace/nested")
+        assertTrue(adapter.putIfAbsent("changes/a.sync", "a".toByteArray()))
+        assertArrayEquals("a".toByteArray(), adapter.get("changes/a.sync")!!.bytes)
+        assertEquals(
+            listOf("changes/a.sync"),
+            adapter.list("changes/").map { it.key }
+        )
     }
 
     @Test
