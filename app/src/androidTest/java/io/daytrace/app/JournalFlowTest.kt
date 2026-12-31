@@ -32,7 +32,7 @@ class JournalFlowTest {
                 Journal(entries, store, true, false, {}, {}, {}, { _, _ -> }, { throw it })
             }
         }
-        val cell = "$date · Show day · 2"
+        val cell = "${date.format(DateTimeFormatter.ofPattern("EEE, d MMM uuuu", Locale.ENGLISH))} · Show day · 2"
         ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(cell).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription(cell).performScrollTo().performClick()
         awaitText("Hill")
@@ -66,7 +66,7 @@ class JournalFlowTest {
         ui.onNodeWithText(label).performClick()
         ui.onNodeWithText("Choose month").assertIsDisplayed()
         ui.onNodeWithText("Cancel").performClick()
-        val day = "$now · Show day · 1"
+        val day = "${now.format(DateTimeFormatter.ofPattern("EEE, d MMM uuuu", Locale.ENGLISH))} · Show day · 1"
         ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(day).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription(day).performScrollTo().assertIsDisplayed().performClick()
         ui.waitForIdle()

@@ -1,11 +1,22 @@
 <resources>
     <string name="app_name">拾光日记</string>
-    <color name="pine">#137953</color>
-    <color name="launch_paper">#F3F5F7</color>
+    <!-- Match Theme.kt: primary #2F7D46 on background #F1F4F3. -->
+    <color name="pine">#2F7D46</color>
+    <color name="pine_night">#52BE74</color>
+    <color name="launch_paper">#F1F4F3</color>
     <style name="JournalBase" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">@color/pine</item>
         <item name="android:windowBackground">@color/launch_paper</item>
     </style>
     <style name="JournalTheme" parent="JournalBase"/>
+    <!-- Native date/time pickers follow the in-app theme, not the system one. -->
+    <style name="JournalDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/pine</item>
+    </style>
+    <style name="JournalDialogDark" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/pine_night</item>
+    </style>
 </resources>

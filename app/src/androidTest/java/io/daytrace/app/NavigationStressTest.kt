@@ -8,6 +8,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @RunWith(AndroidJUnit4::class)
 class NavigationStressTest {
@@ -29,7 +31,7 @@ class NavigationStressTest {
         repeat(5) { i ->
             visible(hasText("Trace 0"))
             tap("Calendar")
-            val day = "$today · Show day · 1"
+            val day = "${today.format(DateTimeFormatter.ofPattern("EEE, d MMM uuuu", Locale.ENGLISH))} · Show day · 1"
             visible(hasContentDescription(day))
             ui.onNodeWithContentDescription(day).performScrollTo().performClick()
             visible(hasText("Trace 0"))

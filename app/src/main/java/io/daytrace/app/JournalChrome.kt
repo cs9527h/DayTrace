@@ -1,13 +1,15 @@
 package io.daytrace.app
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.ScrollState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -19,9 +21,7 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.time.*
 import java.time.format.DateTimeFormatter
 
@@ -44,14 +44,15 @@ internal fun NewEntryButton(draft: Boolean, action: () -> Unit) {
     val down by source.collectIsPressedAsState()
     val amount by animateFloatAsState(if (down) .92f else 1f, tween(Motion.Press), label = "write press")
     Surface(onClick = action, shape = CircleShape, color = MaterialTheme.colorScheme.primary,
-        interactionSource = source, modifier = Modifier.size(49.dp).graphicsLayer {
+        shadowElevation = 6.dp,
+        interactionSource = source, modifier = Modifier.size(56.dp).graphicsLayer {
             scaleX = amount; scaleY = amount
         }) {
         Box(contentAlignment = Alignment.Center) {
             if (draft) Ink(Glyph.Pen, label, Modifier.size(22.dp))
             else {
                 val ink = LocalContentColor.current
-                Canvas(Modifier.size(23.dp).semantics { contentDescription = label }) {
+                Canvas(Modifier.size(26.dp).semantics { contentDescription = label }) {
                     drawLine(ink, Offset(0f, center.y), Offset(size.width, center.y), 2.15.dp.toPx(), StrokeCap.Round)
                     drawLine(ink, Offset(center.x, 0f), Offset(center.x, size.height), 2.15.dp.toPx(), StrokeCap.Round)
                 }
@@ -65,7 +66,9 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
     val colors = MaterialTheme.colorScheme
     // One continuous lip rises behind the compose action, without a second floating card.
     val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
-    Box(Modifier.fillMaxWidth().drawWithCache {
+    // drawBehind, not drawWithCache: the cached path kept the old surface
+    // colour after switching between light and dark themes.
+    Box(Modifier.fillMaxWidth().drawBehind {
         val cx = size.width / 2
         val d = 10.dp.toPx()
         val top = Path().apply {
@@ -78,12 +81,21 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
             lineTo(0f, size.height)
             close()
         }
-        onDrawBehind {
-            drawPath(top, colors.surface)
+        drawPath(top, colors.surface)
+        // Hairline along the lip only, so the bar separates from a white
+        // timeline without outlining its sides or the screen edge.
+        val edge = Path().apply {
+            moveTo(0f, d)
+            lineTo(cx - 5*d, d)
+            cubicTo(cx - 2.5f*d, d, cx - 2.35f*d, 0f, cx, 0f)
+            cubicTo(cx + 2.35f*d, 0f, cx + 2.5f*d, d, cx + 5*d, d)
+            lineTo(size.width, d)
         }
+        drawPath(edge, colors.outlineVariant.copy(alpha = .65f),
+            style = Stroke(JournalStyle.rule.toPx()))
     }, contentAlignment = Alignment.TopCenter) {
         Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().windowInsetsPadding(insets.only(
-            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).height(66.dp),
+            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).height(72.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) { TabSymbol(true, calendar, tr("日历", "月曆", "Calendar")) { choose(Section.Calendar) } }
             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) { NewEntryButton(draft, add) }
@@ -95,7 +107,7 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
 @Composable
 private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val ink by animateColorAsState(if (active) colors.primary else colors.onSurface,
+    val ink by animateColorAsState(if (active) colors.primary else colors.onSurfaceVariant,
         tween(Motion.State), label = "tab ink")
     val selected by animateFloatAsState(if (active) 1f else 0f, tween(Motion.State, easing = Motion.Ease),
         label = "tab position")
@@ -108,14 +120,18 @@ private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose:
             val unit = size.width / 26
             withTransform({ scale(unit, unit, Offset.Zero) }) {
                 if (calendar) {
+                    // Selected is a pale wash with a pine outline, not a solid
+                    // block of green competing with the compose button.
+                    if (selected > 0f) drawRoundRect(
+                        colors.primaryContainer.copy(alpha = selected), Offset(2f, 4f),
+                        Size(22f, 20f), CornerRadius(5f))
                     drawRoundRect(ink, Offset(2f, 4f), Size(22f, 20f), CornerRadius(5f),
-                        style = if (active) Fill else Stroke(1.75f))
+                        style = Stroke(1.75f))
                     listOf(8f, 18f).forEach { x ->
                         drawLine(ink, Offset(x, 2f), Offset(x, 6f), 2.2f, StrokeCap.Round)
                     }
-                    val detail = if (active) colors.onPrimary else ink
-                    drawLine(detail, Offset(3f, 10f), Offset(23f, 10f), 1.5f)
-                    repeat(6) { i -> drawCircle(detail, 1.2f, Offset(7f + i % 3 * 6, 14f + i / 3 * 5)) }
+                    drawLine(ink, Offset(3f, 10f), Offset(23f, 10f), 1.5f)
+                    repeat(6) { i -> drawCircle(ink, 1.2f, Offset(7f + i % 3 * 6, 14f + i / 3 * 5)) }
                 } else {
                     repeat(3) { i ->
                         val y = 5f + i * 8
@@ -130,13 +146,29 @@ private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose:
 
 @Composable
 internal fun DayHeader(day: LocalDate, records: List<Entry>, store: Store) {
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
         .padding(horizontal = JournalStyle.pageInset, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Postage(day, records, store, Modifier.width(41.dp))
+        // Saveable so rotating with the stamp picker open keeps it open,
+        // matching the picker's own saveable selection state.
+        var picking by rememberSaveable(day) { mutableStateOf(false) }
+        val stampLabel = tr("选择邮票标记", "選擇郵票標記", "Choose stamp mark")
+        Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(onClickLabel = stampLabel) { picking = true }
+            .semantics { contentDescription = stampLabel },
+            contentAlignment = Alignment.Center) {
+            Postage(day, records, store, Modifier.width(41.dp))
+        }
+        if (picking) StampPicker(day) { picking = false }
         val pattern = tr("M月d日 EEE", "M月d日 EEE", "MMM d, EEE")
-        Text(day.format(DateTimeFormatter.ofPattern(pattern, uiLocale())), Modifier.padding(start = 13.dp),
-            style = MaterialTheme.typography.titleLarge)
+        val locale = uiLocale()
+        val heading = remember(day, pattern, locale) {
+            day.format(DateTimeFormatter.ofPattern(pattern, locale))
+        }
+        Text(heading,
+            Modifier.weight(1f).padding(start = 13.dp),
+            style = MaterialTheme.typography.titleLarge, maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
@@ -157,10 +189,15 @@ internal fun DetailPage(
     entry: Entry, store: Store, back: () -> Unit, edit: () -> Unit, favorite: () -> Unit,
     remove: () -> Unit, onView: (List<String>, Int) -> Unit
 ) {
-    var menu by remember { mutableStateOf(false) }
-    val date = Instant.ofEpochMilli(entry.time).atZone(ZoneId.of(entry.zone))
-    val label = date.format(DateTimeFormatter.ofPattern(tr("uuuu年M月d日 EEE HH:mm", "uuuu年M月d日 EEE HH:mm",
-        "EEE, MMM d, uuuu · HH:mm"), uiLocale()))
+    var menu by rememberSaveable(entry.id) { mutableStateOf(false) }
+    val pattern = tr("uuuu年M月d日 EEE HH:mm", "uuuu年M月d日 EEE HH:mm",
+        "EEE, MMM d, uuuu · HH:mm")
+    val locale = uiLocale()
+    // ofPattern is not free; favorite toggles recompose this page.
+    val label = remember(entry.time, entry.zone, pattern, locale) {
+        Instant.ofEpochMilli(entry.time).atZone(ZoneId.of(entry.zone))
+            .format(DateTimeFormatter.ofPattern(pattern, locale))
+    }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
@@ -178,7 +215,8 @@ internal fun DetailPage(
                 }
             }
             Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 740.dp)
-                .verticalScroll(rememberScrollState()).padding(horizontal = JournalStyle.readingInset, vertical = 16.dp)) {
+                .verticalScroll(rememberSaveable(entry.id, saver = ScrollState.Saver) { ScrollState(0) })
+                .padding(horizontal = JournalStyle.readingInset, vertical = 16.dp)) {
                 Text(listOf(label, entry.mood, entry.weather).filter(String::isNotBlank).joinToString("   "),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(14.dp))

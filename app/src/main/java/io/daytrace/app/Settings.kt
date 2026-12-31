@@ -13,10 +13,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -30,6 +32,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
@@ -59,7 +62,8 @@ internal fun PreferencesHeader(name: String, back: () -> Unit) {
         contentAlignment = Alignment.CenterStart) {
         BackAction(back)
         Text(name, Modifier.align(Alignment.Center).padding(horizontal = 52.dp).semantics { heading() },
-            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
@@ -84,23 +88,26 @@ private fun PreferenceSwitch(checked: Boolean) {
         drawRoundRect(lerp(off, colors.primary, f), cornerRadius = CornerRadius(r))
         val knob = Offset(r + f * (size.width - size.height), r)
         drawCircle(Color.Black.copy(alpha = .10f), r - 1.5.dp.toPx(), knob + Offset(0f, .6.dp.toPx()))
-        drawCircle(lerp(Color.White, colors.onPrimary, f), r - 2.2.dp.toPx(), knob)
+        drawCircle(Color.White, r - 2.2.dp.toPx(), knob)
     }
 }
 
 @Composable
 private fun Setting(
     name: String, subtitle: String? = null, checked: Boolean? = null, value: String? = null,
-    mark: PreferenceMark? = null, action: () -> Unit
+    mark: PreferenceMark? = null, divider: Boolean = true, enabled: Boolean = true,
+    action: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val control = if (checked == null) Modifier.clickable(role = Role.Button, onClick = action)
-        else Modifier.toggleable(checked, role = Role.Switch) { action() }
+    val control = if (checked == null)
+        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = action)
+        else Modifier.toggleable(checked, enabled = enabled, role = Role.Switch) { action() }
     val stack = value != null && LocalDensity.current.fontScale > 1.2f
     val edge = if (mark == null) 0.dp else 13.dp
-    Row(Modifier.fillMaxWidth().then(control).heightIn(min = 53.dp)
+    Row(Modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else .45f }
+        .then(control).heightIn(min = 53.dp)
         .drawBehind {
-            if (mark != null) {
+            if (mark != null && divider) {
                 val end = size.height - .25.dp.toPx()
                 drawLine(colors.outlineVariant.copy(alpha = .65f), Offset(54.dp.toPx(), end),
                     Offset(size.width - 12.dp.toPx(), end), .5.dp.toPx())
@@ -114,7 +121,7 @@ private fun Setting(
             Text(name, style = MaterialTheme.typography.bodyLarge, lineHeight = 23.sp)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant)
-            if (stack) Text(value, style = MaterialTheme.typography.bodyMedium, color = colors.primary)
+            if (stack) Text(value, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         }
         if (checked != null) PreferenceSwitch(checked)
         else {
@@ -128,10 +135,12 @@ private fun Setting(
 @Composable
 private fun Choice(
     title: String, values: List<String>, selected: Int,
-    scales: List<Float>? = null, mark: PreferenceMark? = null, select: (Int) -> Unit
+    scales: List<Float>? = null, mark: PreferenceMark? = null, divider: Boolean = true,
+    select: (Int) -> Unit
 ) {
     var show by rememberSaveable { mutableStateOf(false) }
-    Setting(title, value = values.getOrNull(selected) ?: values.first(), mark = mark) { show = true }
+    Setting(title, value = values.getOrNull(selected.coerceIn(values.indices)) ?: values.first(), mark = mark,
+        divider = divider) { show = true }
     if (!show) return
     val colors = MaterialTheme.colorScheme
     val scaleFactor = LocalDensity.current.fontScale
@@ -200,7 +209,7 @@ private fun ThemeSample(kind: Int, chosen: Boolean) {
                 repeat(12) { i ->
                     val tone = when (i) {
                         1,5,11 -> palette.primary
-                        2,8 -> Color(0xffffb774)
+                        2,8 -> JournalStyle.today
                         else -> lerp(palette.surface, palette.onSurface, .14f)
                     }
                     bar(.10f + i%4*.21f,.27f + i/4*.18f,.165f,.145f,tone)
@@ -225,8 +234,10 @@ class Transfer : ViewModel() {
     var error by mutableStateOf<Throwable?>(null)
     val busy get() = progress >= 0
 
-    fun submit(action:suspend ((Int)->Unit)->String?) {
-        if (busy) return
+    /** False when another transfer owns the slot, so callers keep their
+     *  dialog or page open instead of silently dropping the action. */
+    fun submit(action:suspend ((Int)->Unit)->String?): Boolean {
+        if (busy) return false
         progress = 0
         viewModelScope.launch {
             try { result = action { value -> progress = value } }
@@ -234,6 +245,7 @@ class Transfer : ViewModel() {
             catch (e:Exception) { error=e }
             finally { progress=-1 }
         }
+        return true
     }
 }
 
@@ -244,15 +256,23 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     val context = LocalContext.current
     var tagsOpen by rememberSaveable { mutableStateOf(false) }
     val browserError = tr("无法打开浏览器，请检查浏览器设置。","無法開啟瀏覽器，請檢查瀏覽器設定。","Could not open a browser. Check your browser settings.")
+    val pickerError = tr("无法打开文件选择器，请检查系统文件应用。","無法開啟檔案選擇器，請檢查系統檔案應用程式。","Could not open the file picker. Check the system Files app.")
+    // A missing documents provider must surface as a message, not a crash
+    // or a row that appears to ignore the tap.
+    fun launchSafely(block: () -> Unit) {
+        if (job.busy) return
+        try { block() } catch (_: ActivityNotFoundException) { job.result = pickerError }
+        catch (_: SecurityException) { job.result = pickerError }
+    }
     val prefs = guard.prefs
     val backups = LocalContext.current.getSharedPreferences("backups",0)
     var revision by remember { mutableIntStateOf(0) }
-    var dialog by remember { mutableStateOf(false) }
-    var formats by remember { mutableStateOf(false) }
+    var dialog by rememberSaveable { mutableStateOf(false) }
+    var formats by rememberSaveable { mutableStateOf(false) }
     var format by rememberSaveable { mutableStateOf("zip") }
     var days by rememberSaveable { mutableIntStateOf(1) }
     var keep by rememberSaveable { mutableIntStateOf(backups.getInt("keep",7)) }
-    var schedule by remember { mutableStateOf(false) }
+    var schedule by rememberSaveable { mutableStateOf(false) }
     val saved = tr("导出完成","匯出完成","Export complete")
     val verified = tr("备份已写入并校验","備份已寫入並驗證","Backup written and verified")
     val applied = tr("备份计划已更新","備份計畫已更新","Backup schedule updated")
@@ -287,7 +307,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     LaunchedEffect(job.error) { job.error?.let { job.error=null; fail(it) } }
     var license by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val scroll = rememberScrollState()
+    val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     Surface(Modifier.fillMaxSize().then(if (tagsOpen) Modifier.clearAndSetSemantics { } else Modifier),
         color = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -300,11 +320,16 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         Choice(tr("主题","主題","Theme"),listOf(tr("跟随系统","跟隨系統","System"),
                             tr("浅色","淺色","Light"),tr("深色","深色","Dark")),config.dark, mark = PreferenceMark.Theme) { change(config.copy(dark=it)) }
                         val scales = listOf(.9f,1f,1.15f,1.3f)
-                        Choice(tr("字号","字級","Font size"),listOf("90%","100%","115%","130%"),scales.indexOf(config.scale),scales, PreferenceMark.Type) {
+                        // A restored scale between presets shows its nearest
+                        // preset instead of falsely claiming 90%.
+                        val scaleIndex = scales.indices.minByOrNull {
+                            kotlin.math.abs(scales[it] - config.scale)
+                        } ?: 1
+                        Choice(tr("字号","字級","Font size"),listOf("90%","100%","115%","130%"),scaleIndex,scales, PreferenceMark.Type) {
                             change(config.copy(scale=scales[it]))
                         }
                         val languages = listOf("zh-CN","zh-TW","en")
-                        Choice(tr("语言","語言","Language"),listOf("简体中文","繁體中文","English"),languages.indexOf(config.language), mark = PreferenceMark.Globe) {
+                        Choice(tr("语言","語言","Language"),listOf("简体中文","繁體中文","English"),languages.indexOf(config.language).coerceAtLeast(0), mark = PreferenceMark.Globe, divider = false) {
                             change(config.copy(language=languages[it]))
                         }
                     }
@@ -316,7 +341,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             tr("开启后仅压缩新增照片，关闭时保留原图。","開啟後只壓縮新增相片，關閉時保留原圖。","Lossy compression for new photos. Off keeps originals."),config.compact, mark = PreferenceMark.Photo) {
                             change(config.copy(compact=!config.compact))
                         }
-                        Setting(tr("管理标签","管理標籤","Manage tags"), mark = PreferenceMark.Tag) { tagsOpen = true }
+                        Setting(tr("管理标签","管理標籤","Manage tags"), mark = PreferenceMark.Tag, divider = false) { tagsOpen = true }
                     }
                     Group(tr("隐私保护","隱私保護","Privacy")) {
                         val lockEnabled = remember(guard, revision) { guard.enabled }
@@ -328,7 +353,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         if(lockEnabled) {
                             val times = listOf(0,30,60,300)
                             Choice(tr("离开后锁定","離開後鎖定","Lock after leaving"),listOf(tr("立即","立即","Immediately"),"30 s","1 min","5 min"),
-                                times.indexOf(delay), mark = PreferenceMark.Timer) {
+                                times.indexOf(delay).coerceAtLeast(0), mark = PreferenceMark.Timer) {
                                 prefs.edit { putInt("delay",times[it]) }
                                 revision++
                             }
@@ -339,29 +364,39 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         Setting(tr("禁止截图","禁止截圖","Block screenshots"),checked=secure, mark = PreferenceMark.Screen) { protect("secure",!guard.secure) }
                         Setting(tr("隐藏最近任务预览","隱藏最近任務預覽","Hide in recent apps"),
                             if(Build.VERSION.SDK_INT<33) tr("此系统同时禁止截图","此系統同時禁止截圖","Also blocks screenshots on this Android version") else null,
-                            hide, mark = PreferenceMark.Recent) { protect("hide",!guard.hide) }
+                            hide, mark = PreferenceMark.Recent, divider = false) { protect("hide",!guard.hide) }
                     }
                     Group(tr("数据与备份","資料與備份","Data & backup")) {
                         Text(tr("备份和导出均未加密。请选择可信位置，ZIP 包含回收站和草稿。","備份和匯出均未加密。請選擇可信位置，ZIP 包含回收筒和草稿。","Files are unencrypted. Choose a trusted location. ZIP includes trash and draft."),
                             style=MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp))
-                        Setting(tr("完整备份","完整備份","Full backup"),value = "ZIP", mark = PreferenceMark.Archive) {
-                            destination.launch("DayTrace-${System.currentTimeMillis()}.zip")
+                        Setting(tr("完整备份","完整備份","Full backup"),value = "ZIP", mark = PreferenceMark.Archive,
+                            enabled = !job.busy) {
+                            launchSafely { destination.launch("DayTrace-${System.currentTimeMillis()}.zip") }
                         }
-                        Setting(tr("预览与合并备份","預覽與合併備份","Preview & merge ZIP"), mark = PreferenceMark.Restore) { source.launch(arrayOf("*/*")) }
-                        Setting(tr("导出日记","匯出日記","Export entries"),"JSON · Markdown · HTML · CSV", mark = PreferenceMark.Export) { formats=true }
+                        Setting(tr("预览与合并备份","預覽與合併備份","Preview & merge ZIP"), mark = PreferenceMark.Restore,
+                            enabled = !job.busy) { launchSafely { source.launch(arrayOf("*/*")) } }
+                        Setting(tr("导出日记","匯出日記","Export entries"),"JSON · Markdown · HTML · CSV", mark = PreferenceMark.Export,
+                            enabled = !job.busy) { formats=true }
                         val intact = tr("照片校验通过","相片驗證通過","All photo checks passed")
                         val broken = tr("缺失或损坏的照片","遺失或損壞的相片","Missing or damaged photos")
-                        Setting(tr("检查照片完整性","檢查相片完整性","Check photo integrity"), mark = PreferenceMark.Verify) {
+                        Setting(tr("检查照片完整性","檢查相片完整性","Check photo integrity"), mark = PreferenceMark.Verify,
+                            enabled = !job.busy) {
                             job.submit { store.verify().let {
                                 if(it.isEmpty()) intact else "$broken (${it.size})\n"+it.take(20).joinToString("\n")
                             } }
                         }
                         val active = backups.getInt("days",0)
                         val last = backups.getLong("last",0)
-                        val status = if (backups.getBoolean("failed",false)) tr("最近一次失败","最近一次失敗","Last run failed")
-                            else if(last!=0L) DateFormat.getDateTimeInstance().format(Date(last)) else tr("尚无备份","尚無備份","No runs yet")
+                        val failedLabel = tr("最近一次失败","最近一次失敗","Last run failed")
+                        val noRunsLabel = tr("尚无备份","尚無備份","No runs yet")
+                        val lastLabel = remember(last) {
+                            if (last != 0L) DateFormat.getDateTimeInstance().format(Date(last)) else null
+                        }
+                        val status = if (backups.getBoolean("failed",false)) failedLabel
+                            else lastLabel ?: noRunsLabel
                         Setting(tr("自动备份","自動備份","Scheduled backup"),
-                            (when(active){1->daily;7->weekly;else->close})+" · "+status, mark = PreferenceMark.Schedule) {
+                            (when(active){1->daily;7->weekly;else->close})+" · "+status, mark = PreferenceMark.Schedule, divider = false,
+                            enabled = !job.busy) {
                             days=if(active==7) 7 else 1
                             schedule=true
                         }
@@ -388,7 +423,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                                 job.result = browserError
                             }
                         }
-                        Setting(tr("开源许可","開源許可","Open-source licenses"),value = "Apache-2.0", mark = PreferenceMark.License) {
+                        Setting(tr("开源许可","開源許可","Open-source licenses"),value = "Apache-2.0", mark = PreferenceMark.License, divider = false) {
                             scope.launch {
                                 try {
                                     license = withContext(Dispatchers.IO) {
@@ -409,12 +444,15 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
             }
         }
     }
+    val reducedMotion = rememberReducedMotion()
     AnimatedVisibility(
         visible = tagsOpen,
-        enter = slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } +
-            fadeIn(tween(Motion.Press)),
-        exit = slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 } +
-            fadeOut(tween(Motion.State))
+        enter = if (reducedMotion) EnterTransition.None
+            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } +
+                fadeIn(tween(Motion.Press)),
+        exit = if (reducedMotion) ExitTransition.None
+            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 } +
+                fadeOut(tween(Motion.State))
     ) {
         TagManagement(store, job, { tagsOpen = false }, fail, active = tagsOpen)
     }
@@ -432,32 +470,41 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                 Spacer(Modifier.height(8.dp))
                 listOf("JSON","Markdown","HTML","CSV").zip(listOf("json","md","html","csv")).forEach { (name,ext) ->
                     HorizontalDivider(thickness = JournalStyle.rule)
-                    Setting(name, value = ".$ext") { format=ext; formats=false; textDestination.launch("DayTrace-${System.currentTimeMillis()}.$ext") }
+                    Setting(name, value = ".$ext", enabled = !job.busy) {
+                        format=ext; formats=false
+                        launchSafely { textDestination.launch("DayTrace-${System.currentTimeMillis()}.$ext") }
+                    }
                 }
             }
         })
     if(schedule) PaperDialog(onDismissRequest={schedule=false},title={Text(tr("自动备份","自動備份","Scheduled backup"))},
         text={Column(Modifier.verticalScroll(rememberScrollState())) {
             Text(tr("需持续读写所选目录。系统可能推迟任务，保留数量仅控制本应用创建的历史备份。","需持續讀寫所選目錄。系統可能延遲工作，保留數量僅控制本應用建立的歷史備份。","Needs persistent folder access. Android may delay runs. Retention only applies to backups created here."))
-            Choice(tr("频率","頻率","Frequency"),listOf(close,daily,weekly),listOf(0,1,7).indexOf(days)){days=listOf(0,1,7)[it]}
+            Choice(tr("频率","頻率","Frequency"),listOf(close,daily,weekly),listOf(0,1,7).indexOf(days).coerceAtLeast(0)){days=listOf(0,1,7)[it]}
             val choices=listOf(1,3,7,14,30)
-            if(days!=0) Choice(tr("保留份数","保留份數","Copies to keep"),choices.map(Int::toString),choices.indexOf(keep)){keep=choices[it]}
+            if(days!=0) Choice(tr("保留份数","保留份數","Copies to keep"),choices.map(Int::toString),choices.indexOf(keep).coerceAtLeast(0)){keep=choices[it]}
         }},confirmButton={TextButton({
-            schedule=false
-            if(days==0) job.submit { store.schedule(null,0,keep); applied } else tree.launch(null)
+            // Keep the dialog if a transfer already owns the slot instead
+            // of closing on a silently dropped action.
+            if(days==0) {
+                if (job.submit { store.schedule(null,0,keep); applied }) schedule=false
+            } else if (!job.busy) {
+                schedule=false
+                launchSafely { tree.launch(null) }
+            }
         }){ Text(if(days==0) close else tr("选择文件夹","選擇資料夾","Choose folder")) }},
         dismissButton={TextButton({schedule=false}) {Text(cancel)}})
     job.preview?.let { (uri,p) ->
         PaperDialog(onDismissRequest={job.preview=null},title={Text(tr("合并备份？","合併備份？","Merge backup?"))},
             text={Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(tr("日记 ${p.entries} · 照片 ${p.photos}\n重复 ${p.duplicates} · 冲突 ${p.conflicts}",
-                    "日記 ${p.entries} · 相片 ${p.photos}\n重複 ${p.duplicates} · 衝突 ${p.conflicts}",
-                    "${p.entries} entries · ${p.photos} photos\n${p.duplicates} duplicates · ${p.conflicts} conflicts"))
+                Text(tr("日记 ${p.entries} · 照片 ${p.photos}\n重复 ${p.duplicates} · 冲突 ${p.conflicts}\n邮票 ${p.stamps} · 邮票冲突 ${p.stampConflicts}",
+                    "日記 ${p.entries} · 相片 ${p.photos}\n重複 ${p.duplicates} · 衝突 ${p.conflicts}\n郵票 ${p.stamps} · 郵票衝突 ${p.stampConflicts}",
+                    "${p.entries} entries · ${p.photos} photos\n${p.duplicates} duplicates · ${p.conflicts} conflicts\n${p.stamps} stamps · ${p.stampConflicts} stamp conflicts"))
                 Spacer(Modifier.height(12.dp))
-                Text(tr("重复和冲突将跳过。仅空库恢复草稿和外观设置。","重複和衝突將略過。僅空資料庫還原草稿和外觀設定。","Duplicates and conflicts are skipped. Only an empty library receives the draft and appearance."))
+                Text(tr("重复和冲突将跳过，邮票只补本地缺失的日期、冲突保留本地。仅空库恢复草稿和外观设置。","重複和衝突將略過，郵票只補本地缺失的日期、衝突保留本地。僅空資料庫還原草稿和外觀設定。","Duplicates and conflicts are skipped; stamps only fill missing days and local marks win conflicts. Only an empty library receives the draft and appearance."))
             }},confirmButton={TextButton({
-                job.preview=null
-                job.submit { tick -> "$restored · ${store.restore(uri,p,tick)}" }
+                if (job.submit { tick -> "$restored · ${store.restore(uri,p,tick)}" })
+                    job.preview=null
             }){Text(tr("合并","合併","Merge"))}},dismissButton={TextButton({job.preview=null}){Text(cancel)}})
     }
     if(job.busy) PaperDialog(onDismissRequest={},confirmButton=null,text={

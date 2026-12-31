@@ -15,6 +15,7 @@ import java.io.OutputStream
 import java.io.StringReader
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Base64
@@ -25,6 +26,7 @@ import java.util.zip.ZipOutputStream
 
 data class Preview(
     val entries: Int, val photos: Int, val duplicates: Int, val conflicts: Int,
+    val stamps: Int, val stampConflicts: Int,
     val digest: String, val hasDraft: Boolean, val emptyTarget: Boolean
 )
 
@@ -35,7 +37,11 @@ internal fun Snapshot.compare(target: Snapshot, digest: String): Preview {
     hashes.forEach { (id, sha) ->
         require(target.hashes[id]?.let { it == sha } != false) { "Conflicting attachment" }
     }
-    return Preview(entries.size, hashes.size, duplicates, conflicts, digest, draft != null,
+    val stampConflicts = stamps.count { (day, id) ->
+        target.stamps[day]?.let { it != id } == true
+    }
+    return Preview(entries.size, hashes.size, duplicates, conflicts, stamps.size,
+        stampConflicts, digest, draft != null,
         target.entries.isEmpty() && target.draft == null)
 }
 
@@ -64,6 +70,7 @@ private fun Snapshot.json(context: Context): ByteArray {
         put("entries", JSONArray().also { a -> entries.forEach { a.put(it.json()) } })
         if (draft != null) put("draft", draft.json())
         put("media", JSONObject(hashes))
+        put("stamps", JSONObject(stamps))
         put("appearance", JSONObject().apply {
             put("dark", prefs.getInt("dark", 0))
             put("scale", prefs.getFloat("scale", 1f).toDouble())
@@ -80,9 +87,9 @@ private fun ByteArray.digest() = MessageDigest.getInstance("SHA-256").digest(thi
 private fun Store.zip(data: Snapshot, stream: OutputStream, progress: (Int) -> Unit) {
     val bytes = data.json(context)
     val rows = data.entries + listOfNotNull(data.draft)
-    val nodes = 11 + rows.sumOf { 11 + it.photos.size } + data.hashes.size
+    val nodes = 11 + rows.sumOf { 11 + it.photos.size } + data.hashes.size + data.stamps.size
     require(nodes <= 800000 && bytes.size <= JSON_LIMIT && data.hashes.size <= PHOTO_COUNT &&
-        data.entries.size <= 50000 &&
+        data.entries.size <= 50000 && data.stamps.size <= 50000 &&
         data.hashes.keys.sumOf { file(it).length() } + bytes.size <= TOTAL_LIMIT) {
         "Backup exceeds import limits"
     }
@@ -134,7 +141,7 @@ private fun Store.readable(data: Snapshot, stream: OutputStream, format: String,
             val f = file(id)
             val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeFile(f.path, options)
-            val mime = requireNotNull(options.outMimeType)
+            val mime = requireNotNull(options.outMimeType) { "Damaged photo $id" }
             emit("<img alt=\"$id\" src=\"data:$mime;base64,")
             val encoded = Base64.getEncoder().wrap(object : java.io.FilterOutputStream(stream) {
                 override fun close() = flush()
@@ -153,7 +160,11 @@ suspend fun Store.export(uri: Uri, format: String = "zip", progress: (Int) -> Un
         val data = snapshot()
         val active = data.entries.filterNot { it.deleted }
         val used = active.flatMapTo(mutableSetOf()) { it.photos }
-        val visible = Snapshot(active, null, data.hashes.filterKeys { it in used })
+        val activeDays = active.mapTo(mutableSetOf()) {
+            Instant.ofEpochMilli(it.time).atZone(ZoneId.of(it.zone)).toLocalDate().toString()
+        }
+        val visible = Snapshot(active, null, data.hashes.filterKeys { it in used },
+            data.stamps.filterKeys { it in activeDays })
         val update: (Int) -> Unit = { percent ->
             ensureActive()
             progress(percent)
@@ -223,9 +234,38 @@ private fun JSONObject.parseSnapshot(): Snapshot {
     val ids = (entries + listOfNotNull(draft)).flatMapTo(mutableSetOf()) { it.photos }
     require(ids.size <= PHOTO_COUNT && media.length() == ids.size)
     val digest = Regex("[0-9a-f]{64}")
+    // Stamp marks arrived after v1 shipped: an old backup without the field
+    // simply carries none (and must not clear local marks on restore).
+    val stamps = if (!has("stamps")) emptyMap() else {
+        val marks = optJSONObject("stamps")
+        require(marks != null && marks.length() <= 50000) { "Invalid stamp marks" }
+        buildMap {
+            val keys = marks.keys()
+            while (keys.hasNext()) {
+                val day = keys.next()
+                // An illegal date key or a non-Int value rejects the whole
+                // backup; an in-type but out-of-range index is just skipped
+                // (e.g. marks from a larger plate set).
+                require(runCatching { LocalDate.parse(day) }.getOrNull()
+                    ?.toString() == day) { "Invalid stamp date" }
+                // New backups carry stable string IDs; old backups carry
+                // legacy indices, migrated here (48..59 city plates map to
+                // travel/mountain, never silently dropped). Truly
+                // out-of-range indices are skipped; wrong types reject.
+                when (val value = marks.get(day)) {
+                    is String -> {
+                        require(stampIdPattern.matches(value)) { "Invalid stamp id" }
+                        put(day, value)
+                    }
+                    is Int -> legacyStampId(value)?.let { put(day, it) }
+                    else -> error("Invalid stamp value")
+                }
+            }
+        }.toSortedMap()
+    }
     return Snapshot(entries, draft, ids.associateWith {
         (media.get(it) as String).also { sha -> require(digest.matches(sha)) }
-    })
+    }, stamps)
 }
 
 private fun JSONObject.applyAppearance(context: Context) {
@@ -234,7 +274,7 @@ private fun JSONObject.applyAppearance(context: Context) {
         putFloat("scale", getDouble("scale").toFloat().coerceIn(0.75f, 1.75f))
         putBoolean("calendar", getBoolean("calendar"))
         putBoolean("compact", getBoolean("compact"))
-        putString("language", getString("language"))
+        putString("language", getString("language").takeIf { it in listOf("zh-CN", "zh-TW", "en") } ?: "zh-CN")
     }
 }
 
