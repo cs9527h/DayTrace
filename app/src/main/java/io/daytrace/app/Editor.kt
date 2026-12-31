@@ -383,6 +383,7 @@ private fun EditorDate(time: Long, zone: String, withIcon: Boolean, modifier: Mo
     val locale = uiLocale()
     val date = remember(time, zone) { Instant.ofEpochMilli(time).atZone(ZoneId.of(zone)) }
     var picker by rememberSaveable { mutableStateOf<String?>(null) }
+    val dark = MaterialTheme.colorScheme.background.luminance() < .5f
     Row(
         modifier, horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically
@@ -417,9 +418,9 @@ private fun EditorDate(time: Long, zone: String, withIcon: Boolean, modifier: Mo
         }
     }
     if (picker != null) {
-        DisposableEffect(picker, context) {
+        DisposableEffect(picker, context, dark) {
             fun confirm(value: ZonedDateTime) = onPick(value.toInstant().toEpochMilli())
-            val style = if (colors.background.luminance() < .5f)
+            val style = if (dark)
                 R.style.JournalDialogDark else R.style.JournalDialog
             val dialog = if (picker == "date") {
                 DatePickerDialog(

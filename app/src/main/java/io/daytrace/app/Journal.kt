@@ -768,9 +768,10 @@ private fun ReviewFields(
             })
         }
     }
+    val dark = MaterialTheme.colorScheme.background.luminance() < .5f
     Row(Modifier.padding(horizontal = JournalStyle.pageInset), verticalAlignment = Alignment.CenterVertically) {
         if (period != ReviewPeriod.Photos && period != ReviewPeriod.Anniversary) {
-            TextButton(onClick = { chooseDay(context, day, MaterialTheme.colorScheme.background.luminance() < .5f, setDay) }) {
+            TextButton(onClick = { chooseDay(context, day, dark, setDay) }) {
                 Text(when (period) {
                     ReviewPeriod.Month -> monthName(YearMonth.from(day))
                     ReviewPeriod.Year -> day.year.toString()
