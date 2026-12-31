@@ -719,7 +719,7 @@ internal class SyncTx(private val store: Store, private val db: SQLiteDatabase) 
 // ---- 草稿基版本持久化（与草稿同事务，重启恢复不丢） ----
 
 /** 草稿保存结果：正常保存 / 已是当前内容 / 冲突已保留双方。 */
-internal enum class DraftSaveOutcome {
+enum class DraftSaveOutcome {
     SAVED, ALREADY_CURRENT,
     /** 已并入同步冲突记录，双方保留，草稿槽已清。 */
     CONFLICT_PRESERVED,

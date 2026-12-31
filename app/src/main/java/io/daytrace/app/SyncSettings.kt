@@ -217,6 +217,73 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     }
 
     /** 本地目录创建/加入（选目录后、合并确认后执行）。 */
+    suspend fun migrateToLocal(uri: Uri): String {
+        SafSyncAdapter.takePersistable(context, uri)
+        return executeMigration(SyncChannel.LOCAL, uri.toString())
+    }
+
+    /**
+     * 渠道迁移：暂停旧渠道调度 → 复制全部对象到新渠道并逐个校验 →
+     * 切换配置。旧渠道数据保留不删；失败不切换、恢复旧渠道启用状态。
+     * 目标为自建服务器不受支持（空间 ID 由服务端分配，见文档）。
+     */
+    suspend fun executeMigration(
+        target: SyncChannel,
+        targetTreeUri: String?
+    ): String {
+        val spaceId = config.spaceId
+            ?: throw SyncException.Permanent("尚未加入同步空间")
+        require(target != SyncChannel.SERVER) {
+            "暂不支持迁入自建服务器（空间 ID 由服务端分配）"
+        }
+        require(target != currentChannel) { "目标渠道与当前渠道相同" }
+        val wasEnabled = config.enabled
+        config.enabled = false
+        SyncScheduler.cancelAll(context)
+        try {
+            val sourceParams = SyncChannelParams.fromConfig(config)
+            val sourceCredentials = SyncCredentialStore(context)
+                .load(spaceId, currentChannel)
+            val source = SyncChannels.buildAdapter(
+                context, currentChannel, sourceParams, sourceCredentials,
+                spaceId, config.treeUri
+            )
+            val targetParams = formState.toParams()
+            val targetCredentials = formState.credentials(target, emptyMap())
+            val targetAdapter = SyncChannels.buildAdapter(
+                context, target, targetParams, targetCredentials,
+                spaceId, targetTreeUri
+            )
+            val caps = SyncChannels.probe(target, targetAdapter)
+            SyncChannels.requireWritable(caps, ackChecked)
+            val report = SyncChannelMigration.migrate(
+                source, targetAdapter, spaceId
+            )
+            // 校验通过才切换；旧渠道配置与数据保留，凭据不删除。
+            saveChannelConfig(
+                target, spaceId, targetParams, targetCredentials, targetTreeUri
+            )
+            config.enabled = wasEnabled
+            if (wasEnabled) {
+                SyncScheduler.updatePeriodic(context)
+                SyncScheduler.enqueueManual(context)
+            }
+            withContext(Dispatchers.Main) {
+                formState.clearSecrets()
+                migrateOpen = false
+                selectedChannel = target.id
+            }
+            return "迁移完成：共 ${report.totalObjects} 个对象，" +
+                "复制 ${report.copiedObjects} 个" +
+                "（${report.copiedBytes} 字节），" +
+                "已存在同内容跳过 ${report.skippedIdentical} 个。" +
+                "旧渠道数据保留未删，确认新渠道同步正常后可自行清理。"
+        } catch (e: Exception) {
+            config.enabled = wasEnabled
+            if (wasEnabled) SyncScheduler.updatePeriodic(context)
+            throw e
+        }
+    }
     fun finishLocalSetup(confirmMerge: Boolean) {
         val uri = pendingTree ?: return
         val action = pendingAction
@@ -503,73 +570,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    suspend fun migrateToLocal(uri: Uri): String {
-        SafSyncAdapter.takePersistable(context, uri)
-        return executeMigration(SyncChannel.LOCAL, uri.toString())
-    }
-
-    /**
-     * 渠道迁移：暂停旧渠道调度 → 复制全部对象到新渠道并逐个校验 →
-     * 切换配置。旧渠道数据保留不删；失败不切换、恢复旧渠道启用状态。
-     * 目标为自建服务器不受支持（空间 ID 由服务端分配，见文档）。
-     */
-    suspend fun executeMigration(
-        target: SyncChannel,
-        targetTreeUri: String?
-    ): String {
-        val spaceId = config.spaceId
-            ?: throw SyncException.Permanent("尚未加入同步空间")
-        require(target != SyncChannel.SERVER) {
-            "暂不支持迁入自建服务器（空间 ID 由服务端分配）"
-        }
-        require(target != currentChannel) { "目标渠道与当前渠道相同" }
-        val wasEnabled = config.enabled
-        config.enabled = false
-        SyncScheduler.cancelAll(context)
-        try {
-            val sourceParams = SyncChannelParams.fromConfig(config)
-            val sourceCredentials = SyncCredentialStore(context)
-                .load(spaceId, currentChannel)
-            val source = SyncChannels.buildAdapter(
-                context, currentChannel, sourceParams, sourceCredentials,
-                spaceId, config.treeUri
-            )
-            val targetParams = formState.toParams()
-            val targetCredentials = formState.credentials(target, emptyMap())
-            val targetAdapter = SyncChannels.buildAdapter(
-                context, target, targetParams, targetCredentials,
-                spaceId, targetTreeUri
-            )
-            val caps = SyncChannels.probe(target, targetAdapter)
-            SyncChannels.requireWritable(caps, ackChecked)
-            val report = SyncChannelMigration.migrate(
-                source, targetAdapter, spaceId
-            )
-            // 校验通过才切换；旧渠道配置与数据保留，凭据不删除。
-            saveChannelConfig(
-                target, spaceId, targetParams, targetCredentials, targetTreeUri
-            )
-            config.enabled = wasEnabled
-            if (wasEnabled) {
-                SyncScheduler.updatePeriodic(context)
-                SyncScheduler.enqueueManual(context)
-            }
-            withContext(Dispatchers.Main) {
-                formState.clearSecrets()
-                migrateOpen = false
-                selectedChannel = target.id
-            }
-            return "迁移完成：共 ${report.totalObjects} 个对象，" +
-                "复制 ${report.copiedObjects} 个" +
-                "（${report.copiedBytes} 字节），" +
-                "已存在同内容跳过 ${report.skippedIdentical} 个。" +
-                "旧渠道数据保留未删，确认新渠道同步正常后可自行清理。"
-        } catch (e: Exception) {
-            config.enabled = wasEnabled
-            if (wasEnabled) SyncScheduler.updatePeriodic(context)
-            throw e
-        }
-    }
 
     /** 当前渠道适配器 + 密钥（设备管理/轮换共用，调用方清零密钥）。 */
     fun currentAdapterAndKeys(): Triple<io.daytrace.app.sync.SyncAdapter, ByteArray, ByteArray?> {
