@@ -1,13 +1,15 @@
 package io.daytrace.app
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.ScrollState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -19,9 +21,7 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.time.*
 import java.time.format.DateTimeFormatter
 
@@ -65,7 +65,9 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
     val colors = MaterialTheme.colorScheme
     // One continuous lip rises behind the compose action, without a second floating card.
     val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
-    Box(Modifier.fillMaxWidth().drawWithCache {
+    // drawBehind, not drawWithCache: the cached path kept the old surface
+    // colour after switching between light and dark themes.
+    Box(Modifier.fillMaxWidth().drawBehind {
         val cx = size.width / 2
         val d = 10.dp.toPx()
         val top = Path().apply {
@@ -78,9 +80,7 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
             lineTo(0f, size.height)
             close()
         }
-        onDrawBehind {
-            drawPath(top, colors.surface)
-        }
+        drawPath(top, colors.surface)
     }, contentAlignment = Alignment.TopCenter) {
         Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().windowInsetsPadding(insets.only(
             WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).height(72.dp),
@@ -95,7 +95,7 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
 @Composable
 private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val ink by animateColorAsState(if (active) colors.primary else colors.onSurface,
+    val ink by animateColorAsState(if (active) colors.primary else colors.onSurfaceVariant,
         tween(Motion.State), label = "tab ink")
     val selected by animateFloatAsState(if (active) 1f else 0f, tween(Motion.State, easing = Motion.Ease),
         label = "tab position")
@@ -134,13 +134,19 @@ internal fun DayHeader(day: LocalDate, records: List<Entry>, store: Store) {
         .padding(horizontal = JournalStyle.pageInset, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         var picking by remember { mutableStateOf(false) }
-        Box(Modifier.clickable { picking = true }) {
+        val stampLabel = tr("选择邮票标记", "選擇郵票標記", "Choose stamp mark")
+        Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(onClickLabel = stampLabel) { picking = true }
+            .semantics { contentDescription = stampLabel },
+            contentAlignment = Alignment.Center) {
             Postage(day, records, store, Modifier.width(41.dp))
         }
         if (picking) StampPicker(day) { picking = false }
         val pattern = tr("M月d日 EEE", "M月d日 EEE", "MMM d, EEE")
-        Text(day.format(DateTimeFormatter.ofPattern(pattern, uiLocale())), Modifier.padding(start = 13.dp),
-            style = MaterialTheme.typography.titleLarge)
+        Text(day.format(DateTimeFormatter.ofPattern(pattern, uiLocale())),
+            Modifier.weight(1f).padding(start = 13.dp),
+            style = MaterialTheme.typography.titleLarge, maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
@@ -161,7 +167,7 @@ internal fun DetailPage(
     entry: Entry, store: Store, back: () -> Unit, edit: () -> Unit, favorite: () -> Unit,
     remove: () -> Unit, onView: (List<String>, Int) -> Unit
 ) {
-    var menu by remember { mutableStateOf(false) }
+    var menu by rememberSaveable(entry.id) { mutableStateOf(false) }
     val date = Instant.ofEpochMilli(entry.time).atZone(ZoneId.of(entry.zone))
     val label = date.format(DateTimeFormatter.ofPattern(tr("uuuu年M月d日 EEE HH:mm", "uuuu年M月d日 EEE HH:mm",
         "EEE, MMM d, uuuu · HH:mm"), uiLocale()))
@@ -182,7 +188,8 @@ internal fun DetailPage(
                 }
             }
             Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 740.dp)
-                .verticalScroll(rememberScrollState()).padding(horizontal = JournalStyle.readingInset, vertical = 16.dp)) {
+                .verticalScroll(rememberSaveable(entry.id, saver = ScrollState.Saver) { ScrollState(0) })
+                .padding(horizontal = JournalStyle.readingInset, vertical = 16.dp)) {
                 Text(listOf(label, entry.mood, entry.weather).filter(String::isNotBlank).joinToString("   "),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(14.dp))

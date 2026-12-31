@@ -47,7 +47,8 @@ internal fun Entry.validate(draft: Boolean) {
 internal data class Snapshot(
     val entries: List<Entry>,
     val draft: Entry?,
-    val hashes: Map<String, String>
+    val hashes: Map<String, String>,
+    val stamps: Map<String, Int> = emptyMap()
 )
 
 // The framework default handler may delete a corrupt database. Never create a blank
@@ -341,7 +342,7 @@ class Store internal constructor(context: Context) {
         val used = (all + listOfNotNull(draft)).flatMapTo(mutableSetOf()) { it.photos }
         val linked = hashes().filterKeys { it in used }
         check(linked.keys == used) { "Missing attachment metadata" }
-        Snapshot(all, draft, linked)
+        Snapshot(all, draft, linked, stampMarks(context))
     }
 
     suspend fun verify(): List<String> = withContext(Dispatchers.IO) {
@@ -355,7 +356,7 @@ class Store internal constructor(context: Context) {
             val local = read(false)
             val draft = read(true).singleOrNull()
             val localHashes = hashes()
-            val before = Snapshot(local, draft, localHashes)
+            val before = Snapshot(local, draft, localHashes, stampMarks(context))
             require(snapshot.compare(before, expected.digest) == expected) { "Preview changed" }
             val existing = local.mapTo(mutableSetOf()) { it.id }
             val additions = snapshot.entries.filterNot { it.id in existing || it.id == draft?.id }
@@ -383,6 +384,10 @@ class Store internal constructor(context: Context) {
             }
             used.forEach { marker(it).delete() }
             revision.value += 1
+            // After the entry transaction: fill in missing stamp marks only,
+            // a conflicting local mark is kept. A failure here leaves the
+            // entries merged; retrying the restore fills the marks.
+            applyStampMarks(context, snapshot.stamps)
             additions.size
         }
 }

@@ -18,6 +18,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
@@ -159,6 +160,86 @@ class StoreTest {
         assertEquals(1, changed.conflicts)
         assertEquals(0, store.restore(target, changed))
         assertEquals("newer", store.entries.first().single { it.id == first.id }.text)
+    }
+
+    @Test fun stampMarksRoundTripMergeAndLegacyBackup() = runBlocking(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences("day-stamps", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val marks = mapOf("2024-02-29" to 3, "2024-03-01" to 40, "2024-03-02" to 0)
+        assertEquals(3, applyStampMarks(context, marks))
+        assertEquals(0, applyStampMarks(context, marks))
+        assertEquals(marks, stampMarks(context))
+        val store = Store(context)
+        store.save(Entry(text = "active", time = 1709164800000L, zone = "UTC"))
+        store.save(Entry(text = "trashed", time = 1709251200000L, zone = "UTC", deleted = true))
+        // Visible JSON keeps only stamps on days with a non-deleted entry.
+        val jsonFile = document("stamps.json")
+        store.export(uri(jsonFile), "json")
+        val visible = JSONObject(jsonFile.readText()).getJSONObject("stamps")
+        assertEquals(1, visible.length())
+        assertEquals(3, visible.getInt("2024-02-29"))
+        // Full ZIP carries every mark; clearing locally then restoring refills them.
+        val archiveFile = document("stamps.zip")
+        val archive = uri(archiveFile)
+        store.export(archive)
+        val journal = ZipFile(archiveFile).use { zip ->
+            JSONObject(zip.getInputStream(zip.getEntry("journal.json")).readBytes().decodeToString())
+        }
+        assertEquals(1, journal.getInt("version"))
+        assertEquals(3, journal.getJSONObject("stamps").length())
+        prefs.edit().clear().commit()
+        val preview = store.preview(archive)
+        assertEquals(3, preview.stamps)
+        assertEquals(0, preview.stampConflicts)
+        store.restore(archive, preview)
+        assertEquals(marks, stampMarks(context))
+        // A conflicting local mark wins and is counted in the preview.
+        prefs.edit().putInt("2024-02-29", 7).commit()
+        val conflicted = store.preview(archive)
+        assertEquals(1, conflicted.stampConflicts)
+        store.restore(archive, conflicted)
+        assertEquals(marks + ("2024-02-29" to 7), stampMarks(context))
+        // Rewrite journal.json (no photos in this archive) for legacy/invalid cases.
+        fun rewritten(name: String, mutate: (JSONObject) -> Unit) = uri(document(name).also { file ->
+            val edited = JSONObject(journal.toString()).also(mutate)
+            val bytes = edited.toString().toByteArray()
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+            ZipOutputStream(file.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("manifest.json"))
+                zip.write("""{"version":1,"journal.json":"$hash"}""".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("journal.json"))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        })
+        // Old backup without stamps must not clear local marks.
+        val legacy = rewritten("legacy.zip") { it.remove("stamps") }
+        val legacyPreview = store.preview(legacy)
+        assertEquals(0, legacyPreview.stamps)
+        assertEquals(0, legacyPreview.stampConflicts)
+        store.restore(legacy, legacyPreview)
+        assertEquals(marks + ("2024-02-29" to 7), stampMarks(context))
+        // Out-of-range indices are skipped, valid ones still previewed.
+        val outOfRange = rewritten("range.zip") {
+            it.put("stamps", JSONObject(mapOf(
+                "2024-02-29" to 3, "2024-03-05" to 999, "2024-03-06" to -1)))
+        }
+        val rangePreview = store.preview(outOfRange)
+        assertEquals(1, rangePreview.stamps)
+        store.restore(outOfRange, rangePreview)
+        assertEquals(marks + ("2024-02-29" to 7), stampMarks(context))
+        // Illegal date key or value type rejects the whole backup.
+        for ((name, stamps) in listOf(
+            "bad-key.zip" to JSONObject(mapOf("2024-13-01" to 1)),
+            "bad-type.zip" to JSONObject(mapOf("2024-03-05" to "x")),
+            "bad-shape.zip" to org.json.JSONArray()
+        )) {
+            val bad = rewritten(name) { it.put("stamps", stamps) }
+            assertTrue(name, runCatching { store.preview(bad) }.isFailure)
+        }
+        assertEquals(marks + ("2024-02-29" to 7), stampMarks(context))
     }
 
     @Test fun invalidArchivesDoNotMutateLocalData() = runBlocking(Dispatchers.IO) {

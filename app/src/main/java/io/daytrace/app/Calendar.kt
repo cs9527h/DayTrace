@@ -5,7 +5,6 @@ import android.content.Context
 import android.widget.NumberPicker
 import android.view.ContextThemeWrapper
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -25,21 +24,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 
-internal fun chooseDay(context: Context, day: LocalDate, onChoose: (LocalDate) -> Unit) {
-    DatePickerDialog(context, { _, y, m, d -> onChoose(LocalDate.of(y, m + 1, d)) },
+internal fun chooseDay(context: Context, day: LocalDate, dark: Boolean, onChoose: (LocalDate) -> Unit) {
+    val style = if (dark) R.style.JournalDialogDark else R.style.JournalDialog
+    DatePickerDialog(context, style, { _, y, m, d -> onChoose(LocalDate.of(y, m + 1, d)) },
         day.year, day.monthValue - 1, day.dayOfMonth).show()
 }
 
@@ -82,7 +79,7 @@ internal fun MonthMasthead(
                 val ends = 14.dp.roundToPx() + arrow.width
                 val title = parts[1].measure(free.copy(maxWidth = (free.maxWidth - indent - ends).coerceAtLeast(1)))
                 val compactRoom = (toolbarSpace.value - ends - 4.dp.roundToPx()).coerceAtLeast(1)
-                val scaleTo = minOf(16f / 26f, compactRoom.toFloat() / title.width.coerceAtLeast(1))
+                val scaleTo = minOf(16f / 28f, compactRoom.toFloat() / title.width.coerceAtLeast(1))
                 val t = collapse()
                 val scale = 1f - (1f - scaleTo) * t
                 val x = 4.dp.roundToPx() + (indent * (1f - t)).roundToInt()
@@ -120,12 +117,16 @@ internal fun MonthLabel(month: YearMonth, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun MonthHeading(month: YearMonth) {
+internal fun MonthHeading(month: YearMonth, currentYear: Int) {
     val cn = arrayOf("一月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","十二月")
+    val name = cn[month.monthValue - 1]
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
         .padding(start = 17.dp, top = 16.dp, bottom = 10.dp)) {
-        Text(tr(cn[month.monthValue - 1], cn[month.monthValue - 1],
-                month.month.getDisplayName(TextStyle.FULL, uiLocale())),
+        // A timeline spanning years must not show bare month names.
+        Text(tr(if (month.year == currentYear) name else "${month.year}年$name",
+                if (month.year == currentYear) name else "${month.year}年$name",
+                month.month.getDisplayName(TextStyle.FULL, uiLocale()) +
+                    if (month.year == currentYear) "" else " ${month.year}"),
             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
         Spacer(Modifier.height(3.dp))
         Box(Modifier.width(38.dp).height(4.dp)
@@ -295,20 +296,20 @@ internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMo
                     contentDescription = yearLabel
                     minValue = 1
                     maxValue = 9999
-                    value = year
                     wrapSelectorWheel = false
                     setOnValueChangedListener { _, _, next -> year = next }
                 }
-            }, modifier = Modifier.width(136.dp).height(174.dp))
+            }, update = { if (it.value != year) it.value = year },
+                modifier = Modifier.width(136.dp).height(174.dp))
             AndroidView(factory = { context ->
                 NumberPicker(ContextThemeWrapper(context, wheelStyle)).apply {
                     contentDescription = monthLabel
                     minValue = 1
                     maxValue = 12
-                    value = month
                     setOnValueChangedListener { _, _, next -> month = next }
                 }
-            }, modifier = Modifier.width(100.dp).height(174.dp))
+            }, update = { if (it.value != month) it.value = month },
+                modifier = Modifier.width(100.dp).height(174.dp))
         }
     }
 }

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -28,20 +27,15 @@ internal enum class PreferenceMark {
 
 @Composable
 internal fun PreferenceBadge(mark: PreferenceMark) {
-    val dark = MaterialTheme.colorScheme.background.luminance() < .35f
-    val ink = when (mark) {
-        PreferenceMark.Theme, PreferenceMark.Type, PreferenceMark.Globe ->
-            if (dark) Color(0xffcdb6ff) else Color(0xff7d7390)
-        PreferenceMark.Screen, PreferenceMark.Lock, PreferenceMark.Timer,
-        PreferenceMark.Recent, PreferenceMark.Fingerprint ->
-            if (dark) Color(0xffffc787) else Color(0xffa97c50)
-        PreferenceMark.Archive, PreferenceMark.Export, PreferenceMark.Restore,
-        PreferenceMark.Schedule, PreferenceMark.Verify ->
-            if (dark) Color(0xff90c9ff) else Color(0xff5d7d99)
-        else -> MaterialTheme.colorScheme.primary
-    }
-    Box(Modifier.size(29.dp).background(ink.copy(alpha = if (dark) .16f else .105f),
-        RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+    // One green family for the journal, warm tertiary only for privacy marks.
+    // The old purple/brown/blue/green set read as four unrelated apps.
+    val colors = MaterialTheme.colorScheme
+    val privacy = mark in setOf(PreferenceMark.Screen, PreferenceMark.Lock,
+        PreferenceMark.Timer, PreferenceMark.Recent, PreferenceMark.Fingerprint)
+    val ink = if (privacy) colors.tertiary else colors.primary
+    val ground = if (privacy) colors.tertiaryContainer else colors.primaryContainer
+    Box(Modifier.size(29.dp).background(ground.copy(alpha = .55f),
+        RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
         PreferenceIcon(mark, Modifier.size(19.dp), ink)
     }
 }

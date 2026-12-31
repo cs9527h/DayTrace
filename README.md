@@ -6,13 +6,13 @@
 
 A quiet offline Android journal. Tap the center plus, type a line or choose photos, then save. Pick an earlier date to write about that day. No required title, account, ads, subscriptions or tracking.
 
-**0.1.0-rc.1 · Android 0.1.0 (1).** There is no stable APK yet. [Releases](https://github.com/cs9527h/DayTrace/releases) · [Installation](docs/INSTALL.md) · [Known limitations](docs/KNOWN_ISSUES.md). Use synthetic data to try this build and keep an independent backup. See [release gates](docs/PROJECT_STATUS.md) and [signature verification](docs/RELEASING.md).
+**Development candidate · Android 0.1.2 (3).** There is no stable APK yet. [Releases](https://github.com/cs9527h/DayTrace/releases) · [Installation](docs/INSTALL.md) · [Known limitations](docs/KNOWN_ISSUES.md). Use synthetic data to try this build and keep an independent backup. See [release gates](docs/PROJECT_STATUS.md) and [signature verification](docs/RELEASING.md).
 
 [Candidate checksum](docs/PROJECT_STATUS.md) · [What changed on screen](docs/UI_CHECKS.md)
 
 ## A day in the journal
 
-The signed candidate running on an Android 8.0 x86_64 emulator shows the calendar, quick entry with the system keyboard, timeline and full-screen photo. Entries and artwork are synthetic. The side bars come from the display override.
+An earlier signed candidate running on an Android 8.0 x86_64 emulator shows the calendar, quick entry with the system keyboard, timeline and full-screen photo. Entries and artwork are synthetic. The side bars come from the display override.
 
 <p>
 <img width="24%" src="docs/screens/api26/ux-month.png" alt="Calendar">

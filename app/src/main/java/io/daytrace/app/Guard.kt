@@ -13,7 +13,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -76,9 +75,12 @@ class Guard(val activity:FragmentActivity) {
 }
 
 @Composable
-private fun SecretInput(value:String, update:(String)->Unit, label:String, pin:Boolean = false) {
+private fun SecretInput(value:String, update:(String)->Unit, label:String, pin:Boolean = false,
+                        onDone: (() -> Unit)? = null) {
     OutlinedTextField(value,{ if (it.length <= 128) update(it) },label={Text(label)},singleLine=true, shape=JournalStyle.field,
-        keyboardOptions=KeyboardOptions(keyboardType=if(pin) KeyboardType.NumberPassword else KeyboardType.Password),
+        keyboardOptions=KeyboardOptions(keyboardType=if(pin) KeyboardType.NumberPassword else KeyboardType.Password,
+            imeAction=if (onDone == null) ImeAction.Default else ImeAction.Done),
+        keyboardActions=androidx.compose.foundation.text.KeyboardActions(onDone={ onDone?.invoke() }),
         visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
 }
 
@@ -98,18 +100,15 @@ fun Unlock(guard:Guard, unlocked:()->Unit) {
                 }
             })
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
         .padding(32.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
         DayStamp(Modifier.size(61.dp))
         Spacer(Modifier.height(15.dp))
         Text(title,style=MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(24.dp))
-        Box(Modifier.widthIn(max=400.dp)) {
-            SecretInput(password,{password=it},tr("密码或 PIN","密碼或 PIN","Password or PIN"),guard.prefs.getBoolean("pin",false))
-        }
-        if(error) Text(tr("无法解锁，请核对密码和设备密钥。","無法解鎖，請核對密碼和裝置金鑰。","Check the password and device key."),color=MaterialTheme.colorScheme.error)
-        Spacer(Modifier.height(16.dp))
-        Button(enabled=password.isNotEmpty() && !busy,onClick={
+        fun submit() {
+            if (password.isEmpty() || busy) return
             busy=true
             val input=password
             password=""
@@ -120,12 +119,24 @@ fun Unlock(guard:Guard, unlocked:()->Unit) {
                 } catch(e:Exception) { error=true }
                 finally { busy=false }
             }
-        }) { Text(if(busy) "…" else tr("解锁","解鎖","Unlock")) }
+        }
+        Box(Modifier.widthIn(max=400.dp)) {
+            SecretInput(password,{password=it},tr("密码或 PIN","密碼或 PIN","Password or PIN"),
+                guard.prefs.getBoolean("pin",false)) { submit() }
+        }
+        if(error) Text(tr("无法解锁，请核对密码和设备密钥。","無法解鎖，請核對密碼和裝置金鑰。","Check the password and device key."),
+            color=MaterialTheme.colorScheme.error, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.padding(top = 10.dp))
+        Spacer(Modifier.height(16.dp))
+        Button(enabled=password.isNotEmpty() && !busy,onClick={ submit() }) {
+            Text(if(busy) "…" else tr("解锁","解鎖","Unlock"))
+        }
         if(guard.biometric && guard.available) TextButton({
             prompt.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle(title)
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .setNegativeButtonText(cancel).build())
         }) { Text(tr("生物识别","生物辨識","Biometrics")) }
+    }
     }
 }
 

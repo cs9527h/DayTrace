@@ -12,7 +12,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
@@ -40,12 +39,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
@@ -92,12 +87,12 @@ fun Editor(
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember(session) { FocusRequester() }
     val reveal = remember(session) { Animatable(0f) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable(session) { mutableStateOf(false) }
     val expansion = animateFloatAsState(
         if (expanded) 1f else 0f, tween(Motion.Page, easing = Motion.Ease), label = "writing space"
     )
-    var options by rememberSaveable { mutableStateOf(false) }
-    var discard by rememberSaveable { mutableStateOf(false) }
+    var options by rememberSaveable(session) { mutableStateOf(false) }
+    var discard by rememberSaveable(session) { mutableStateOf(false) }
     var preparingCamera by remember(session) { mutableStateOf(false) }
     var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
 
@@ -221,7 +216,7 @@ fun Editor(
                             }
                         }
                         // Request focus only after the sheet has subcomposed its field.
-                        LaunchedEffect(session) {
+                        LaunchedEffect(session, options, discard, cameraUri) {
                             if (session.finishing == null && cameraUri == null && !options && !discard) {
                                 focus.requestFocus()
                                 keyboard?.show()
@@ -387,7 +382,7 @@ private fun EditorDate(time: Long, zone: String, withIcon: Boolean, modifier: Mo
     val context = LocalContext.current
     val locale = uiLocale()
     val date = remember(time, zone) { Instant.ofEpochMilli(time).atZone(ZoneId.of(zone)) }
-    var picker by remember { mutableStateOf<String?>(null) }
+    var picker by rememberSaveable { mutableStateOf<String?>(null) }
     Row(
         modifier, horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically
@@ -424,14 +419,16 @@ private fun EditorDate(time: Long, zone: String, withIcon: Boolean, modifier: Mo
     if (picker != null) {
         DisposableEffect(picker, context) {
             fun confirm(value: ZonedDateTime) = onPick(value.toInstant().toEpochMilli())
+            val style = if (colors.background.luminance() < .5f)
+                R.style.JournalDialogDark else R.style.JournalDialog
             val dialog = if (picker == "date") {
                 DatePickerDialog(
-                    context,
+                    context, style,
                     { _, y, m, d -> confirm(date.with(LocalDate.of(y, m + 1, d))) },
                     date.year, date.monthValue - 1, date.dayOfMonth
                 )
             } else {
-                TimePickerDialog(context, { _, h, m ->
+                TimePickerDialog(context, style, { _, h, m ->
                     confirm(date.withHour(h).withMinute(m))
                 }, date.hour, date.minute, DateFormat.is24HourFormat(context))
             }

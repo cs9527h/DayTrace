@@ -11,7 +11,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
@@ -145,7 +144,7 @@ internal fun RoundAction(
         interactionSource = presses, indication = null, role = Role.Button, onClick = action
     ), contentAlignment = Alignment.Center) {
         val face = if (!lifted) Modifier else Modifier
-            .shadow(4.dp, CircleShape, ambientColor = Color(0x45647780), spotColor = Color(0x39647780))
+            .shadow(4.dp, CircleShape, ambientColor = Color.Black.copy(alpha = .12f), spotColor = Color.Black.copy(alpha = .18f))
             .background(colors.surface, CircleShape)
         Box(Modifier.size(38.dp).graphicsLayer {
             scaleX = amount.value

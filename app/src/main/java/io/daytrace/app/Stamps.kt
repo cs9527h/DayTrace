@@ -1,5 +1,6 @@
 package io.daytrace.app
 
+import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -156,8 +158,8 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
     }
 }
 
-/** User-chosen day marks. Stored outside the journal database so existing
- * backups and migrations stay untouched; a mark is decoration, not data. */
+/** User-chosen day marks. Stored outside the journal database (no migration),
+ * but carried in backups as Snapshot.stamps and merged fill-missing only. */
 internal val plateNames = listOf(
     "学习" to "STUDY", "考试" to "EXAM", "健身" to "FITNESS", "游戏" to "GAMING",
     "阅读" to "READING", "编程" to "CODING", "做饭" to "COOKING", "咖啡" to "COFFEE",
@@ -175,33 +177,74 @@ internal val plateNames = listOf(
 
 private val stampVersion = mutableStateOf(0)
 
+internal val stampPlateCount: Int get() = plates.size
+
+private fun stampPrefs(context: Context) =
+    context.getSharedPreferences("day-stamps", Context.MODE_PRIVATE)
+
+private fun stampDate(key: String): LocalDate? =
+    runCatching { LocalDate.parse(key) }.getOrNull()?.takeIf { it.toString() == key }
+
+/** A stored mark, or -1 when absent, out of range (e.g. legacy 60-plate
+ * indices) or corrupt (wrong type); never throws on damaged preferences. */
+internal fun readStamp(context: Context, day: LocalDate): Int = runCatching {
+    stampPrefs(context).getInt(day.toString(), -1).takeIf { it in plates.indices } ?: -1
+}.getOrDefault(-1)
+
+/** All valid marks keyed by ISO date, sorted by date. Invalid entries are skipped. */
+internal fun stampMarks(context: Context): Map<String, Int> = runCatching {
+    stampPrefs(context).all.entries.mapNotNull { (key, value) ->
+        val index = value as? Int ?: return@mapNotNull null
+        if (stampDate(key) != null && index in plates.indices) key to index else null
+    }.toMap().toSortedMap()
+}.getOrDefault(emptyMap())
+
+/** Fill in only marks that are missing locally (a valid local mark always wins;
+ * a corrupt local value counts as missing and is overwritten). Returns how
+ * many marks were added. */
+internal fun applyStampMarks(context: Context, marks: Map<String, Int>): Int {
+    val existing = stampMarks(context)
+    val additions = marks.filter { (key, index) ->
+        key !in existing && stampDate(key) != null && index in plates.indices
+    }
+    if (additions.isEmpty()) return 0
+    val editor = stampPrefs(context).edit()
+    additions.forEach { (key, index) -> editor.putInt(key, index) }
+    check(editor.commit()) { "Could not save stamp marks" }
+    stampVersion.value++
+    return additions.size
+}
+
+/** Persist one day's mark (or clear it when [value] is out of range, which
+ * also removes any corrupt residue for that day). */
+private fun commitStamp(context: Context, day: LocalDate, value: Int): Boolean {
+    val editor = stampPrefs(context).edit()
+    if (value in plates.indices) editor.putInt(day.toString(), value)
+    else editor.remove(day.toString())
+    if (!editor.commit()) return false
+    stampVersion.value++
+    return true
+}
+
 @Composable
 internal fun stampOverride(day: LocalDate): Int {
     val context = androidx.compose.ui.platform.LocalContext.current
-    return remember(day, stampVersion.value) {
-        val stored = context.getSharedPreferences("day-stamps", android.content.Context.MODE_PRIVATE)
-            .getInt(day.toString(), -1)
-        // Legacy 60-plate indices beyond the current set are ignored, not migrated.
-        if (stored in plates.indices) stored else -1
-    }
+    return remember(day, stampVersion.value) { readStamp(context, day) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var chosen by remember(day) { mutableStateOf(
-        context.getSharedPreferences("day-stamps", android.content.Context.MODE_PRIVATE)
-            .getInt(day.toString(), -1).takeIf { it in plates.indices } ?: -1) }
-    var category by remember { mutableStateOf(0) }
-    var preview by remember { mutableStateOf(-1) }
-    fun save(value: Int) {
-        chosen = value
-        val prefs = context.getSharedPreferences("day-stamps", android.content.Context.MODE_PRIVATE)
-        if (value < 0) prefs.edit().remove(day.toString()).apply()
-        else prefs.edit().putInt(day.toString(), value).apply()
-        stampVersion.value++
+    // Transient selection: taps, clear and the detail dialog only change
+    // [chosen]. Nothing is written until Save commits; closing, Back or
+    // tapping outside discards the pending choice.
+    val initial = remember(day) { readStamp(context, day) }
+    var chosen by rememberSaveable(day) { mutableStateOf(initial) }
+    var category by rememberSaveable(day) {
+        mutableStateOf(if (initial in plates.indices) initial / 12 + 1 else 0)
     }
+    var preview by rememberSaveable(day) { mutableStateOf(-1) }
     val categories = listOf(
         tr("全部", "全部", "All") to plates.indices,
         tr("日常", "日常", "Daily") to (0..11),
@@ -262,11 +305,10 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxWidth().weight(1f)
                 ) {
-                    items(visible.size) { pos ->
-                        val index = visible[pos]
+                    items(visible, key = { it }) { index ->
                         val selected = chosen == index
                         val scale by androidx.compose.animation.core.animateFloatAsState(
-                            targetValue = if (selected) 1.04f else 1f,
+                            targetValue = if (selected) 1.02f else 1f,
                             animationSpec = androidx.compose.animation.core.tween(
                                 Motion.State, easing = Motion.Ease),
                             label = "stampScale")
@@ -274,12 +316,16 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                             horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .scale(scale)
-                                .then(if (selected) Modifier.border(1.5.dp,
-                                    MaterialTheme.colorScheme.primary,
-                                    androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                                    .padding(4.dp) else Modifier.padding(4.dp))
+                                .then(if (selected) Modifier
+                                    .background(
+                                        MaterialTheme.colorScheme.primary.copy(alpha = .08f),
+                                        androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.primary,
+                                        androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                                    else Modifier)
+                                .padding(4.dp)
                                 .combinedClickable(
-                                    onClick = { save(index) },
+                                    onClick = { chosen = index },
                                     onLongClick = { preview = index })
                         ) {
                             Image(painterResource(plates[index]), plateNames[index].first,
@@ -292,11 +338,11 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                                         .replaceFirstChar { it.uppercase() }),
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                color = if (selected) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
                                     .then(if (selected) Modifier.background(
-                                        MaterialTheme.colorScheme.primary,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = .14f),
                                         androidx.compose.foundation.shape.RoundedCornerShape(50))
                                         else Modifier)
                                     .padding(horizontal = 10.dp, vertical = 2.dp))
@@ -308,10 +354,13 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                     Modifier.fillMaxWidth(),
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween) {
-                    androidx.compose.material3.TextButton(onClick = { save(-1) }) {
+                    androidx.compose.material3.TextButton(
+                        onClick = { chosen = -1 }, enabled = chosen >= 0) {
                         androidx.compose.material3.Text(tr("清除", "清除", "Clear"))
                     }
-                    androidx.compose.material3.Button(onClick = dismiss) {
+                    androidx.compose.material3.Button(onClick = {
+                        if (commitStamp(context, day, chosen)) dismiss()
+                    }) {
                         androidx.compose.material3.Text(tr("保存", "儲存", "Save"))
                     }
                 }
@@ -329,16 +378,27 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                         Modifier.fillMaxWidth(.72f).aspectRatio(.8f),
                         contentScale = ContentScale.Crop)
                     Spacer(Modifier.padding(6.dp))
-                    androidx.compose.material3.Text(plateNames[preview].first,
+                    androidx.compose.material3.Text(
+                        tr(plateNames[preview].first, plateNames[preview].first,
+                            plateNames[preview].second.lowercase()
+                                .replaceFirstChar { it.uppercase() }),
                         style = MaterialTheme.typography.titleMedium)
-                    androidx.compose.material3.Text(plateNames[preview].second,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.padding(4.dp))
-                    androidx.compose.material3.Button(onClick = {
-                        save(preview); preview = -1
-                    }) {
-                        androidx.compose.material3.Text(tr("使用这张", "使用這張", "Use this stamp"))
+                    androidx.compose.foundation.layout.Row(
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        horizontalArrangement =
+                            androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.TextButton(onClick = { preview = -1 }) {
+                            androidx.compose.material3.Text(tr("关闭", "關閉", "Close"))
+                        }
+                        val inUse = preview == chosen
+                        androidx.compose.material3.Button(
+                            onClick = { chosen = preview; preview = -1 },
+                            enabled = !inUse) {
+                            androidx.compose.material3.Text(
+                                if (inUse) tr("已使用", "已使用", "In use")
+                                else tr("使用这张", "使用這張", "Use this stamp"))
+                        }
                     }
                 }
             }

@@ -1,3 +1,10 @@
 <resources>
-    <color name="launch_paper">#131619</color>
+    <color name="pine">#4CC96F</color>
+    <color name="launch_paper">#121614</color>
+    <!-- Without a dark parent, native dialogs stayed light in system dark mode. -->
+    <style name="JournalBase" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/pine</item>
+        <item name="android:windowBackground">@color/launch_paper</item>
+    </style>
 </resources>

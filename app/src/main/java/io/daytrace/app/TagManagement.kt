@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.animation.core.Animatable
@@ -19,6 +19,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -33,8 +34,8 @@ internal fun TagManagement(
     store: Store, job: Transfer, close: () -> Unit, fail: (Throwable) -> Unit, active: Boolean = true
 ) {
     var tags by remember { mutableStateOf<Map<String, Int>?>(null) }
-    var source by remember { mutableStateOf("") }
-    var dest by remember { mutableStateOf("") }
+    var source by rememberSaveable { mutableStateOf("") }
+    var dest by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(store) {
         try { tags = withContext(Dispatchers.Default) { store.snapshot().editableTags() } }
         catch (e: CancellationException) { throw e }
@@ -110,7 +111,10 @@ internal fun TagManagement(
                             .padding(horizontal = 20.dp, vertical = 50.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            PreferenceIcon(PreferenceMark.Tag, Modifier.size(44.dp))
+                            Box(Modifier.size(64.dp).background(colors.primaryContainer, CircleShape),
+                                contentAlignment = Alignment.Center) {
+                                PreferenceIcon(PreferenceMark.Tag, Modifier.size(32.dp))
+                            }
                             Text(tr("暂无可整理的标签","尚無可整理的標籤","No editable tags yet"),
                                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         }

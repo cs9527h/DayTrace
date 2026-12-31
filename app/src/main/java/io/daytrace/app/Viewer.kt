@@ -56,12 +56,15 @@ internal fun localPhotoRequest(file: File, maxEdge: Int, retry: Int = 0): ImageR
     }
 }
 
+// Bounded in-memory aspect cache so list photos keep their width on return.
+private val aspectCache = mutableMapOf<String, Float>()
+
 @Composable
 fun Photo(store: Store, id: String, modifier: Modifier, keepAspect: Boolean = false) {
     var attempt by remember(id) { mutableIntStateOf(0) }
     var fallback by remember(id) { mutableStateOf(false) }
     var failed by remember(id) { mutableStateOf(false) }
-    var aspect by remember(id) { mutableFloatStateOf(1f) }
+    var aspect by remember(id) { mutableFloatStateOf(aspectCache[id] ?: 1f) }
     val frame = if (keepAspect) modifier.layout { child, bounds ->
         val width = (bounds.maxHeight * aspect).roundToInt().coerceIn(bounds.minWidth, bounds.maxWidth)
         val height = (width / aspect).roundToInt().coerceIn(bounds.minHeight, bounds.maxHeight)
@@ -81,8 +84,11 @@ fun Photo(store: Store, id: String, modifier: Modifier, keepAspect: Boolean = fa
                     contentScale = if (keepAspect) ContentScale.Fit else ContentScale.Crop,
                     onSuccess = {
                         val image = it.result.drawable
-                        if (keepAspect && image.intrinsicWidth > 0 && image.intrinsicHeight > 0) {
-                            aspect = image.intrinsicWidth.toFloat() / image.intrinsicHeight
+                        if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0) {
+                            val ratio = image.intrinsicWidth.toFloat() / image.intrinsicHeight
+                            if (aspectCache.size > 512) aspectCache.clear()
+                            aspectCache[id] = ratio
+                            if (keepAspect) aspect = ratio
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
@@ -102,7 +108,7 @@ fun Viewer(
         LaunchedEffect(Unit) { onBack() }
         return
     }
-    val pager = rememberPagerState(index.coerceIn(ids.indices)) { ids.size }
+    val pager = key(ids, index) { rememberPagerState(index.coerceIn(ids.indices)) { ids.size } }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
@@ -129,7 +135,7 @@ fun Viewer(
         }
     }
 
-    var controls by rememberSaveable { mutableStateOf(true) }
+    var controls by rememberSaveable(ids, index) { mutableStateOf(true) }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(state = pager, pageSpacing = 10.dp, modifier = Modifier.fillMaxSize()) { page ->
             ZoomPhoto(store, ids[page], page == pager.settledPage) { controls = !controls }
@@ -211,7 +217,7 @@ private fun ZoomPhoto(store: Store, id: String, current: Boolean, toggle: () -> 
             Button(onClick = { failed = false; attempt++ }) {
                 Text(tr("照片无法加载，重试", "相片無法載入，重試", "Can't load photo · Retry"))
             }
-        } else key(id, current, attempt) {
+        } else key(id, attempt) {
             val maxEdge = if (Runtime.getRuntime().maxMemory() < 200_000_000) 1536 else 2560
             val request = localPhotoRequest(store.file(id), maxEdge, attempt)
             var loaded by remember { mutableStateOf(false) }

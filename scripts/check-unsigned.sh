@@ -6,7 +6,7 @@ tool="${ANDROID_HOME:?}/build-tools/36.0.0/aapt"
 bytes=$(stat -c %s "$apk")
 (( bytes > 0 && bytes <= 25000000 ))
 meta=$("$tool" dump badging "$apk")
-grep -F "package: name='io.daytrace.app' versionCode='2' versionName='0.1.1'" <<< "$meta"
+grep -F "package: name='io.daytrace.app' versionCode='3' versionName='0.1.2'" <<< "$meta"
 grep -Fx "sdkVersion:'26'" <<< "$meta"
 grep -Fx "targetSdkVersion:'36'" <<< "$meta"
 grep -Fx "native-code: 'arm64-v8a' 'x86_64'" <<< "$meta"

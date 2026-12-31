@@ -6,13 +6,13 @@
 
 打开月历，点中间的加号，写一句话或选几张照片，点右下角保存。也可以点过去的某一天补记。没有必填标题、账号、广告和打卡提醒。
 
-**0.1.0-rc.1 试用候选 · Android 0.1.0 (1)** [GitHub 版本页](https://github.com/cs9527h/DayTrace/releases) · [安装与真机验收](docs/INSTALL.md) · [已知限制](docs/KNOWN_ISSUES.md)。请核对签名与 SHA-256，只安装已验证的候选包。试用请先用合成内容，保留独立备份。正式分发前的条件见 [项目状态](docs/PROJECT_STATUS.md) 和 [签名核验](docs/RELEASING.md)。
+**开发候选 · Android 0.1.2 (3)，尚未正式发布。** [GitHub 版本页](https://github.com/cs9527h/DayTrace/releases) · [安装与真机验收](docs/INSTALL.md) · [已知限制](docs/KNOWN_ISSUES.md)。请核对签名与 SHA-256，只安装已验证的候选包。试用请先用合成内容，保留独立备份。正式分发前的条件见 [项目状态](docs/PROJECT_STATUS.md) 和 [签名核验](docs/RELEASING.md)。
 
 [当前候选校验信息](docs/PROJECT_STATUS.md) · [本轮视觉变化](docs/UI_CHECKS.md)
 
 ## 手机上怎样记录
 
-以下为本轮签名候选在 Android 8.0 x86_64 模拟器上的实际运行截图，依次为月历、系统键盘上方的快捷编辑器、图文时间轴和全屏原图。数据为合成样本，黑边来自模拟器屏幕设置。
+以下为早期签名候选在 Android 8.0 x86_64 模拟器上的实际运行截图，依次为月历、系统键盘上方的快捷编辑器、图文时间轴和全屏原图；当前界面的邮票与视觉细节已更新，截图待真机验收后重拍。数据为合成样本，黑边来自模拟器屏幕设置。
 
 <p>
 <img width="24%" src="docs/screens/api26/ux-month.png" alt="月历">
