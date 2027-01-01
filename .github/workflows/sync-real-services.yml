@@ -107,6 +107,7 @@ jobs:
             --junit reports/s3-real.xml \
             --capabilities reports/s3-capabilities.json \
             --wait-seconds 90
+          python3 server/s3_acceptance.py
       - name: 容器日志（失败时）
         if: failure()
         run: docker logs daytrace-s3 || true
@@ -118,8 +119,8 @@ jobs:
           if-no-files-found: warn
 
   s3-upstream-minio:
-    name: S3 上游 MinIO 源码构建（手动可选）
-    if: github.event_name == 'workflow_dispatch' && inputs.upstream_minio_build
+    name: S3 上游 MinIO 源码构建（PR 必跑）
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.upstream_minio_build)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -153,6 +154,7 @@ jobs:
             --junit reports/s3-upstream-minio.xml \
             --capabilities reports/s3-upstream-capabilities.json \
             --wait-seconds 90
+          python3 server/s3_acceptance.py
       - name: 日志（失败时）
         if: failure()
         run: cat /tmp/minio.log || true
@@ -371,12 +373,12 @@ jobs:
           XML
             echo "::error::缺 DualDeviceSyncInstrumentedTest，双实例同步未验证，关键跳过判失败"
           fi
-      - name: 构建并启动自建服务端容器（模拟器经 10.0.2.2 访问）
+      - name: 构建并启动自建服务端容器（模拟器经 127.0.0.1 访问）
         if: steps.entry.outputs.present == 'true'
         run: |
           docker build -t daytrace-server:ci server/
           docker run -d --name daytrace-server-dual \
-            -p 8787:8787 \
+            -p 127.0.0.1:8787:8787 \
             -e DAYTRACE_ADMIN_USERNAME="$CI_SERVER_USER" \
             -e DAYTRACE_ADMIN_PASSWORD="$CI_SERVER_PASSWORD" \
             -e DAYTRACE_RATE_LIMIT_PER_MINUTE=100000 \
@@ -412,10 +414,10 @@ jobs:
           target: google_apis
           disable-animations: true
           script: >
-            ./gradlew :app:connectedDebugAndroidTest
+            adb reverse tcp:8787 tcp:8787 && ./gradlew :app:connectedDebugAndroidTest
             -Pandroid.testInstrumentationRunnerArguments.class=io.daytrace.app.DualDeviceSyncInstrumentedTest
             -Pandroid.testInstrumentationRunnerArguments.daytrace.phase=push
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://10.0.2.2:8787
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://127.0.0.1:8787
             -Pandroid.testInstrumentationRunnerArguments.daytrace.username=admin
             -Pandroid.testInstrumentationRunnerArguments.daytrace.password=daytrace-ci-admin-password
       - name: 收集仪器测试 JUnit 报告（push）
@@ -450,10 +452,10 @@ jobs:
           target: google_apis
           disable-animations: true
           script: >
-            ./gradlew :app:connectedDebugAndroidTest
+            adb reverse tcp:8787 tcp:8787 && ./gradlew :app:connectedDebugAndroidTest
             -Pandroid.testInstrumentationRunnerArguments.class=io.daytrace.app.DualDeviceSyncInstrumentedTest
             -Pandroid.testInstrumentationRunnerArguments.daytrace.phase=pull-edit
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://10.0.2.2:8787
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://127.0.0.1:8787
             -Pandroid.testInstrumentationRunnerArguments.daytrace.username=admin
             -Pandroid.testInstrumentationRunnerArguments.daytrace.password=daytrace-ci-admin-password
       - name: 收集仪器测试 JUnit 报告（pull-edit）
@@ -488,10 +490,10 @@ jobs:
           target: google_apis
           disable-animations: true
           script: >
-            ./gradlew :app:connectedDebugAndroidTest
+            adb reverse tcp:8787 tcp:8787 && ./gradlew :app:connectedDebugAndroidTest
             -Pandroid.testInstrumentationRunnerArguments.class=io.daytrace.app.DualDeviceSyncInstrumentedTest
             -Pandroid.testInstrumentationRunnerArguments.daytrace.phase=verify
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://10.0.2.2:8787
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://127.0.0.1:8787
             -Pandroid.testInstrumentationRunnerArguments.daytrace.username=admin
             -Pandroid.testInstrumentationRunnerArguments.daytrace.password=daytrace-ci-admin-password
       - name: 收集仪器测试 JUnit 报告（verify）
@@ -529,7 +531,7 @@ jobs:
 
   summary:
     name: 测试汇总与关键门禁
-    needs: [s3-real, webdav-real, server-docker, android-dual]
+    needs: [s3-real, s3-upstream-minio, webdav-real, server-docker, android-dual]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -546,6 +548,9 @@ jobs:
           pattern: reports-*
           path: all-reports
           merge-multiple: true
+      - name: Require real upstream on pull requests
+        if: github.event_name == 'pull_request'
+        run: test "${{ needs.s3-upstream-minio.result }}" = success
       - name: 汇总总数/通过/失败/跳过及原因，关键跳过判失败
         run: |
           python3 tools/ci_test_summary.py \
