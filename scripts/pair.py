@@ -54,9 +54,24 @@ def equal(one, two):
 def snap(phone,label):
     adb(phone,'shell','am','start','-W','-n',app+'/io.daytrace.app.MainActivity')
     time.sleep(2)
-    data=adb(phone,'exec-out','screencap','-p')
-    assert data.startswith(b'\x89PNG')
-    (out/(phone+'-'+label+'.png')).write_bytes(data)
+    target = out / (phone+'-'+label+'.png')
+    # API 26 graphics warnings can precede the PNG on stdout. Transfer a file
+    # through the binary sync protocol and require a complete container.
+    remote = '/data/local/tmp/daytrace-' + label + '.png'
+    for attempt in range(3):
+        try:
+            adb(phone,'shell','screencap','-p',remote)
+            adb(phone,'pull',remote,str(target))
+            data=target.read_bytes()
+            if data.startswith(b'\x89PNG\r\n\x1a\n') and data.endswith(b'IEND\xaeB`\x82'):
+                break
+        except subprocess.CalledProcessError:
+            pass
+        finally:
+            adb(phone,'shell','rm','-f',remote)
+        time.sleep(1)
+    else:
+        raise RuntimeError("No complete screenshot on Android " + phone)
     adb(phone,'shell','am','force-stop',app)
 
 a,b='5554','5556'
