@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """CI 测试汇总：解析 JUnit XML，统计总数/通过/失败/错误/跳过及跳过原因。
 
-关键测试（--critical 模式，子串匹配 classname.name）被跳过或缺失时退出码 1，
-防止「跳过冒充通过」。普通跳过只报告不判失败，但必须带原因（无原因也报告）。
+关键测试（--critical，精确匹配 classname.name，或以「.模式」结尾）被跳过、
+失败或缺失时退出码 1，防止「跳过冒充通过」及子串误配（如 xs3.x 冒充 s3.x）。
+--critical-count 模式=N 额外要求匹配用例数不少于 N（如双实例三阶段各一份
+同名报告，少一阶段即判失败），且每份都必须通过。
+--require-job-success 名称=结果 要求上游 job 结果为 success：job 在产出
+JUnit 前/后失败（构建、备份、性能等无用例步骤）时汇总不得单独变绿。
+普通跳过只报告不判失败，但必须带原因（无原因也报告）。
 
 用法：
   python3 tools/ci_test_summary.py --xml 'reports/**/*.xml' \
-      --critical s3.put_if_absent --critical webdav.conditional \
+      --critical s3.put_if_absent_no_overwrite \
+      --critical-count io.daytrace.app.DualDeviceSyncInstrumentedTest.dualDevicePhase=3 \
+      --require-job-success server-docker=success \
       [--summary-md out.md] [--json out.json]
 
 若环境变量 GITHUB_STEP_SUMMARY 存在，Markdown 汇总同时追加写入。
@@ -23,8 +30,12 @@ import xml.etree.ElementTree as ET
 
 def parse_files(patterns):
     files = []
+    seen = set()
     for pattern in patterns:
-        files.extend(sorted(glob.glob(pattern, recursive=True)))
+        for path in sorted(glob.glob(pattern, recursive=True)):
+            if path not in seen:
+                seen.add(path)
+                files.append(path)
     cases = []
     for path in files:
         try:
@@ -36,26 +47,26 @@ def parse_files(patterns):
                 "time": 0.0,
             })
             continue
-        for suite in root.iter("testsuite"):
-            for case in suite.iter("testcase"):
-                classname = case.get("classname", "")
-                name = case.get("name", "")
-                status, reason = "passed", ""
-                for tag, mapped in (("failure", "failed"), ("error", "error"),
-                                    ("skipped", "skipped")):
-                    node = case.find(tag)
-                    if node is not None:
-                        status = mapped
-                        reason = (node.get("message") or (node.text or "")).strip()
-                        break
-                try:
-                    elapsed = float(case.get("time") or 0)
-                except ValueError:
-                    elapsed = 0.0
-                cases.append({
-                    "file": path, "classname": classname, "name": name,
-                    "status": status, "reason": reason[:500], "time": elapsed,
-                })
+        # 直接遍历 testcase：testsuites>testsuite 嵌套时逐 suite 遍历会重复计数。
+        for case in root.iter("testcase"):
+            classname = case.get("classname", "")
+            name = case.get("name", "")
+            status, reason = "passed", ""
+            for tag, mapped in (("failure", "failed"), ("error", "error"),
+                                ("skipped", "skipped")):
+                node = case.find(tag)
+                if node is not None:
+                    status = mapped
+                    reason = (node.get("message") or (node.text or "")).strip()
+                    break
+            try:
+                elapsed = float(case.get("time") or 0)
+            except ValueError:
+                elapsed = 0.0
+            cases.append({
+                "file": path, "classname": classname, "name": name,
+                "status": status, "reason": reason[:500], "time": elapsed,
+            })
     return files, cases
 
 
@@ -64,8 +75,14 @@ def main(argv=None):
     parser.add_argument("--xml", action="append", required=True,
                         help="JUnit XML 路径或 glob，可重复")
     parser.add_argument("--critical", action="append", default=[],
-                        help="关键测试子串（匹配 classname.name），可重复；"
-                             "被跳过或缺失判失败")
+                        help="关键测试（精确匹配 classname.name 或以"
+                             "「.模式」结尾），可重复；跳过/失败/缺失判失败")
+    parser.add_argument("--critical-count", action="append", default=[],
+                        metavar="PATTERN=N",
+                        help="关键测试且匹配用例数须 >= N，可重复")
+    parser.add_argument("--require-job-success", action="append", default=[],
+                        metavar="NAME=RESULT",
+                        help="上游 job 结果须为 success，可重复")
     parser.add_argument("--summary-md", help="Markdown 汇总输出路径")
     parser.add_argument("--json", dest="json_out", help="JSON 汇总输出路径")
     args = parser.parse_args(argv)
@@ -76,20 +93,44 @@ def main(argv=None):
     for case in cases:
         totals[case["status"]] += 1
 
+    critical_counts = {}
+    for spec in args.critical_count:
+        pattern, sep, count = spec.rpartition("=")
+        if not sep or not pattern or not count.isdigit() or int(count) < 1:
+            parser.error(f"--critical-count 须为 PATTERN=N（N>=1）: {spec}")
+        critical_counts[pattern] = max(int(count),
+                                       critical_counts.get(pattern, 0))
+    job_results = {}
+    for spec in args.require_job_success:
+        name, sep, result = spec.rpartition("=")
+        if not sep or not name or not result:
+            parser.error(f"--require-job-success 须为 NAME=RESULT: {spec}")
+        job_results[name] = result
+
+    def matches(pattern, case):
+        full = f"{case['classname']}.{case['name']}"
+        return full == pattern or full.endswith("." + pattern)
+
     critical_problems = []
-    for pattern in args.critical:
-        matched = [c for c in cases
-                   if pattern in f"{c['classname']}.{c['name']}"]
-        if not matched:
-            critical_problems.append(f"关键测试缺失（无任何用例匹配）: {pattern}")
+    for pattern in dict.fromkeys([*args.critical, *critical_counts]):
+        matched = [c for c in cases if matches(pattern, c)]
+        required = critical_counts.get(pattern, 1)
+        if len(matched) < required:
+            critical_problems.append(
+                f"关键测试缺失（匹配 {len(matched)}/{required}）: {pattern}")
         for case in matched:
             if case["status"] == "skipped":
                 critical_problems.append(
                     f"关键测试被跳过: {case['classname']}.{case['name']}"
-                    f"（原因: {case['reason'] or '未注明'}）")
+                    f"（{case['file']}，原因: {case['reason'] or '未注明'}）")
             elif case["status"] in ("failed", "error"):
                 critical_problems.append(
-                    f"关键测试失败: {case['classname']}.{case['name']}")
+                    f"关键测试失败: {case['classname']}.{case['name']}"
+                    f"（{case['file']}）")
+    for name, result in job_results.items():
+        if result != "success":
+            critical_problems.append(
+                f"上游 job 未成功: {name}={result}（汇总不得单独放行）")
 
     skipped = [c for c in cases if c["status"] == "skipped"]
     failed = [c for c in cases if c["status"] in ("failed", "error")]
@@ -114,6 +155,10 @@ def main(argv=None):
             lines.append(
                 f"- `{case['classname']}.{case['name']}`: "
                 f"{case['reason'] or '未注明'}")
+    if job_results:
+        lines += ["", "### 上游 job 结果", ""]
+        lines += [f"- `{name}`: {result}"
+                  for name, result in job_results.items()]
     if critical_problems:
         lines += ["", "### 关键测试门禁（判失败）", ""]
         lines += [f"- {problem}" for problem in critical_problems]
@@ -130,7 +175,9 @@ def main(argv=None):
     if args.json_out:
         with open(args.json_out, "w", encoding="utf-8") as fh:
             json.dump({"files": files, "totals": totals, "cases": cases,
-                       "critical_problems": critical_problems},
+                       "critical_problems": critical_problems,
+                       "critical_counts": critical_counts,
+                       "job_results": job_results},
                       fh, ensure_ascii=False, indent=2)
 
     if totals["total"] == 0:

@@ -19,7 +19,7 @@
 | AWS S3 | 同上 | ❌ 未验证 | 未知 | 未知 | 未知 | 需真实账号跑 probeCapabilities + 契约 |
 | Cloudflare R2 | 同上 | ❌ 未验证 | 未知 | 未知 | 未知 | 同上；注意 R2 条件写与 ETag 语义差异待实测 |
 | 阿里云 OSS | 同上 | ❌ 未验证 | 未知 | 未知 | 未知 | 同上；OSS 的 S3 兼容层差异待实测 |
-| WebDAV（Apache mod_dav） | 适配器已实现 | ❌ CI 脚本就绪待首跑 | 待实测 | 待实测 | 待实测 | bytemark/webdav:2.4 仅 CI 靶机；死属性存 SHA 能力单独探测 |
+| WebDAV（Apache mod_dav） | 适配器已实现 | ❌ CI 脚本就绪待首跑 | 待实测 | 待实测 | 待实测 | CI 靶机 httpd:2.4.62 + tools/ci-webdav-httpd.conf（显式 DavLockDB）；mod_dav 弱 ETag 期间立即 If-Match CAS 不可用，条件写记 false 拒绝多写；死属性存 SHA 单独探测 |
 | WebDAV（Nextcloud） | 同上 | ❌ 未验证 | 未知 | 未知 | 未知 | 需自建 Nextcloud 实例实测；应用密码流程待验 |
 | WebDAV（坚果云） | 同上 | ❌ 未验证 | 未知 | 未知 | 未知 | 需真实账号；流量配额与条件写支持待实测 |
 | OneDrive / Google Drive / Dropbox | 未实现 | ⛔ 未启动 | — | — | — | 可行性见 CLOUD_CHANNELS.md |
@@ -77,4 +77,4 @@ app 侧实现时以此为准；契约变更须同步改 workflow 与本文。
   填入本表；失败如实记失败与原因，不删行。
 - 服务商实现（AWS/R2/OSS/坚果云）验证须用真实账号跑
   probeCapabilities + 契约套件，记录能力基线后才改状态。
-- 镜像版本变更（Silo/bytemark）须重跑 CI 并更新本表版本号。
+- 镜像版本变更（Silo/httpd）须重跑 CI 并更新本表版本号。

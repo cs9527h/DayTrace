@@ -31,10 +31,12 @@ import org.w3c.dom.Element
  *
  * 能力声明保守：条件写默认不声明。[probeCapabilities] 实测
  * If-None-Match 创建、If-Match 更新、MOVE Overwrite:F 创建三条路径；
- * 创建可用 If-None-Match 或 MOVE 任一实现，但更新必须有 If-Match
- * 才声明 conditionalWrite=true，否则引擎拒绝多设备写入、降级单写
- * （先查后写，存在竞态窗口）。atomicWrite 无法靠探测证明，默认
- * false，须配置显式声明才放行多写。
+ * 创建可用 If-None-Match 或 MOVE 任一实现，但更新必须 If-Match
+ * 错误 etag 被拒且正确 etag 被立即接受，才声明
+ * conditionalWrite=true，否则引擎拒绝多设备写入、降级单写
+ * （先查后写，存在竞态窗口）。Apache mod_dav 写入后约 1 秒内发
+ * 弱 ETag，If-Match 强比较永不匹配、立即 CAS 必 412，故对它如实
+ * 判条件写不足、拒绝多写，不等待 etag 变强冒充可用。
  *
  * 凭据只出现在 Authorization 头中，不入日志与异常；配置 toString 脱敏。
  */
@@ -300,12 +302,31 @@ class WebDavSyncAdapter(
             moveOk = moveStatus == STATUS_PRECONDITION_FAILED &&
                 beforeMove != null &&
                 get(probeKey)?.bytes?.contentEquals(beforeMove) == true
-            // If-Match 更新：错误 ETag 必须被拒。
+            // If-Match 更新：错误 ETag 必须被拒，且正确 ETag 必须被
+            // 立即接受。只验前者会误判：mod_dav 弱 ETag 期间正确
+            // etag 也 412，索引刚写完就 CAS 必然假冲突，这类服务
+            // 条件写不可靠，须判不足并拒绝多写（安全方向）。
             val wrongMatch = putObjectRaw(
                 probeKey, "daytrace-probe-v2".toByteArray(StandardCharsets.UTF_8),
                 ifMatchEtag = "daytrace-probe-wrong-etag"
             )
-            ifMatchOk = wrongMatch == STATUS_PRECONDITION_FAILED
+            val serverEtag = try {
+                propfindEntry(probeKey)
+            } catch (_: SyncException.Capability) {
+                headEntry(probeKey)
+            }?.serverEtag
+            val correctMatch = if (serverEtag != null) {
+                putObjectRaw(
+                    probeKey,
+                    "daytrace-probe-v2".toByteArray(StandardCharsets.UTF_8),
+                    ifMatchEtag = serverEtag
+                )
+            } else {
+                null
+            }
+            ifMatchOk = wrongMatch == STATUS_PRECONDITION_FAILED &&
+                correctMatch != null &&
+                correctMatch != STATUS_PRECONDITION_FAILED
             // Range 与写后立即可见。
             val rangeResult = execute(
                 "WebDAV GET(range)", "GET", probeKey,

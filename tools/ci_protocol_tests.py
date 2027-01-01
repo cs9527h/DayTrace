@@ -363,6 +363,12 @@ def webdav_tests(args):
     client = DavClient(args.base_url, args.username, args.password)
     wait_ready(args.base_url, "/", args.wait_seconds)
     root = f"/daytrace-ci-{int(time.time())}"
+    # 能力探针结论（与产品 WebDavSyncAdapter.probeCapabilities 同语义）：
+    # 条件写不是基础协议项——不支持时如实记 false 并降级单写/只读，
+    # 不硬断言 412 判整组失败；但基础写坏掉（5xx/409 等）仍判失败，
+    # 不能用「不支持」掩盖服务端配置错误（如 mod_dav 缺 DavLockDB
+    # 时所有写方法 500，见 run 53087304456 的 6 项级联失败）。
+    probe = {"if_none_match": False, "if_match_cas": False, "move": False}
 
     def auth_required():
         status, _, _ = client.request("PROPFIND", "/", auth=False,
@@ -380,38 +386,62 @@ def webdav_tests(args):
             status, _, _ = client.request("MKCOL", path)
             assert status in (201, 405), f"MKCOL {path} HTTP {status}"
 
-    def put_if_absent_no_overwrite():
+    def put_get_roundtrip():
         path = f"{root}/changes/a.sync"
-        status, headers, _ = client.request(
+        status, _, _ = client.request("PUT", path, body=b"first")
+        assert status in (200, 201, 204), f"PUT HTTP {status}"
+        status, _, data = client.request("GET", path)
+        assert status == 200 and data == b"first", \
+            f"GET 读回不一致 HTTP {status}: {data!r}"
+
+    def capability_if_none_match_create():
+        path = f"{root}/changes/cond-create.sync"
+        status, _, _ = client.request(
             "PUT", path, body=b"first", headers={"If-None-Match": "*"})
-        assert status in (200, 201, 204), f"首次 PUT HTTP {status}"
+        assert status in (200, 201, 204), f"首次条件创建 HTTP {status}"
         status, _, _ = client.request(
             "PUT", path, body=b"second", headers={"If-None-Match": "*"})
+        if status in (200, 201, 204):
+            return False  # 条件头被忽略并覆盖：能力不足，如实记 false
         assert status == 412, \
-            f"重复 If-None-Match PUT 应 412，实际 {status}（条件写不成立）"
+            f"重复 If-None-Match PUT 应 412 或明确覆盖，实际 {status}"
         status, _, data = client.request("GET", path)
-        assert status == 200 and data == b"first", "内容被覆盖"
+        return status == 200 and data == b"first"
 
-    def conditional_cas():
+    def capability_if_match_cas():
+        # 与产品探测一致：错误 etag 必须被拒，且正确 etag 必须被
+        # 立即接受。只验前者会误判——Apache mod_dav 在对象写入后
+        # 约 1 秒内发弱 ETag（W/"..."），If-Match 强比较永不匹配，
+        # 刚写完的索引立即 CAS 必 412；这类服务条件写不可靠，
+        # 记 false 拒绝多写（安全方向），不等待 etag 变强冒充可用。
         path = f"{root}/index/head.sync"
-        status, headers, _ = client.request(
-            "PUT", path, body=b"v1", headers={"If-None-Match": "*"})
+        status, _, _ = client.request("PUT", path, body=b"v1")
         assert status in (200, 201, 204), f"建索引 HTTP {status}"
         status, headers, _ = client.request("HEAD", path)
+        assert status == 200, f"HEAD HTTP {status}"
         etag = headers.get("etag", "")
-        assert etag, "HEAD 响应缺 ETag（CAS 无法进行）"
+        if not etag:
+            return False  # 无 ETag，CAS 无从进行
         status, _, _ = client.request(
             "PUT", path, body=b"bad", headers={"If-Match": '"stale-etag"'})
-        assert status == 412, f"陈旧 etag CAS 应 412，实际 {status}"
+        if status in (200, 201, 204):
+            return False  # 错误 etag 也放行：条件头被忽略
+        assert status == 412, f"陈旧 etag CAS 应 412 或明确覆盖，实际 {status}"
         status, _, _ = client.request(
             "PUT", path, body=b"v2", headers={"If-Match": etag})
+        if status == 412:
+            return False  # 正确 etag 也被拒（弱 ETag 等）：CAS 不可用
         assert status in (200, 201, 204), f"正确 etag CAS HTTP {status}"
         status, _, data = client.request("GET", path)
-        assert data == b"v2", "CAS 后内容不一致"
+        return status == 200 and data == b"v2"
 
     def move_overwrite_forbidden():
+        # RFC 4918 §10.6：Overwrite:F 且目标已存在必须 412 不覆盖，
+        # 这是 WebDAV 基础语义（产品靠它做原子创建），保持硬断言。
         src = f"{root}/blobs/tmp-move"
-        dst = f"{root}/changes/a.sync"
+        dst = f"{root}/blobs/move-dst"
+        status, _, _ = client.request("PUT", dst, body=b"dst")
+        assert status in (200, 201, 204), f"PUT 目标对象 HTTP {status}"
         status, _, _ = client.request("PUT", src, body=b"tmp")
         assert status in (200, 201, 204), f"PUT 临时对象 HTTP {status}"
         destination = args.base_url.rstrip("/") + dst
@@ -420,21 +450,28 @@ def webdav_tests(args):
             headers={"Destination": destination, "Overwrite": "F"})
         assert status == 412, \
             f"MOVE Overwrite:F 到已存在目标应 412，实际 {status}"
+        status, _, data = client.request("GET", dst)
+        assert status == 200 and data == b"dst", "MOVE 覆盖了已存在目标"
+        probe["move"] = True
+        runner.capabilities["move_overwrite_forbidden"] = True
         client.request("DELETE", src)
 
     def propfind_depth1_and_range():
+        # 集合 URL 必须带尾斜杠：Apache mod_dir 对无斜杠集合 301，
+        # 产品适配器同样带斜杠（collection=true），测试与产品一致。
         status, _, data = client.request(
-            "PROPFIND", f"{root}/changes", headers={"Depth": "1"})
+            "PROPFIND", f"{root}/changes/", headers={"Depth": "1"})
         assert status == 207, f"PROPFIND HTTP {status}"
         assert b"a.sync" in data, "PROPFIND Depth:1 未列出 a.sync"
         status, _, _ = client.request(
-            "PUT", f"{root}/blobs/data", body=b"0123456789",
-            headers={"If-None-Match": "*"})
+            "PUT", f"{root}/blobs/data", body=b"0123456789")
         assert status in (200, 201, 204), f"PUT HTTP {status}"
         status, _, data = client.request(
             "GET", f"{root}/blobs/data", headers={"Range": "bytes=2-4"})
         assert status == 206 and data == b"234", \
             f"Range 应 206/234，实际 {status}/{data!r}"
+        runner.capabilities["range_read"] = True
+        runner.capabilities["consistent_list"] = True
 
     def capability_dead_property_sha():
         path = f"{root}/changes/a.sync"
@@ -461,24 +498,57 @@ def webdav_tests(args):
         return status == 207 and sha.encode() in data
 
     def delete_and_404():
-        path = f"{root}/changes/a.sync"
+        path = f"{root}/blobs/delete-me"
+        status, _, _ = client.request("PUT", path, body=b"bye")
+        assert status in (200, 201, 204), f"PUT HTTP {status}"
         status, _, _ = client.request("DELETE", path)
         assert status in (200, 204), f"DELETE HTTP {status}"
         status, _, _ = client.request("GET", path)
         assert status == 404, f"删除后 GET 应 404，实际 {status}"
 
+    def capability_gate_consistent():
+        # 关键门禁：能力 JSON 结论必须与探针实测一致，且条件写
+        # 不成立时绝不宣称可多写。汇总以本用例为 critical，
+        # 替代旧的「硬断言 412」关键项——不支持条件写的真实服务
+        # 应降级而非判协议失败，但降级结论必须如实且一致。
+        caps = runner.capabilities
+        conditional = (probe["if_none_match"] or probe["move"]) \
+            and probe["if_match_cas"]
+        caps["conditional_write"] = conditional
+        caps["atomic_write"] = probe["move"]
+        caps["supports_multi_device_write"] = bool(
+            conditional and probe["move"]
+            and caps.get("consistent_list"))
+        # 探针硬失败（服务端坏）时能力未记录，按 false 比对，
+        # 失败已由探针用例本身报告，门禁不叠加误导性失败。
+        assert caps.get("capability_if_none_match_create", False) \
+            == probe["if_none_match"], "If-None-Match 能力记录与探针不一致"
+        assert caps.get("capability_if_match_cas", False) \
+            == probe["if_match_cas"], "If-Match CAS 能力记录与探针不一致"
+        assert not caps["supports_multi_device_write"] or conditional, \
+            "条件写不成立却宣称可多写"
+        if not probe["if_match_cas"]:
+            assert not conditional \
+                and not caps["supports_multi_device_write"], \
+                "If-Match CAS 不可用时必须拒绝多写"
+
     runner.run("auth_required", auth_required)
     runner.run("options_advertises_dav", options_advertises_dav)
     runner.run("mkcol_nested", mkcol_nested)
-    runner.run("put_if_absent_no_overwrite", put_if_absent_no_overwrite)
-    runner.run("conditional_cas", conditional_cas)
+    runner.run("put_get_roundtrip", put_get_roundtrip)
+    probe["if_none_match"] = runner.run(
+        "capability_if_none_match_create", capability_if_none_match_create,
+        capability=True).status == "passed"
+    probe["if_match_cas"] = runner.run(
+        "capability_if_match_cas", capability_if_match_cas,
+        capability=True).status == "passed"
     runner.run("move_overwrite_forbidden", move_overwrite_forbidden)
     runner.run("propfind_depth1_and_range", propfind_depth1_and_range)
     runner.run("capability_dead_property_sha", capability_dead_property_sha,
                capability=True)
     runner.run("delete_and_404", delete_and_404)
+    runner.run("capability_gate_consistent", capability_gate_consistent)
     return runner
-
 
 # ---------------------------------------------------------------- 自建服务端
 

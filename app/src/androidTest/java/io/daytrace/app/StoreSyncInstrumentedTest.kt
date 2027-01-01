@@ -47,9 +47,15 @@ class StoreSyncInstrumentedTest {
                 val tables = db.rawQuery(
                     "SELECT name FROM sqlite_master WHERE type='table'", null
                 ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+                // 与全新 v2 建库 / v1->v2 迁移后的期望全表集合一致
+                // （StoreSyncTest 迁移夹具同断言），缺表即失败。
                 assertTrue(tables.containsAll(
                     setOf("records", "media", "links", "stamps", "appearance_kv",
-                        "sync_meta", "sync_entities", "sync_outbox", "sync_conflicts")
+                        "sync_meta", "sync_entities", "sync_conflicts",
+                        "sync_outbox", "sync_changes", "sync_acks",
+                        "sync_collected", "sync_prepared",
+                        "sync_pending_deletions", "sync_anchor_entries",
+                        "sync_anchor_collected")
                 ))
             }
         } finally {

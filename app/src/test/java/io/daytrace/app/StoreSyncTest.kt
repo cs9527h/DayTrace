@@ -121,6 +121,41 @@ class StoreSyncTest {
             .getBoolean("secure", false))
         context.openOrCreateDatabase("daytrace.db", 0, null).use { db ->
             assertEquals(2, db.version)
+            // 迁移后 schema 必须与全新 v2 建库一致：全表集合齐全，
+            // records 列定义（名/类型/NOT NULL/主键）与 onCreate 期望
+            // 逐列一致，不允许迁移悄悄改动既有表结构。
+            val tables = db.rawQuery(
+                "SELECT name FROM sqlite_master WHERE type='table'", null
+            ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+            assertTrue(tables.containsAll(setOf(
+                "records", "media", "links", "stamps", "appearance_kv",
+                "sync_meta", "sync_entities", "sync_conflicts", "sync_outbox",
+                "sync_changes", "sync_acks", "sync_collected", "sync_prepared",
+                "sync_pending_deletions", "sync_anchor_entries",
+                "sync_anchor_collected"
+            )))
+            val recordColumns = db.rawQuery(
+                "PRAGMA table_info(records)", null
+            ).use { c ->
+                buildList {
+                    while (c.moveToNext()) add(
+                        listOf(c.getString(1), c.getString(2),
+                            c.getInt(3).toString(), c.getInt(5).toString())
+                    )
+                }
+            }
+            assertEquals(listOf(
+                listOf("slot", "TEXT", "1", "1"),
+                listOf("id", "TEXT", "1", "0"),
+                listOf("at", "INTEGER", "1", "0"),
+                listOf("body", "TEXT", "1", "0"),
+                listOf("tags", "TEXT", "1", "0"),
+                listOf("mood", "TEXT", "1", "0"),
+                listOf("weather", "TEXT", "1", "0"),
+                listOf("favorite", "INTEGER", "1", "0"),
+                listOf("deleted", "INTEGER", "1", "0"),
+                listOf("zone", "TEXT", "1", "0")
+            ), recordColumns)
         }
         // 未加入同步：迁移不产生任何同步行（零操作）。
         assertEquals(0, syncRowCount("sync_entities"))

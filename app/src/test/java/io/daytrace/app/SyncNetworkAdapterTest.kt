@@ -441,16 +441,21 @@ class SyncNetworkAdapterTest {
     fun webDavProbeAndAtomicWriteGate() {
         val adapter = davAdapter()
         assertFalse(adapter.capabilities.conditionalWrite)
+        // 探测前不得声明原子写：能力只能实测，人工声明一律忽略。
+        assertFalse(adapter.capabilities.atomicWrite)
         val caps = adapter.probeCapabilities()
         assertTrue(caps.conditionalWrite)
         assertTrue(caps.consistentList)
         assertTrue(caps.rangeRead)
-        // 原子写无法探测证明：未显式声明时仍拒绝多写（单写降级）。
-        assertFalse(caps.atomicWrite)
-        assertFalse(caps.supportsMultiDeviceWrite())
+        // 第七阶段：原子写以 MOVE Overwrite:F 不覆盖重命名实测为准。
+        // mock 支持该语义（目标存在返回 412 且不覆盖），故探测后
+        // atomicWrite 为真、多写放行；旧期望（未声明即拒绝）已过期。
+        assertTrue(caps.atomicWrite)
+        assertTrue(caps.supportsMultiDeviceWrite())
         assertTrue(adapter.list(".daytrace-probe/").isEmpty())
-        // 显式声明原子写 + 探测通过 → 放行多写。
+        // 人工声明不再改变结论：声明与否都以实测为准。
         val trusted = davAdapter(assumeAtomicWrite = true)
+        assertFalse(trusted.capabilities.atomicWrite)
         assertTrue(trusted.probeCapabilities().supportsMultiDeviceWrite())
     }
 
