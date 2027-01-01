@@ -1,5 +1,8 @@
-name: Android pair and server
-on: pull_request
+name: Android pair over S3
+on:
+  pull_request:
+  push:
+    branches: [audit/cloud-transport]
 permissions:
   contents: read
 jobs:

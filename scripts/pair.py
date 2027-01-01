@@ -5,23 +5,25 @@ from pathlib import Path
 assert os.environ.get("GITHUB_ACTIONS") == "true"
 app = 'io.daytrace.app.debug'
 out = Path('paired-evidence')
-out.mkdir()
-password = secrets.token_urlsafe(28).encode()
+out.mkdir(exist_ok=True)
+access = secrets.token_hex(10)
+secret_key = secrets.token_hex(20)
+password = (access+"\n"+secret_key).encode()
 container = 'daytrace-pair'
-subprocess.run(['docker','run','--rm','-d','--name',container,'--read-only','--tmpfs','/tmp',
-                '--memory','256m','--cpus','0.5','-e','DAYTRACE_ADMIN_USERNAME=pairadmin',
-                '-e','DAYTRACE_ADMIN_PASSWORD','-p','127.0.0.1:18787:8787','daytrace:pair'],
-               env=dict(os.environ, DAYTRACE_ADMIN_PASSWORD=password.decode()),check=True)
+subprocess.run(['docker','run','-d','--name',container,'-p','127.0.0.1:18787:9000',
+                '-e','MINIO_ROOT_USER','-e','MINIO_ROOT_PASSWORD',
+                'docker.io/pgsty/silo:RELEASE.2026-12-26T00-00-00Z','server','/data'],
+               env=dict(os.environ, MINIO_ROOT_USER=access, MINIO_ROOT_PASSWORD=secret_key),check=True)
 
 def health():
-    for attempt in range(60):
+    for _ in range(60):
         try:
-            with urllib.request.urlopen("http://127.0.0.1:18787/healthz", timeout=2) as response:
+            with urllib.request.urlopen("http://127.0.0.1:18787/minio/health/ready", timeout=2) as response:
                 if response.status == 200:
                     return
         except OSError:
             time.sleep(1)
-    raise RuntimeError("Unhealthy server")
+    raise RuntimeError("S3 readiness failed")
 
 def adb(phone, *args, data=None):
     return subprocess.check_output(['adb','-s','emulator-'+phone,*args], input=data, timeout=120)
@@ -70,6 +72,23 @@ for phone,version in ((a,'26'),(b,'36')):
     adb(phone,'reverse','tcp:18787','tcp:18787')
     for path in ('debug/app-debug.apk','androidTest/debug/app-debug-androidTest.apk'):
         adb(phone,'install','-t','app/build/outputs/apk/'+path)
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    try:
+        subprocess.run(['python3','tools/ci_protocol_tests.py','s3','--endpoint','http://127.0.0.1:18787',
+            '--access-key',access,'--secret-key',secret_key,'--bucket','daytrace-ci',
+            '--junit',tmp+'/checks.xml','--capabilities',tmp+'/caps.json','--wait-seconds','90'],check=True)
+    except subprocess.CalledProcessError:
+        raise RuntimeError("S3 protocol gate failed") from None
+for phone,phase in ((a,"push"),(b,"pull-edit"),(a,"verify")):
+    send(phone,password)
+    result=adb(phone,'shell','am','instrument','-w','-e','class',
+               'io.daytrace.app.DualDeviceSyncInstrumentedTest','-e','daytrace.phase',phase,
+               app+'.test/androidx.test.runner.AndroidJUnitRunner').decode()
+    if 'OK (1 test)' not in result:
+        print(phone,phase,re.findall(r'[\w.]+(?:Exception|Error)\b|[A-Za-z]+\.kt:\d+',result)[:24])
+        raise RuntimeError("Dual test failed")
+    print(phone,phase,"verified",flush=True)
 dav=subprocess.run(["bash","scripts/run-dav.sh"], check=False)
 send(a,password)
 created=step(a,'create')

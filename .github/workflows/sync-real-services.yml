@@ -1,42 +1,7 @@
-# 同步真实服务验证（第七阶段 C）。
-#
-# 目的：用真实服务（非 mock）验证 S3 / WebDAV / 自建服务端协议子集、
-# Docker 构建运行与备份恢复、双 Android 实例对自建服务器同步，
-# 并汇总测试总数/通过/失败/跳过及原因；关键测试跳过或缺失判失败。
-#
-# 镜像选型说明（如实标注）：
-# - S3：上游 MinIO 社区版镜像已下架（Docker Hub minio/minio 于 2026-09
-#   被删除，quay.io 匿名拉取返回 401，仓库已归档）。因此默认用维护中的
-#   MinIO 分叉 Silo 固定版 pgsty/silo:RELEASE.2026-12-26T00-00-00Z
-#   （S3 API、MINIO_* 变量、/minio/health/* 路径与磁盘格式兼容）。
-#   这验证的是「MinIO 系 S3 协议实现」，不等于上游 MinIO 本体；
-#   上游本体验证走 workflow_dispatch 的 upstream_minio_build 选项
-#   （从固定 tag 源码构建，耗时长，默认关）。
-# - WebDAV：官方 httpd:2.4.62 + 本仓库 tools/ci-webdav-httpd.conf
-#   （Apache mod_dav，显式 DavLockDB/Basic 认证/可写目录）。旧靶机
-#   bytemark/webdav:2.4 在 run 53087304456 写方法级联失败 6 项，
-#   本地复现为 mod_dav 锁库未配置/不可写时写方法全 500，故改用
-#   配置完全显式的靶机。mod_dav 写入后约 1 秒内发弱 ETag，立即
-#   If-Match CAS 必 412，条件写能力如实记 false、拒绝多写（见
-#   ci_protocol_tests webdav 能力探针）。Nextcloud、坚果云等真实
-#   服务商仍未验证，见 docs/COMPATIBILITY_MATRIX.md。
-# - 自建服务端：本仓库 server/Dockerfile 现场构建。
-#
-# 双 Android 实例：API 26 模拟器 push → API 36 模拟器 pull+edit →
-# API 26 模拟器 verify，共享同一自建服务端容器。需要 app 侧仪器测试类
-# io.daytrace.app.DualDeviceSyncInstrumentedTest（契约见
-# docs/COMPATIBILITY_MATRIX.md「双实例仪器测试契约」）。该类不存在时
-# 本 workflow 如实记关键跳过并判失败，不假装通过。
-#
-# 凭据全部为 CI 一次性测试值，不是真实凭据。
 name: Sync real services
 on:
   workflow_dispatch:
     inputs:
-      run_android_dual:
-        description: 运行双 Android 实例（API 26/36）对自建服务器
-        type: boolean
-        default: true
       upstream_minio_build:
         description: 额外从上游 MinIO 固定 tag 源码构建并跑 S3 协议测试（慢）
         type: boolean
@@ -50,18 +15,14 @@ on:
       - "tools/ci_*.py"
       - "tools/ci-webdav-httpd.conf"
       - "tools/perf_sync.py"
-      - "server/**"
       - "app/src/main/java/io/daytrace/app/sync/**"
-      - "app/src/androidTest/kotlin/io/daytrace/app/DualDeviceSyncInstrumentedTest.kt"
   push:
-    branches: [sync/v1]
+    branches: [sync/v1, audit/cloud-transport]
     paths:
       - ".github/workflows/sync-real-services.yml"
       - "tools/ci_*.py"
       - "tools/ci-webdav-httpd.conf"
       - "tools/perf_sync.py"
-      - "server/**"
-      - "app/src/androidTest/kotlin/io/daytrace/app/DualDeviceSyncInstrumentedTest.kt"
 permissions:
   contents: read
 concurrency:
@@ -72,8 +33,6 @@ env:
   CI_S3_SECRET_KEY: daytrace-ci-secret-0123456789
   CI_DAV_USER: daytrace-ci
   CI_DAV_PASSWORD: daytrace-ci-dav-password
-  CI_SERVER_USER: admin
-  CI_SERVER_PASSWORD: daytrace-ci-admin-password
 jobs:
   s3-real:
     name: S3 真实服务容器（MinIO 系 Silo）
@@ -82,9 +41,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # 显式检出 PR head（非 pull_request 默认的 merge ref）：merge ref
-          # 可能滞后/与 head 树不一致，曾出现 server/ 等 head 独有目录缺失；
-          # 非 PR 事件回退 github.sha。所有 job 必须同一棵树。
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: 启动 S3 服务容器（固定版本）
@@ -107,7 +63,6 @@ jobs:
             --junit reports/s3-real.xml \
             --capabilities reports/s3-capabilities.json \
             --wait-seconds 90
-          python3 server/s3_acceptance.py
       - name: 容器日志（失败时）
         if: failure()
         run: docker logs daytrace-s3 || true
@@ -126,9 +81,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # 显式检出 PR head（非 pull_request 默认的 merge ref）：merge ref
-          # 可能滞后/与 head 树不一致，曾出现 server/ 等 head 独有目录缺失；
-          # 非 PR 事件回退 github.sha。所有 job 必须同一棵树。
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: 从固定 tag 构建上游 MinIO 并启动
@@ -154,7 +106,6 @@ jobs:
             --junit reports/s3-upstream-minio.xml \
             --capabilities reports/s3-upstream-capabilities.json \
             --wait-seconds 90
-          python3 server/s3_acceptance.py
       - name: 日志（失败时）
         if: failure()
         run: cat /tmp/minio.log || true
@@ -172,9 +123,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # 显式检出 PR head（非 pull_request 默认的 merge ref）：merge ref
-          # 可能滞后/与 head 树不一致，曾出现 server/ 等 head 独有目录缺失；
-          # 非 PR 事件回退 github.sha。所有 job 必须同一棵树。
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: 启动 Apache mod_dav（显式 DavLockDB 配置）
@@ -229,318 +177,15 @@ jobs:
           name: reports-webdav
           path: reports/
           if-no-files-found: warn
-  server-docker:
-    name: 自建服务端 Docker 构建/运行/备份恢复 + Python 测试
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          # 显式检出 PR head（非 pull_request 默认的 merge ref）：merge ref
-          # 可能滞后/与 head 树不一致，曾出现 server/ 等 head 独有目录缺失；
-          # 非 PR 事件回退 github.sha。所有 job 必须同一棵树。
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: 检出树预检（head 独有目录必须齐全）
-        run: |
-          echo "HEAD=$(git rev-parse HEAD) ref=$GITHUB_REF event=$GITHUB_EVENT_NAME"
-          test -f server/Dockerfile
-          test -d server/tests
-          test -f tools/ci_protocol_tests.py
-          ls server/
-      - name: 服务端 Python 单元测试（JUnit 汇总）
-        run: |
-          mkdir -p reports
-          python3 tools/ci_unittest_junit.py \
-            --start-dir server/tests --top-level-dir server \
-            --junit reports/server-unittest.xml \
-            --suite-name server-unittest
-      - name: Docker 构建自建服务端镜像
-        run: docker build -t daytrace-server:ci server/
-      - name: 运行容器并等健康检查
-        run: |
-          docker volume create daytrace-ci-data
-          docker run -d --name daytrace-server-ci \
-            -p 127.0.0.1:8787:8787 \
-            -v daytrace-ci-data:/data \
-            -e DAYTRACE_ADMIN_USERNAME="$CI_SERVER_USER" \
-            -e DAYTRACE_ADMIN_PASSWORD="$CI_SERVER_PASSWORD" \
-            -e DAYTRACE_RATE_LIMIT_PER_MINUTE=100000 \
-            --read-only --tmpfs /tmp:size=16m \
-            --cap-drop ALL --security-opt no-new-privileges:true \
-            --memory 256m --cpus 0.5 \
-            daytrace-server:ci
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8787/healthz; then echo; break; fi
-            sleep 2
-            if [ "$i" = 30 ]; then docker logs daytrace-server-ci; exit 1; fi
-          done
-          docker inspect --format '{{.State.Health.Status}}' daytrace-server-ci || true
-          docker exec daytrace-server-ci id
-      - name: 服务端协议测试（真实容器）
-        run: |
-          python3 tools/ci_protocol_tests.py server \
-            --base-url http://127.0.0.1:8787 \
-            --username "$CI_SERVER_USER" \
-            --password "$CI_SERVER_PASSWORD" \
-            --junit reports/server-real.xml \
-            --capabilities reports/server-capabilities.json \
-            --wait-seconds 30
-      - name: 性能小规模实跑（1000 条 + 100 附件，对真实容器）
-        run: |
-          python3 tools/perf_sync.py server \
-            --base-url http://127.0.0.1:8787 \
-            --username "$CI_SERVER_USER" \
-            --password "$CI_SERVER_PASSWORD" \
-            --entries 1000 --attachments 100 --attachment-bytes 262144 \
-            --json reports/perf-server-1000.json
-          docker stats --no-stream daytrace-server-ci || true
-      - name: 备份 → 新卷恢复 → 健康与登录验证
-        run: |
-          docker exec daytrace-server-ci \
-            python3 /app/daytrace_server.py backup --output /data/backup.tar.gz
-          docker cp daytrace-server-ci:/data/backup.tar.gz ./backup.tar.gz
-          ls -l ./backup.tar.gz
-          sha256sum ./backup.tar.gz
-          python3 -c "import tarfile; ms=tarfile.open('./backup.tar.gz','r:gz').getmembers(); print(f'backup members: {len(ms)}'); assert len(ms) > 1000"
-          # 备份档在容器内为 0600/uid 10001，docker cp 出后属主可能变
-          # runner，再挂回非 root 恢复容器会不可读并被误报损坏；
-          # CI 合成数据档放宽读权限，恢复进程仍以非 root 运行。
-          chmod a+r ./backup.tar.gz
-          docker stop daytrace-server-ci
-          docker volume create daytrace-ci-data-restored
-          docker run --rm -v daytrace-ci-data-restored:/data \
-            -v "$PWD/backup.tar.gz:/backup.tar.gz:ro" \
-            daytrace-server:ci restore --input /backup.tar.gz
-          docker run --rm -v daytrace-ci-data-restored:/data \
-            daytrace-server:ci check
-          docker run -d --name daytrace-server-restored \
-            -p 127.0.0.1:8788:8787 \
-            -v daytrace-ci-data-restored:/data \
-            --read-only --tmpfs /tmp:size=16m \
-            --cap-drop ALL --security-opt no-new-privileges:true \
-            daytrace-server:ci
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8788/healthz; then echo; break; fi
-            sleep 2
-            if [ "$i" = 30 ]; then docker logs daytrace-server-restored; exit 1; fi
-          done
-          python3 tools/ci_protocol_tests.py server \
-            --base-url http://127.0.0.1:8788 \
-            --username "$CI_SERVER_USER" \
-            --password "$CI_SERVER_PASSWORD" \
-            --junit reports/server-restored.xml \
-            --wait-seconds 30
-      - name: 容器日志（失败时）
-        if: failure()
-        run: |
-          docker logs daytrace-server-ci || true
-          docker logs daytrace-server-restored || true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: reports-server
-          path: reports/
-          if-no-files-found: warn
-
-  android-dual:
-    name: 双 Android 实例（API 26/36）对自建服务器
-    # schedule / push / PR 默认跑；手动触发时可关。
-    if: github.event_name != 'workflow_dispatch' || inputs.run_android_dual
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          # 显式检出 PR head（非 pull_request 默认的 merge ref）：merge ref
-          # 可能滞后/与 head 树不一致，曾出现 server/ 等 head 独有目录缺失；
-          # 非 PR 事件回退 github.sha。所有 job 必须同一棵树。
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: 检查双实例仪器测试入口（缺失则关键跳过判失败）
-        id: entry
-        run: |
-          mkdir -p reports
-          if [ -f app/src/androidTest/kotlin/io/daytrace/app/DualDeviceSyncInstrumentedTest.kt ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            cat > reports/android-dual.xml <<'XML'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <testsuite name="android-dual" tests="1" failures="0" errors="0" skipped="1" time="0">
-          <testcase classname="io.daytrace.app.DualDeviceSyncInstrumentedTest" name="dualDevicePhase" time="0"><skipped message="app 侧仪器测试类 io.daytrace.app.DualDeviceSyncInstrumentedTest 不存在，双实例端到端未验证（契约见 docs/COMPATIBILITY_MATRIX.md）"/></testcase>
-          </testsuite>
-          XML
-            echo "::error::缺 DualDeviceSyncInstrumentedTest，双实例同步未验证，关键跳过判失败"
-          fi
-      - name: 构建并启动自建服务端容器（模拟器经 127.0.0.1 访问）
-        if: steps.entry.outputs.present == 'true'
-        run: |
-          docker build -t daytrace-server:ci server/
-          docker run -d --name daytrace-server-dual \
-            -p 127.0.0.1:8787:8787 \
-            -e DAYTRACE_ADMIN_USERNAME="$CI_SERVER_USER" \
-            -e DAYTRACE_ADMIN_PASSWORD="$CI_SERVER_PASSWORD" \
-            -e DAYTRACE_RATE_LIMIT_PER_MINUTE=100000 \
-            daytrace-server:ci
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8787/healthz; then echo; break; fi
-            sleep 2
-            if [ "$i" = 30 ]; then docker logs daytrace-server-dual; exit 1; fi
-          done
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        if: steps.entry.outputs.present == 'true'
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-        if: steps.entry.outputs.present == 'true'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        if: steps.entry.outputs.present == 'true'
-        with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 emulator'
-      - name: Configure emulation
-        if: steps.entry.outputs.present == 'true'
-        run: sudo chmod 666 /dev/kvm
-      # 三阶段共享同一服务端状态：A(API26) push，B(API36) pull+edit，
-      # A(API26) verify。阶段与凭据经 instrumentation 参数传入，
-      # 契约见 docs/COMPATIBILITY_MATRIX.md。
-      - name: 实例 A（API 26）push
-        if: steps.entry.outputs.present == 'true'
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
-        with:
-          api-level: 26
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: >
-            adb reverse tcp:8787 tcp:8787 && ./gradlew :app:connectedDebugAndroidTest
-            -Pandroid.testInstrumentationRunnerArguments.class=io.daytrace.app.DualDeviceSyncInstrumentedTest
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.phase=push
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://127.0.0.1:8787
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.username=admin
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.password=daytrace-ci-admin-password
-      - name: 收集仪器测试 JUnit 报告（push）
-        if: always() && steps.entry.outputs.present == 'true'
-        run: |
-          mkdir -p reports
-          # connectedDebugAndroidTest 的 JUnit XML 位置/命名随 AGP 版本
-          # 变化（outputs/androidTest-results/connected/...、
-          # test-results/connected/...，文件名未必 TEST- 前缀），
-          # 按内容定位含双实例类名的 XML，不猜固定路径；取最新一份，
-          # 并删除全部匹配源文件，防下一阶段收集到本阶段旧报告。
-          echo "app/build 下全部 XML:"
-          find app/build -name '*.xml' -print 2>/dev/null | head -n 50 || true
-          mapfile -t candidates < <(grep -rl 'io.daytrace.app.DualDeviceSyncInstrumentedTest' \
-            --include='*.xml' app/build 2>/dev/null || true)
-          if [ "${#candidates[@]}" -gt 0 ]; then
-            src=$(ls -t "${candidates[@]}" | head -n 1)
-            echo "收集 push 阶段报告: $src"
-            cp "$src" reports/android-dual-push.xml
-            rm -f "${candidates[@]}"
-          else
-            echo "::error::未找到 push 阶段仪器测试 XML（app/build 内无含双实例类名的 XML）"
-            exit 1
-          fi
-          ls -la reports/
-      - name: 实例 B（API 36）pull 并编辑
-        if: steps.entry.outputs.present == 'true'
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
-        with:
-          api-level: 36
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: >
-            adb reverse tcp:8787 tcp:8787 && ./gradlew :app:connectedDebugAndroidTest
-            -Pandroid.testInstrumentationRunnerArguments.class=io.daytrace.app.DualDeviceSyncInstrumentedTest
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.phase=pull-edit
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://127.0.0.1:8787
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.username=admin
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.password=daytrace-ci-admin-password
-      - name: 收集仪器测试 JUnit 报告（pull-edit）
-        if: always() && steps.entry.outputs.present == 'true'
-        run: |
-          mkdir -p reports
-          # connectedDebugAndroidTest 的 JUnit XML 位置/命名随 AGP 版本
-          # 变化（outputs/androidTest-results/connected/...、
-          # test-results/connected/...，文件名未必 TEST- 前缀），
-          # 按内容定位含双实例类名的 XML，不猜固定路径；取最新一份，
-          # 并删除全部匹配源文件，防下一阶段收集到本阶段旧报告。
-          echo "app/build 下全部 XML:"
-          find app/build -name '*.xml' -print 2>/dev/null | head -n 50 || true
-          mapfile -t candidates < <(grep -rl 'io.daytrace.app.DualDeviceSyncInstrumentedTest' \
-            --include='*.xml' app/build 2>/dev/null || true)
-          if [ "${#candidates[@]}" -gt 0 ]; then
-            src=$(ls -t "${candidates[@]}" | head -n 1)
-            echo "收集 pull-edit 阶段报告: $src"
-            cp "$src" reports/android-dual-pull-edit.xml
-            rm -f "${candidates[@]}"
-          else
-            echo "::error::未找到 pull-edit 阶段仪器测试 XML（app/build 内无含双实例类名的 XML）"
-            exit 1
-          fi
-          ls -la reports/
-      - name: 实例 A（API 26）verify 收敛
-        if: steps.entry.outputs.present == 'true'
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
-        with:
-          api-level: 26
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: >
-            adb reverse tcp:8787 tcp:8787 && ./gradlew :app:connectedDebugAndroidTest
-            -Pandroid.testInstrumentationRunnerArguments.class=io.daytrace.app.DualDeviceSyncInstrumentedTest
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.phase=verify
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://127.0.0.1:8787
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.username=admin
-            -Pandroid.testInstrumentationRunnerArguments.daytrace.password=daytrace-ci-admin-password
-      - name: 收集仪器测试 JUnit 报告（verify）
-        if: always() && steps.entry.outputs.present == 'true'
-        run: |
-          mkdir -p reports
-          # connectedDebugAndroidTest 的 JUnit XML 位置/命名随 AGP 版本
-          # 变化（outputs/androidTest-results/connected/...、
-          # test-results/connected/...，文件名未必 TEST- 前缀），
-          # 按内容定位含双实例类名的 XML，不猜固定路径；取最新一份，
-          # 并删除全部匹配源文件，防下一阶段收集到本阶段旧报告。
-          echo "app/build 下全部 XML:"
-          find app/build -name '*.xml' -print 2>/dev/null | head -n 50 || true
-          mapfile -t candidates < <(grep -rl 'io.daytrace.app.DualDeviceSyncInstrumentedTest' \
-            --include='*.xml' app/build 2>/dev/null || true)
-          if [ "${#candidates[@]}" -gt 0 ]; then
-            src=$(ls -t "${candidates[@]}" | head -n 1)
-            echo "收集 verify 阶段报告: $src"
-            cp "$src" reports/android-dual-verify.xml
-            rm -f "${candidates[@]}"
-          else
-            echo "::error::未找到 verify 阶段仪器测试 XML（app/build 内无含双实例类名的 XML）"
-            exit 1
-          fi
-          ls -la reports/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: reports-android-dual
-          path: reports/
-          if-no-files-found: warn
-      - name: 入口缺失判失败
-        if: steps.entry.outputs.present != 'true'
-        run: exit 1
-
   summary:
     name: 测试汇总与关键门禁
-    needs: [s3-real, s3-upstream-minio, webdav-real, server-docker, android-dual]
+    needs: [s3-real, s3-upstream-minio, webdav-real]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # 显式检出 PR head（非 pull_request 默认的 merge ref）：merge ref
-          # 可能滞后/与 head 树不一致，曾出现 server/ 等 head 独有目录缺失；
-          # 非 PR 事件回退 github.sha。所有 job 必须同一棵树。
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -562,13 +207,8 @@ jobs:
             --critical webdav.put_get_roundtrip \
             --critical webdav.move_overwrite_forbidden \
             --critical webdav.capability_gate_consistent \
-            --critical server.conditional_write \
-            --critical server.login_and_space \
-            --critical-count io.daytrace.app.DualDeviceSyncInstrumentedTest.dualDevicePhase=3 \
             --require-job-success s3-real=${{ needs.s3-real.result }} \
             --require-job-success webdav-real=${{ needs.webdav-real.result }} \
-            --require-job-success server-docker=${{ needs.server-docker.result }} \
-            --require-job-success android-dual=${{ needs.android-dual.result }} \
             --summary-md all-reports/summary.md \
             --json all-reports/summary.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

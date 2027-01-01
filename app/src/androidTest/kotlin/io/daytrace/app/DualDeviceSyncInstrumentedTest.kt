@@ -2,7 +2,8 @@ package io.daytrace.app
 
 import androidx.test.platform.app.InstrumentationRegistry
 import io.daytrace.app.sync.EntryPayload
-import io.daytrace.app.sync.ServerSyncAdapter
+import io.daytrace.app.sync.S3SyncAdapter
+import io.daytrace.app.sync.S3Config
 import io.daytrace.app.sync.StampPayload
 import io.daytrace.app.sync.SyncEngine
 import io.daytrace.app.sync.SyncReplica
@@ -12,16 +13,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.security.MessageDigest
 
-/**
- * 双 Android 实例联网同步验收（第七阶段，CI sync-real-services.yml）。
- *
- * 三阶段各在全新模拟器安装上运行，本地状态不跨阶段保留，收敛只能靠
- * 自建服务端：push（API 26 建空间写合成日记）→ pull-edit（API 36
- * 拉取断言并编辑新增）→ verify（API 26 拉取断言收敛）。
- * 无 instrumentation 参数时直接失败（不 Assume 跳过冒充通过）；
- * 本类位于 androidTest/kotlin 设备专用目录，不进 Robolectric 双跑。
- * 数据密钥由固定合成种子派生，仅 CI 一次性账号/空间使用。
- */
+/** 三次独立内存副本，只通过真实 S3 桶传递合成数据。 */
 class DualDeviceSyncInstrumentedTest {
 
     private fun arg(name: String): String =
@@ -32,23 +24,13 @@ class DualDeviceSyncInstrumentedTest {
     @Test
     fun dualDevicePhase() {
         val phase = arg("daytrace.phase")
-        val serverUrl = arg("daytrace.serverUrl")
-        val username = arg("daytrace.username")
-        val password = arg("daytrace.password")
-        val login = ServerSyncAdapter.login(
-            serverUrl, username, password, "dual-$phase",
-            allowInsecureHttp = true
-        )
-        val space = ServerSyncAdapter.listSpaces(
-            serverUrl, login.token, allowInsecureHttp = true
-        ).firstOrNull { it.name == SPACE_NAME }
-            ?: ServerSyncAdapter.createSpace(
-                serverUrl, login.token, SPACE_NAME, allowInsecureHttp = true
-            )
-        val adapter = ServerSyncAdapter(
-            serverUrl, login.token, space.spaceId,
-            deviceId = login.deviceId, allowInsecureHttp = true
-        )
+        val fixture = java.io.File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "handoff")
+        val credentials = fixture.readLines()
+        check(fixture.delete())
+        val adapter = S3SyncAdapter(S3Config("http://127.0.0.1:18787", "us-east-1", "daytrace-ci",
+            accessKeyId = credentials[0], secretAccessKey = credentials[1], prefix = "dual",
+            pathStyle = true, allowInsecureLocalhost = true))
+        SyncChannels.requireWritable(SyncChannels.probe(SyncChannel.S3, adapter))
         val dataKey = MessageDigest.getInstance("SHA-256")
             .digest("daytrace-dual-ci-synthetic".toByteArray())
         val replica = SyncReplica.inMemory("dual-$phase")
@@ -97,7 +79,4 @@ class DualDeviceSyncInstrumentedTest {
         text = text, epochMilli = 1_798_761_600_000L, zoneId = "Asia/Shanghai"
     )
 
-    private companion object {
-        const val SPACE_NAME = "dual-ci"
-    }
 }

@@ -5,7 +5,8 @@ import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.daytrace.app.sync.EntryPayload
-import io.daytrace.app.sync.ServerSyncAdapter
+import io.daytrace.app.sync.SyncKeyLifecycle
+import io.daytrace.app.sync.SyncCrypto
 import io.daytrace.app.sync.SyncException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -33,11 +34,13 @@ class PairedSyncTest {
             val result = checkNotNull(SyncRunner.runOnce(ctx))
             check(result.succeeded) { "Sync did not converge: ${result.state}, failures=${result.failures}" }
         }
-        fun adapter(): ServerSyncAdapter {
+        fun adapter(): io.daytrace.app.sync.SyncAdapter {
             val id = config.spaceId!!
-            val credentials = SyncCredentialStore(ctx).load(id, SyncChannel.SERVER)
-            return ServerSyncAdapter(endpoint, credentials.getValue(SyncCredentialKeys.SERVER_TOKEN), id,
-                deviceId = credentials[SyncCredentialKeys.SERVER_DEVICE_ID])
+            val credentials = SyncCredentialStore(ctx).load(id, SyncChannel.S3)
+            val remote = SyncChannels.buildAdapter(ctx, SyncChannel.S3,
+                SyncChannelParams.fromConfig(config), credentials, id, null)
+            SyncChannels.requireWritable(SyncChannels.probe(SyncChannel.S3, remote))
+            return remote
         }
         when (phase) {
             "create", "join" -> {
@@ -45,24 +48,24 @@ class PairedSyncTest {
                 check(!store.syncStatus().joined)
                 val input = handoff.readLines()
                 check(handoff.delete())
-                val login = ServerSyncAdapter.login(endpoint, "pairadmin", input.first(), phase)
                 val id = if (phase == "create") {
-                    val space = ServerSyncAdapter.createSpace(endpoint, login.token, "Test space")
-                    val recovery = keys.createSpaceFor(space.spaceId)
-                    handoff.writeText(space.spaceId + "\n" + recovery)
-                    space.spaceId
+                    val space = java.util.UUID.randomUUID().toString()
+                    val recovery = keys.createSpaceFor(space)
+                    handoff.writeText(space + "\n" + recovery)
+                    space
                 } else {
-                    keys.joinWithRecoveryKey(input[1], input[2])
-                    input[1]
+                    keys.joinWithRecoveryKey(input[2], input[3])
+                    input[2]
                 }
                 store.joinSync(id, false, false)
                 config.autoSync = false
                 config.spaceId = id
-                config.channelId = SyncChannel.SERVER.id
-                config.putChannelParams(SyncChannelParams(serverBaseUrl = endpoint).toMap())
-                SyncCredentialStore(ctx).save(id, SyncChannel.SERVER, mapOf(
-                    SyncCredentialKeys.SERVER_TOKEN to login.token,
-                    SyncCredentialKeys.SERVER_DEVICE_ID to login.deviceId
+                config.channelId = SyncChannel.S3.id
+                config.putChannelParams(SyncChannelParams(s3Endpoint = endpoint, s3Bucket = "daytrace-ci",
+                    s3PathStyle = true, allowInsecureLocalhost = true).toMap())
+                SyncCredentialStore(ctx).save(id, SyncChannel.S3, mapOf(
+                    SyncCredentialKeys.S3_ACCESS_KEY_ID to input[0],
+                    SyncCredentialKeys.S3_SECRET to input[1]
                 ))
                 config.enabled = true
                 if (phase == "create") {
@@ -106,8 +109,17 @@ class PairedSyncTest {
             }
             "adopt" -> { sync(); check(keys.keyEpoch(config.spaceId!!) == 2L) }
             "revoke" -> {
-                adapter().revokeCurrentDevice()
-                check(runCatching { adapter().verifySession() }.exceptionOrNull() is SyncException.Permanent)
+                val id = config.spaceId!!
+                val remote = adapter()
+                val key = keys.loadDataKey(id)
+                try {
+                    val device = store.syncStatus().deviceId!!
+                    val pub = SyncKeyLifecycle.encodePublicKey(keys.deviceKeyPair(id).public)
+                    SyncKeyLifecycle.revokeDevice(remote, id, device, pub, key, keys.keyEpoch(id))
+                    check(runCatching {
+                        SyncDeviceOperations.ensureRegistered(remote, id, device, keys, key, keys.keyEpoch(id))
+                    }.exceptionOrNull() is SyncException.Permanent)
+                } finally { SyncCrypto.wipe(key) }
             }
             "disable" -> {
                 config.enabled = false
