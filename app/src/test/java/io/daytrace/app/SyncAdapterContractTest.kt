@@ -1,11 +1,9 @@
 package io.daytrace.app
 
 import io.daytrace.app.sync.FaultAdapter
-import io.daytrace.app.sync.LocalDirAdapter
 import io.daytrace.app.sync.MemoryAdapter
 import io.daytrace.app.sync.SyncAdapter
 import io.daytrace.app.sync.sha256Hex
-import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,41 +12,22 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
-import java.nio.file.Files
 
-/**
- * 适配器契约测试套件：内存 / 本地目录 / 故障注入（未注入故障时）
- * 三种适配器跑同一套契约，语义必须完全一致。真实渠道适配器
- * （S3/WebDAV 等）接入时也必须先过本套件。
- */
 class SyncAdapterContractTest {
-
-    private val tempDirs = mutableListOf<File>()
-
-    @After
-    fun cleanTempDirs() {
-        tempDirs.forEach { it.deleteRecursively() }
-        tempDirs.clear()
-    }
-
-    private fun tempDir(): File =
-        Files.createTempDirectory("daytrace-adapter-contract").toFile()
-            .also { tempDirs += it }
 
     @Test
     fun memoryAdapterContract() = runContract(MemoryAdapter())
 
     @Test
-    fun localDirAdapterContract() = runContract(LocalDirAdapter(tempDir()))
+    fun delegatedContract() = runContract(object : SyncAdapter by MemoryAdapter() {})
 
     @Test
     fun faultAdapterOverMemoryContract() =
         runContract(FaultAdapter(MemoryAdapter()))
 
     @Test
-    fun faultAdapterOverLocalDirContract() =
-        runContract(FaultAdapter(LocalDirAdapter(tempDir())))
+    fun nestedFaultAdapterContract() =
+        runContract(FaultAdapter(FaultAdapter(MemoryAdapter())))
 
     private fun runContract(adapter: SyncAdapter) {
         // 空适配器：get/head/delete 不存在对象语义一致。

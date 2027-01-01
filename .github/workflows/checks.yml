@@ -1,7 +1,7 @@
 name: Android verification
 on:
   push:
-    branches: [main]
+    branches: [main, audit/cloud-transport]
   pull_request:
   workflow_call:
 permissions:
@@ -15,7 +15,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Check source for private inputs
-        run: python3 scripts/check-tree.py
+        run: |
+          python3 scripts/check-tree.py
+          python3 -m unittest discover -s tools -p test_ci_summary.py
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
@@ -55,7 +57,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Check source for private inputs
-        run: python3 scripts/check-tree.py
+        run: |
+          python3 scripts/check-tree.py
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
@@ -105,8 +108,8 @@ jobs:
           target: google_apis
           disable-animations: true
           # DualDeviceSyncInstrumentedTest 是双实例专用验收：必须带
-          # daytrace.phase 等 instrumentation 参数并共享同一自建服务端，
-          # 由 sync-real-services.yml 显式以 class 参数运行三阶段。
+          # daytrace.phase 等 instrumentation 参数并共享同一个临时 S3 桶，
+          # 由 paired.yml 显式以 class 参数运行三阶段。
           # 通用 device job 无这些参数，纳入只会恒失败（缺 phase），
           # 故在此明确排除该类；其余仪器测试照常全跑，不跳过。
           script: >-

@@ -145,6 +145,13 @@ class GenericImportTest {
         assertEquals(listOf("syn-photo.jpg"), entry.photoRefs)
     }
 
+    @Test fun conflictingIdsNeverDiscardTheSecondVersion() {
+        assertThrows(IllegalArgumentException::class.java) {
+            parseJsonImport("""[{"id":"same","date":"2026-01-02","text":"甲"},
+                                {"id":"same","date":"2026-01-02","text":"乙"}]""")
+        }
+    }
+
     @Test fun duplicatesInsideFileAreSkipped() {
         val parsed = parseJsonImport(
             """[{"id":"same","date":"2026-01-02","text":"合成一"},

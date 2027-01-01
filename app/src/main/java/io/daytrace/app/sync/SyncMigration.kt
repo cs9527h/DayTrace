@@ -16,12 +16,7 @@ import java.nio.charset.StandardCharsets
  * - 源/目标任一侧的 `meta/space.sync` 存在时核对空间 ID 与期望一致，
  *   不一致拒绝迁移，防止把 A 空间对象灌进 B 空间位置。
  *
- * 本类只做对象复制与校验；暂停旧渠道调度、切换配置、保留旧数据提示
- * 由上层（设置界面）负责。目标为自建服务端时空间 ID 由服务端分配、
- * 与现有空间 ID 不同，对象内嵌的空间标识（meta/索引/注册表）无法
- * 原样搬运，故上层不提供「迁入自建服务端」入口（见
- * docs/SYNC_ARCHITECTURE.md 第 7 节限制说明）；从自建服务端迁出到
- * 本地/S3/WebDAV 保留原空间 ID，可正常迁移。
+ * 无法冻结其他写入者时禁止跨渠道复制，仅保留隔离模型测试。
  */
 object SyncChannelMigration {
 

@@ -513,4 +513,25 @@ class StoreSyncTest {
         store.setSyncEnabled(true)
         assertTrue(store.syncStatus().enabled)
     }
+
+    @Test fun retiredBindingDetachPreservesLocalBaselineAndFailsClosed() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val day = LocalDate.of(2026, 1, 5)
+        val photo = store.importPhoto(uri(pngFile("oldspace.png", 68)), false)
+        store.save(Entry(text = "合成内容", photos = listOf(photo), tags = "test", favorite = true))
+        store.setStamp(day, "hope")
+        store.joinSync("retired", false, true)
+        val before = store.snapshot()
+        check(runCatching { store.detachRetiredSpace("wrong") }.isFailure)
+        assertEquals("retired", store.syncStatus().spaceId)
+        store.detachRetiredSpace("retired")
+        store.detachRetiredSpace("retired")
+        assertFalse(store.syncStatus().joined)
+        check(runCatching { store.joinSync("next", false, false) }.isFailure)
+        store.joinSync("next", false, true)
+        assertEquals(before.entries, store.snapshot().entries)
+        assertEquals(before.stamps, store.snapshot().stamps)
+        assertTrue(store.verify().isEmpty())
+        assertEquals(2, store.syncStatus().pendingCount)
+    }
 }

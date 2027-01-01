@@ -10,15 +10,12 @@ class SyncWizardTest {
 
     @Test
     fun wizardChannelsExcludeServerAndLocal() {
-        // 去掉自建服务器入口：向导只显示加密网盘 OneDrive / S3 /
-        // WebDAV；本地目录写入暂停同样不进向导。server/local
-        // 代码保留，已加入空间不走此白名单。
         assertEquals(
             listOf(SyncChannel.ONEDRIVE, SyncChannel.S3, SyncChannel.WEBDAV),
             syncWizardChannels
         )
-        assertFalse(SyncChannel.SERVER in syncWizardChannels)
-        assertFalse(SyncChannel.LOCAL in syncWizardChannels)
+        assertFalse(SyncChannel.fromId("server") != null)
+        assertFalse(SyncChannel.fromId("local") != null)
     }
 
     @Test
@@ -33,10 +30,10 @@ class SyncWizardTest {
         // 旧配置/界面保存状态、退出 server 空间后的残留选中，
         // 一律回落默认 OneDrive，server 表单不得在向导重现。
         assertEquals(
-            SyncChannel.ONEDRIVE, syncWizardChannel(SyncChannel.SERVER.id)
+            SyncChannel.ONEDRIVE, syncWizardChannel("server")
         )
         assertEquals(
-            SyncChannel.ONEDRIVE, syncWizardChannel(SyncChannel.LOCAL.id)
+            SyncChannel.ONEDRIVE, syncWizardChannel("local")
         )
         assertEquals(SyncChannel.ONEDRIVE, syncWizardChannel(null))
         assertEquals(SyncChannel.ONEDRIVE, syncWizardChannel(""))
@@ -70,22 +67,13 @@ class SyncWizardTest {
     }
 
     @Test
-    fun serverAndS3LoginMissing() {
+    fun s3LoginMissing() {
         val state = ChannelFormState(SyncChannelParams())
-        assertEquals(
-            listOf("serverUrl", "username", "password"),
-            channelLoginMissing(SyncChannel.SERVER, state)
-        )
         // 区域有默认值 us-east-1，不算缺失。
         assertEquals(
             listOf("endpoint", "bucket", "accessKeyId", "secret"),
             channelLoginMissing(SyncChannel.S3, state)
         )
-        state.serverBaseUrl = "https://sync.example.com"
-        state.serverUsername = "user"
-        state.serverPassword = "secret"
-        assertTrue(channelLoginMissing(SyncChannel.SERVER, state).isEmpty())
-        assertTrue(channelLoginMissing(SyncChannel.LOCAL, state).isEmpty())
     }
 
     @Test

@@ -1280,3 +1280,29 @@ internal suspend fun Store.setAppearance(appearance: Appearance) {
     }
     mirrorAppearancePrefs()
 }
+
+/**
+ * 只供明确确认断开已停用渠道后调用。业务表、草稿和图片保留原 ID。
+ * 旧同步日志转存为只读历史，不能带着旧空间的墓碑、设备身份或索引加入新空间。
+ */
+internal suspend fun Store.detachRetiredSpace(expected: String) = database {
+    transaction {
+        val bound = syncMeta("space_id") ?: return@transaction // 重试上次中断的本机清理
+        check(bound == expected) { "同步空间已改变，请重试" }
+        check(rawQuery("SELECT 1 FROM sync_conflicts LIMIT 1", null).use { !it.moveToFirst() }) {
+            "请先解决未合并的冲突，再断开旧渠道"
+        }
+        val archive = "retired_" + UUID.randomUUID().toString().replace("-", "")
+        for (table in listOf("sync_meta", "sync_entities", "sync_conflicts", "sync_outbox",
+                "sync_changes", "sync_acks", "sync_collected", "sync_prepared",
+                "sync_pending_deletions", "sync_anchor_entries", "sync_anchor_collected")) {
+            execSQL("CREATE TABLE ${archive}_$table AS SELECT * FROM $table")
+            if (table == "sync_meta") {
+                // 同表还保存一次性升级标记和正在编辑的草稿基线。
+                execSQL("DELETE FROM sync_meta WHERE key NOT IN ('stamps_migrated','appearance_migrated') AND key NOT GLOB 'draft_*'")
+            } else execSQL("DELETE FROM $table")
+        }
+    }
+    syncJoined = false
+    lastSyncState = null
+}

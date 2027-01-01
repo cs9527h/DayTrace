@@ -13,7 +13,7 @@ JUnit 前/后失败（构建、备份、性能等无用例步骤）时汇总不�
   python3 tools/ci_test_summary.py --xml 'reports/**/*.xml' \
       --critical s3.put_if_absent_no_overwrite \
       --critical-count io.daytrace.app.DualDeviceSyncInstrumentedTest.dualDevicePhase=3 \
-      --require-job-success server-docker=success \
+      --require-job-success s3-real=success \
       [--summary-md out.md] [--json out.json]
 
 若环境变量 GITHUB_STEP_SUMMARY 存在，Markdown 汇总同时追加写入。

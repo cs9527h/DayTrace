@@ -6,7 +6,6 @@ import io.daytrace.app.sync.Capabilities
 import io.daytrace.app.sync.EntityKind
 import io.daytrace.app.sync.EntryPayload
 import io.daytrace.app.sync.FaultAdapter
-import io.daytrace.app.sync.LocalDirAdapter
 import io.daytrace.app.sync.MemoryAdapter
 import io.daytrace.app.sync.StampPayload
 import io.daytrace.app.sync.SyncAdapter
@@ -513,28 +512,28 @@ class SyncEngineTest {
     // ---- 适配器与持久化 ----
 
     @Test
-    fun localDirAdapterTwoDevicesConverge() {
-        val root = tempDir("daytrace-sync-remote")
+    fun independentClientsConverge() {
+        val remote = MemoryAdapter()
         val a = Device("device-a")
         val b = Device("device-b")
         val hash = a.replica.putBlob("synthetic-photo".toByteArray())
-        a.replica.upsertEntry("entry-1", entry("本地目录同步", listOf(hash)))
+        a.replica.upsertEntry("entry-1", entry("云端同步", listOf(hash)))
         a.replica.upsertStamp(StampPayload("2026-12-31", "sunny"))
         a.replica.upsertAppearance(AppearancePayload(mapOf("theme" to "green")))
 
-        // 双机各用一个适配器实例指向同一目录，模拟本地文件夹渠道。
-        a.sync(LocalDirAdapter(root))
-        b.sync(LocalDirAdapter(root))
-        assertEquals("本地目录同步", b.entryText("entry-1"))
+        // 不同客户端访问同一个存储空间。
+        a.sync(FaultAdapter(remote))
+        b.sync(FaultAdapter(remote))
+        assertEquals("云端同步", b.entryText("entry-1"))
         assertTrue(b.replica.hasBlob(hash))
-        assertTrue(File(root, SyncEngine.BLOB_PREFIX + hash).isFile)
+        assertTrue(remote.head(SyncEngine.BLOB_PREFIX + hash) != null)
         assertTrue(
-            File(root, SyncEngine.CHANGE_PREFIX).listFiles()!!.isNotEmpty()
+            remote.list(SyncEngine.CHANGE_PREFIX).isNotEmpty()
         )
 
         b.replica.upsertEntry("entry-1", entry("乙改过"))
-        b.sync(LocalDirAdapter(root))
-        a.sync(LocalDirAdapter(root))
+        b.sync(FaultAdapter(remote))
+        a.sync(FaultAdapter(remote))
         assertEquals("乙改过", a.entryText("entry-1"))
         assertConverged(a, b)
     }

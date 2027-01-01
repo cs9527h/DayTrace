@@ -193,13 +193,15 @@ private fun buildEntry(
     }
 }
 
-/** 包内同 ID 只留第一条，其余计跳过；总量超限整包拒绝。 */
+/** 包内完全重复的行计跳过，同 ID 不同内容拒绝导入；总量超限整包拒绝。 */
 private fun finish(format: ImportFormat, raw: List<ImportedEntry?>, skipped: Int): ParsedImport {
     require(raw.size <= IMPORT_ENTRY_LIMIT) { "Too many entries" }
-    val seen = mutableSetOf<String>()
+    val seen = mutableMapOf<String, ImportedEntry>()
     var extra = skipped
     val entries = raw.filterNotNull().filter {
-        if (seen.add(it.id)) true else { extra++; false }
+        val prior = seen.putIfAbsent(it.id, it)
+        require(prior == null || prior == it) { "Conflicting versions of one entry in import" }
+        if (prior == null) true else { extra++; false }
     }
     extra += raw.count { it == null }
     require(entries.isNotEmpty()) { "No importable entries found" }
@@ -654,8 +656,13 @@ internal fun parseCsvImport(text: String, fallbackZone: String? = null): ParsedI
  *  备份失败抛错中止导入。 */
 internal suspend fun Store.writePreImportBackup(tag: String) {
     val dir = File(context.filesDir, "pre-import-backups").apply { mkdirs() }
-    val backup = File(dir, "pre-$tag-${System.currentTimeMillis()}.zip")
-    backup.outputStream().buffered().use { zip(snapshot(), it) {} }
+    val pending = File.createTempFile("pending-", ".part", dir)
+    try {
+        pending.outputStream().buffered().use { zip(snapshot(), it) {} }
+        java.io.RandomAccessFile(pending, "rw").use { it.fd.sync() }
+        val backup = File(dir, "pre-$tag-${System.currentTimeMillis()}-${pending.nameWithoutExtension}.zip")
+        check(pending.renameTo(backup)) { "Backup could not be committed" }
+    } finally { pending.delete() }
     dir.listFiles { file -> file.name.startsWith("pre-") && file.name.endsWith(".zip") }
         ?.sortedByDescending { it.lastModified() }
         ?.drop(5)?.forEach { it.delete() }
@@ -729,6 +736,7 @@ private suspend fun Store.processDiaryImport(
             }
             // 单文件无照片本体：引用计缺失，正文照常导入。
             val missing = parsed.entries.sumOf { it.photoRefs.size }
+            require(expected == null || missing == expected.missingPhotos) { "Photo references changed" }
             val stripped = parsed.copy(
                 entries = parsed.entries.map { it.copy(photoRefs = emptyList()) })
             val (preview, inserted) =
@@ -822,6 +830,7 @@ private suspend fun Store.processZipImport(
         val refs = parsed.entries.flatMap { it.photoRefs }.distinct()
         val resolved = refs.mapNotNull { ref -> resolve(ref)?.let { ref to it } }.toMap()
         val missing = refs.size - resolved.size
+        require(expected == null || missing == expected.missingPhotos) { "Photo references changed" }
         val hashes = mutableMapOf<String, String>()
         val prepared = mutableMapOf<String, Prepared>()
         val photoIds = mutableMapOf<String, String>()

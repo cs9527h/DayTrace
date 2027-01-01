@@ -16,9 +16,6 @@ import java.security.SecureRandom
 
 /**
  * Android 平台同步集成仪器测试（API 26 与较新版本 CI 设备执行）：
- * Keystore 包装、恢复密钥加入、错误密钥暂停、分片加密、SAF 能力声明。
- * 只用合成数据，不接真实账号与目录授权（SAF 授权需用户选择器，
- * 双实例真实目录同步仍待真机验收，见架构文档门禁）。
  * 本文件放在 androidTest/kotlin 而非 androidTest/java：后者被 test
  * 源集双跑（Robolectric），而 Robolectric 无 AndroidKeyStore，
  * Keystore 用例只能在真实设备/模拟器执行。
@@ -101,16 +98,16 @@ class SyncPlatformInstrumentedTest {
     }
 
     @Test
-    fun safCapabilitiesAreHonestlyDegraded() {
-        // 无授权时 hasPersistable 为 false；能力声明不得宣称多写安全。
-        assertFalse(SafSyncAdapter.hasPersistable(context, null))
-        val adapter = SafSyncAdapter(
-            context,
-            android.net.Uri.parse("content://com.example.documents/tree/root")
-        )
-        assertFalse(adapter.capabilities.supportsMultiDeviceWrite())
-        assertFalse(adapter.capabilities.conditionalWrite)
-        assertFalse(adapter.capabilities.atomicWrite)
+    fun retiredChannelsCannotStartOrChangeProvider() {
+        val config = SyncExperimentConfig(context)
+        try {
+            for (id in listOf("server", "local", "unknown")) {
+                config.channelId = id
+                config.enabled = true
+                assertFalse(config.enabled)
+                assertTrue(SyncChannel.fromId(id) == null)
+            }
+        } finally { config.clearSpace() }
     }
 
     @Test

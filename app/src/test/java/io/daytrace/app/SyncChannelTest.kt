@@ -11,7 +11,7 @@ class SyncChannelTest {
     fun credentialMapRoundTripsSpecialCharacters() {
         val values = mapOf(
             SyncCredentialKeys.S3_SECRET to "a+b/c=\n秘密\t",
-            SyncCredentialKeys.SERVER_TOKEN to "token-123"
+            SyncCredentialKeys.ONEDRIVE_ACCESS_TOKEN to "token-123"
         )
         assertEquals(values, decodeCredentialMap(encodeCredentialMap(values)))
         assertEquals(emptyMap<String, String>(), decodeCredentialMap(ByteArray(0)))
@@ -27,17 +27,17 @@ class SyncChannelTest {
         val same = base.copy()
         val moved = base.copy(s3Bucket = "bucket-b")
         assertEquals(
-            base.fingerprint(SyncChannel.S3, "space-1", null),
-            same.fingerprint(SyncChannel.S3, "space-1", null)
+            base.fingerprint(SyncChannel.S3),
+            same.fingerprint(SyncChannel.S3)
         )
         assertNotEquals(
-            base.fingerprint(SyncChannel.S3, "space-1", null),
-            moved.fingerprint(SyncChannel.S3, "space-1", null)
+            base.fingerprint(SyncChannel.S3),
+            moved.fingerprint(SyncChannel.S3)
         )
         // 指纹不含端点明文。
         assertEquals(
             false,
-            base.fingerprint(SyncChannel.S3, "space-1", null)
+            base.fingerprint(SyncChannel.S3)
                 .contains("s3.example.com")
         )
     }
@@ -60,7 +60,6 @@ class SyncChannelTest {
             s3Endpoint = "https://minio.example.com",
             s3PathStyle = true,
             davBaseUrl = "https://dav.example.com/files/user",
-            serverAllowInsecureHttp = true,
             maxAttempts = 7
         )
         val map = params.toMap()
@@ -83,7 +82,7 @@ class SyncChannelTest {
         org.junit.Assert.assertThrows(io.daytrace.app.sync.SyncException.Capability::class.java) {
             SyncChannels.requireWritable(weak)
         }
-        // No overload can consume a legacy acknowledgement, including SAF.
+        // No overload can consume a legacy acknowledgement.
         check(SyncChannels::class.java.declaredMethods.filter { it.name == "requireWritable" }
             .all { it.parameterTypes.contentEquals(arrayOf(io.daytrace.app.sync.Capabilities::class.java)) })
     }
@@ -100,9 +99,9 @@ class SyncChannelTest {
         )
         // 指纹随子目录变化，不含位置明文。
         assertNotEquals(
-            params.fingerprint(SyncChannel.ONEDRIVE, "space-1", null),
+            params.fingerprint(SyncChannel.ONEDRIVE),
             params.copy(oneDrivePrefix = "other/v1")
-                .fingerprint(SyncChannel.ONEDRIVE, "space-1", null)
+                .fingerprint(SyncChannel.ONEDRIVE)
         )
         // 令牌组与凭据 map 往返；缺 refresh 时返回 null 不猜测。
         val tokens = io.daytrace.app.sync.OneDriveTokens(
@@ -124,5 +123,15 @@ class SyncChannelTest {
             credentials,
             decodeCredentialMap(encodeCredentialMap(credentials))
         )
+    }
+
+    @Test fun existingSecretsCannotFollowChangedDestination() {
+        val saved = SyncChannelParams(davBaseUrl = "https://dav.example.org", davUsername = "a")
+        saved.copy(maxAttempts = 2).requireSameDestination(SyncChannel.WEBDAV, saved)
+        for (edited in listOf(saved.copy(davBaseUrl = "https://other.example.org"), saved.copy(davUsername = "b"))) {
+            org.junit.Assert.assertThrows(io.daytrace.app.sync.SyncException.Permanent::class.java) {
+                edited.requireSameDestination(SyncChannel.WEBDAV, saved)
+            }
+        }
     }
 }

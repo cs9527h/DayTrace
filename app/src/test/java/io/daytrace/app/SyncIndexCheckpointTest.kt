@@ -1,7 +1,6 @@
 package io.daytrace.app
 
 import io.daytrace.app.sync.EntryPayload
-import io.daytrace.app.sync.LocalDirAdapter
 import io.daytrace.app.sync.MemoryAdapter
 import io.daytrace.app.sync.SyncAdapter
 import io.daytrace.app.sync.SyncCrypto
@@ -182,8 +181,7 @@ class SyncIndexCheckpointTest {
 
     @Test
     fun streamingLargeBlobEncryptedRoundTrip() {
-        val remoteDir = tempDir("stream-remote")
-        val remote = LocalDirAdapter(remoteDir)
+        val remote = io.daytrace.app.sync.MemoryAdapter()
         val dataKey = SyncCrypto.generateDataKey()
         val aDir = tempDir("stream-a")
         val bDir = tempDir("stream-b")

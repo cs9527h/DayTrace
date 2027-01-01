@@ -600,6 +600,14 @@ class OneDriveSyncAdapterTest {
         assertTrue(fake.mkdirParents.isEmpty())
     }
 
+    @Test fun ambiguousAndDeepGraphResponsesAreRejected() {
+        for (invalid in listOf("""{"id":"A","id":"B"}""", """{"a":""" + "[".repeat(2000) + "]".repeat(2000) + "}")) {
+            assertThrows(SyncException.Integrity::class.java) {
+                io.daytrace.app.sync.MiniJson.parseObject(invalid, "Graph")
+            }
+        }
+    }
+
     @Test fun cannotFollowRenamedFolderOrInvalidPrefix() {
         val fake = FakeGraph().apply { wrongFolder = true }
         assertThrows(SyncException.Integrity::class.java) { adapter(fake).probeCapabilities() }

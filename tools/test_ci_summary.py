@@ -12,7 +12,7 @@ from pathlib import Path
 
 _SPEC = importlib.util.spec_from_file_location(
     "ci_test_summary",
-    Path(__file__).resolve().parents[2] / "tools" / "ci_test_summary.py")
+    Path(__file__).resolve().parent / "ci_test_summary.py")
 summary = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(summary)
 

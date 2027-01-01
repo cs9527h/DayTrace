@@ -3,8 +3,6 @@ package io.daytrace.app
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,9 +27,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import io.daytrace.app.sync.AppearancePayload
 import io.daytrace.app.sync.DeviceRegistration
 import io.daytrace.app.sync.EntryPayload
-import io.daytrace.app.sync.ServerDevice
-import io.daytrace.app.sync.ServerSpace
-import io.daytrace.app.sync.ServerSyncAdapter
 import io.daytrace.app.sync.StampPayload
 import io.daytrace.app.sync.SyncConflict
 import io.daytrace.app.sync.SyncCrypto
@@ -53,9 +48,7 @@ import java.util.Date
  *
  * 未加入空间时走三步向导：选渠道 → 登录 → 完成（创建/加入空间），
  * 每步只显示当前步内容。向导只显示加密网盘渠道 OneDrive / S3 /
- * WebDAV；自建服务器入口已去掉、本地目录写入暂停，两者代码与
- * 已加入
- * 空间的状态/编辑/设备/退出路径保留。渠道配置、
+ * WebDAV。已停用渠道仅允许查看本机密钥和确认退出。渠道配置、
  * 测试连接（能力探测）、创建/加入空间、凭据 Keystore 加密存储、
  * 设备登记/撤销、密钥轮换在此接线；未实现渠道不出现、
  * 不做假入口。加密未经独立安全审查，界面明示实验性质，不宣称
@@ -72,7 +65,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var recoveryShown by remember { mutableStateOf<String?>(null) }
-    // 向导选中渠道经净化：旧配置/保存状态里的 server 不进向导。
     var selectedChannel by rememberSaveable {
         mutableStateOf(syncWizardChannel(config.channelId).id)
     }
@@ -80,13 +72,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         ChannelFormState(SyncChannelParams.fromConfig(config))
     }
     var testMessage by remember { mutableStateOf<String?>(null) }
-    var joinOpen by rememberSaveable { mutableStateOf(false) }
     var joinSpaceId by rememberSaveable { mutableStateOf("") }
     // 恢复密钥只存内存，不进 rememberSaveable，避免落入界面状态保存。
     var joinRecovery by remember { mutableStateOf("") }
-    var serverSpaces by remember { mutableStateOf<List<ServerSpace>>(emptyList()) }
-    var pendingTree by remember { mutableStateOf<Uri?>(null) }
-    var pendingAction by rememberSaveable { mutableStateOf("") }
     var pendingSetup by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
     var mergeConfirm by remember { mutableStateOf(false) }
     var stopConfirm by remember { mutableStateOf(false) }
@@ -95,10 +83,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     // 未加入空间时的向导步：0 选渠道 → 1 登录 → 2 完成。已加入不显示向导。
     var wizardStep by rememberSaveable { mutableIntStateOf(0) }
     var devices by remember { mutableStateOf<List<DeviceRegistration>>(emptyList()) }
-    var serverDevices by remember { mutableStateOf<List<ServerDevice>>(emptyList()) }
     var devicesLoaded by remember { mutableStateOf(false) }
     var revokeTarget by remember { mutableStateOf<DeviceRegistration?>(null) }
-    var revokeServerTarget by remember { mutableStateOf<ServerDevice?>(null) }
     var rotateConfirm by remember { mutableStateOf(false) }
 
     fun refresh() {
@@ -120,12 +106,14 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         if (config.spaceId == null && wizardStep > 0) wizardStep-- else close()
     }
 
-    fun run(action: suspend () -> String?) {
+    fun run(manualSync: Boolean = false, action: suspend () -> String?) {
         if (busy) return
         busy = true
         scope.launch {
             try {
-                message = withContext(Dispatchers.IO) { action() }
+                message = withContext(Dispatchers.IO) {
+                    if (manualSync) action() else SyncRunner.exclusive(action)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -137,12 +125,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    // channel 只用于未加入向导，必须净化（退出 server 空间后
-    // 同一会话内 selectedChannel 仍可能是 server）；已加入空间
-    // 用 currentChannel 原样保留，含 server / local。
     val channel = syncWizardChannel(selectedChannel)
-    val currentChannel = SyncChannel.fromId(config.channelId)
     val joined = config.spaceId != null
+    val activeChannel = SyncChannel.fromId(config.channelId)
+    // 仅在已绑定的有效渠道操作时求值。旧渠道绝不回落到其他网盘。
+    val currentChannel by lazy { checkNotNull(activeChannel) }
 
     /**
      * OneDrive 凭据来源：暂存令牌（刚登录/重新登录）优先于已保存
@@ -178,7 +165,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     fun refreshOneDriveState() {
         val staged = OneDriveAuthStaging.hasStagedTokens(context)
         val spaceId = config.spaceId
-        val saved = spaceId != null && currentChannel == SyncChannel.ONEDRIVE &&
+        val saved = spaceId != null && activeChannel == SyncChannel.ONEDRIVE &&
             SyncCredentialStore(context).has(spaceId, SyncChannel.ONEDRIVE)
         formState.oneDriveLoggedIn = staged || saved
         OneDriveAuthStaging.takeLastError(context)?.let { message = it }
@@ -201,12 +188,10 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         spaceId: String,
         params: SyncChannelParams,
         credentials: Map<String, String>,
-        treeUri: String?
     ) {
         config.channelId = targetChannel.id
         config.putChannelParams(params.toMap())
         config.spaceId = spaceId
-        if (treeUri != null) config.treeUri = treeUri
         if (credentials.isNotEmpty()) {
             SyncCredentialStore(context).save(spaceId, targetChannel, credentials)
         }
@@ -275,63 +260,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    fun finishLocalSetup(confirmMerge: Boolean) {
-        val uri = pendingTree ?: return
-        val action = pendingAction
-        pendingTree = null
-        run {
-            if (action == "create" || action == "join") throw SyncException.Capability("目录写入已暂停")
-            SafSyncAdapter.takePersistable(context, uri)
-            val keys = SyncSpaceKeys(context)
-            when (action) {
-                "create" -> {
-                    requireEmptyRemote(SafSyncAdapter(context, uri))
-                    val (spaceId, recovery) = keys.createSpace()
-                    try {
-                        store.joinSync(spaceId, appearanceSync = false, confirmMerge)
-                    } catch (e: Exception) {
-                        keys.forgetSpace(spaceId)
-                        throw e
-                    }
-                    saveChannelConfig(
-                        SyncChannel.LOCAL, spaceId, formState.toParams(),
-                        emptyMap(), uri.toString()
-                    )
-                    withContext(Dispatchers.Main) { recoveryShown = recovery }
-                    "同步空间已创建。请离线保存恢复密钥，它只完整显示这一次。"
-                }
-                "join" -> {
-                    val spaceId = joinSpaceId.trim()
-                    require(spaceId.isNotBlank()) { "请填写同步空间 ID" }
-                    verifyJoinRemote(
-                        SafSyncAdapter(context, uri), spaceId, joinRecovery
-                    )
-                    keys.joinWithRecoveryKey(spaceId, joinRecovery)
-                    try {
-                        store.joinSync(spaceId, appearanceSync = false, confirmMerge)
-                    } catch (e: Exception) {
-                        keys.forgetSpace(spaceId)
-                        throw e
-                    }
-                    saveChannelConfig(
-                        SyncChannel.LOCAL, spaceId, formState.toParams(),
-                        emptyMap(), uri.toString()
-                    )
-                    withContext(Dispatchers.Main) { joinRecovery = "" }
-                    "已加入同步空间。"
-                }
-                "reselect" -> {
-                    config.treeUri = uri.toString()
-                    // 换目录后旧单写者确认失效，须在自动同步区重新确认。
-                    config.singleWriterAckFor = null
-                    config.singleWriterAcknowledged = false
-                    "同步目录已更新。目录写入继续暂停。"
-                }
-                else -> null
-            }
-        }
-    }
-
     /** OneDrive/S3/WebDAV 创建/加入：先探测能力，能力不足禁止写入。 */
     fun setupObjectChannel(target: SyncChannel, create: Boolean, confirmMerge: Boolean) {
         run {
@@ -340,7 +268,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 target, credentialSource(target, emptyMap())
             )
             val adapter = SyncChannels.buildAdapter(
-                context, target, params, credentials, null, null
+                context, target, params, credentials, null
             )
             val caps = SyncChannels.probe(target, adapter)
             withContext(Dispatchers.Main) {
@@ -371,7 +299,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             saveChannelConfig(
                 target, spaceId, params,
                 formState.credentials(target, credentialSource(target, credentials)),
-                null
             )
             if (target == SyncChannel.ONEDRIVE) {
                 OneDriveAuthStaging.clearStagedTokens(context)
@@ -389,113 +316,19 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    /** 自建服务器创建/加入：登录登记设备，只保存令牌不保存密码。 */
-    fun setupServer(create: Boolean, confirmMerge: Boolean) {
-        run {
-            val params = formState.toParams()
-            require(formState.serverPassword.isNotEmpty()) { "请填写登录密码" }
-            val meta = ServerSyncAdapter.fetchMeta(
-                params.serverBaseUrl,
-                connectTimeoutMs = params.connectTimeoutMs,
-                readTimeoutMs = params.readTimeoutMs,
-                allowInsecureHttp = params.serverAllowInsecureHttp
-            )
-            if (meta.apiVersion < ServerSyncAdapter.SUPPORTED_API_VERSION ||
-                meta.minClientApiVersion > ServerSyncAdapter.SUPPORTED_API_VERSION
-            ) {
-                throw SyncException.Permanent(
-                    "服务端 API 版本不兼容（server=${meta.apiVersion}），" +
-                        "请升级服务端或应用"
-                )
-            }
-            val login = ServerSyncAdapter.login(
-                baseUrl = params.serverBaseUrl,
-                username = params.serverUsername,
-                password = formState.serverPassword,
-                deviceName = params.serverDeviceName.ifBlank { "Android" },
-                allowInsecureHttp = params.serverAllowInsecureHttp,
-                connectTimeoutMs = params.connectTimeoutMs,
-                readTimeoutMs = params.readTimeoutMs
-            )
-            val credentials = mapOf(
-                SyncCredentialKeys.SERVER_TOKEN to login.token,
-                SyncCredentialKeys.SERVER_DEVICE_ID to login.deviceId
-            )
-            val keys = SyncSpaceKeys(context)
-            val spaceId: String
-            var recovery: String? = null
-            if (create) {
-                val space = ServerSyncAdapter.createSpace(
-                    baseUrl = params.serverBaseUrl,
-                    token = login.token,
-                    name = formState.serverSpaceName.ifBlank { "拾光日记" },
-                    allowInsecureHttp = params.serverAllowInsecureHttp,
-                    connectTimeoutMs = params.connectTimeoutMs,
-                    readTimeoutMs = params.readTimeoutMs
-                )
-                spaceId = space.spaceId
-                recovery = keys.createSpaceFor(spaceId)
-            } else {
-                spaceId = joinSpaceId.trim()
-                require(spaceId.isNotBlank()) {
-                    "请选择或填写服务端同步空间 ID"
-                }
-                // 先校验令牌有权访问该空间，再落本机密钥。
-                val adapter = SyncChannels.buildAdapter(
-                    context, SyncChannel.SERVER, params, credentials,
-                    spaceId, null
-                )
-                SyncChannels.probe(SyncChannel.SERVER, adapter)
-                verifyJoinRemote(adapter, spaceId, joinRecovery)
-                keys.joinWithRecoveryKey(spaceId, joinRecovery)
-            }
-            try {
-                store.joinSync(spaceId, appearanceSync = false, confirmMerge)
-            } catch (e: Exception) {
-                keys.forgetSpace(spaceId)
-                throw e
-            }
-            saveChannelConfig(
-                SyncChannel.SERVER, spaceId, params, credentials, null
-            )
-            withContext(Dispatchers.Main) {
-                formState.clearSecrets()
-                joinRecovery = ""
-                if (recovery != null) recoveryShown = recovery
-            }
-            if (create) {
-                "服务端同步空间已创建。请离线保存恢复密钥，它只完整显示这一次。"
-            } else {
-                "已加入服务端同步空间。"
-            }
-        }
-    }
-
     fun askMerge(setup: (Boolean) -> Unit) {
         pendingSetup = setup
         mergeConfirm = true
     }
 
-    /** 测试连接：只探测不保存（服务端只查 /v1/meta，不登录）。 */
     fun testConnection(target: SyncChannel) {
         run {
             val params = formState.toParams()
             val result = when (target) {
-                SyncChannel.LOCAL -> "本地目录无需测试连接，创建/加入时选择目录。"
-                SyncChannel.SERVER -> {
-                    val meta = ServerSyncAdapter.fetchMeta(
-                        params.serverBaseUrl,
-                        connectTimeoutMs = params.connectTimeoutMs,
-                        readTimeoutMs = params.readTimeoutMs,
-                        allowInsecureHttp = params.serverAllowInsecureHttp
-                    )
-                    "服务端可达：版本 ${meta.serverVersion}，API ${meta.apiVersion}，" +
-                        "条件写=${meta.conditionalWrite} 强一致列举=${meta.consistentList}" +
-                        " 原子写=${meta.atomicWrite}。登录后还会校验令牌与空间。"
-                }
                 SyncChannel.S3, SyncChannel.WEBDAV, SyncChannel.ONEDRIVE -> {
                     val spaceId = config.spaceId
                     val existing = if (joined && spaceId != null) {
+                        params.requireSameDestination(target, SyncChannelParams.fromConfig(config))
                         SyncCredentialStore(context).load(spaceId, target)
                     } else {
                         emptyMap()
@@ -505,7 +338,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         formState.credentials(
                             target, credentialSource(target, existing)
                         ),
-                        spaceId, null
+                        spaceId
                     )
                     val caps = SyncChannels.probe(target, adapter)
                     "测试连接：" + SyncChannels.describe(caps) +
@@ -524,39 +357,28 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         run {
             val spaceId = config.spaceId ?: return@run null
             val params = formState.toParams()
+            params.requireSameDestination(currentChannel, SyncChannelParams.fromConfig(config))
             val existing = SyncCredentialStore(context)
                 .load(spaceId, currentChannel)
-            var credentials = formState.credentials(
+            val credentials = formState.credentials(
                 currentChannel, credentialSource(currentChannel, existing)
             )
-            if (currentChannel == SyncChannel.SERVER &&
-                formState.serverPassword.isNotEmpty()
-            ) {
-                val login = ServerSyncAdapter.login(
-                    baseUrl = params.serverBaseUrl,
-                    username = params.serverUsername,
-                    password = formState.serverPassword,
-                    deviceName = params.serverDeviceName.ifBlank { "Android" },
-                    allowInsecureHttp = params.serverAllowInsecureHttp,
-                    connectTimeoutMs = params.connectTimeoutMs,
-                    readTimeoutMs = params.readTimeoutMs
-                )
-                credentials = mapOf(
-                    SyncCredentialKeys.SERVER_TOKEN to login.token,
-                    SyncCredentialKeys.SERVER_DEVICE_ID to login.deviceId
-                )
-            }
             val adapter = SyncChannels.buildAdapter(
                 context, currentChannel, params, credentials,
-                spaceId, config.treeUri
+                spaceId
             )
             val caps = SyncChannels.probe(currentChannel, adapter)
+            SyncChannels.requireWritable(caps)
             val existingMeta = adapter.get(SyncEngine.META_KEY)
-            if (existingMeta != null) {
+                ?: throw SyncException.Permanent("未找到原空间，无法更新已有连接")
+            kotlin.run {
                 val meta = SyncIndexCodec.decodeMeta(
                     String(existingMeta.bytes, Charsets.UTF_8)
                 )
-                if (meta.spaceId != spaceId) {
+                val key = SyncSpaceKeys(context).loadDataKey(spaceId)
+                val expected = try { "aes256gcm-v1:" + SyncCrypto.spaceFingerprint(key, spaceId) }
+                    finally { SyncCrypto.wipe(key) }
+                if (meta.spaceId != spaceId || meta.encryptionConfig != expected) {
                     throw SyncException.Permanent(
                         "新位置已有其他同步空间，拒绝保存；" +
                             "暂不支持跨渠道迁移"
@@ -566,7 +388,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             config.putChannelParams(params.toMap())
             // 保存前重读凭据来源：探测中 OneDrive 令牌可能已刷新轮换。
             val latest = formState.credentials(
-                currentChannel, credentialSource(currentChannel, credentials)
+                currentChannel, credentialSource(currentChannel, SyncCredentialStore(context).load(spaceId, currentChannel))
             )
             if (latest.isNotEmpty()) {
                 SyncCredentialStore(context)
@@ -593,7 +415,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             .load(spaceId, currentChannel)
         val adapter = SyncChannels.buildAdapter(
             context, currentChannel, params, credentials,
-            spaceId, config.treeUri
+            spaceId
         )
         val caps = SyncChannels.probe(currentChannel, adapter)
         SyncChannels.requireWritable(caps)
@@ -620,32 +442,14 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 val registrations = SyncDeviceOperations.listRegistrations(
                     adapter, spaceId, dataKey, previousKey
                 )
-                val serverList = if (currentChannel == SyncChannel.SERVER) {
-                    (adapter as ServerSyncAdapter).listDevices()
-                } else {
-                    emptyList()
-                }
                 withContext(Dispatchers.Main) {
                     devices = registrations
-                    serverDevices = serverList
                     devicesLoaded = true
                 }
                 null
             } finally {
                 SyncCrypto.wipe(dataKey)
                 previousKey?.let { SyncCrypto.wipe(it) }
-            }
-        }
-    }
-
-    val treePicker = rememberLauncherForActivityResult(OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            pendingTree = uri
-            when (pendingAction) {
-                "create", "join" -> askMerge { confirm ->
-                    finishLocalSetup(confirm)
-                }
-                "reselect" -> finishLocalSetup(confirmMerge = false)
             }
         }
     }
@@ -675,7 +479,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 21.dp, vertical = 10.dp)
                 )
-                if (joined) SyncGroup(tr("状态", "狀態", "Status")) {
+                if (joined && activeChannel != null) SyncGroup(tr("状态", "狀態", "Status")) {
                     SyncRow(
                         tr("同步开关", "同步開關", "Sync"),
                         when {
@@ -721,21 +525,12 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 enabled = false
                             ) {}
                         }
-                        if (currentChannel == SyncChannel.LOCAL &&
-                            !SafSyncAdapter.hasPersistable(context, config.treeUri)
-                        ) {
-                            SyncRow(
-                                tr("目录授权已失效", "目錄授權已失效", "Folder access revoked"),
-                                tr("在渠道设置中重新选择目录", "在渠道設定中重新選擇目錄", "Re-choose the folder in channel settings"),
-                                enabled = false
-                            ) {}
-                        }
                         SyncRow(
                             tr("立即同步", "立即同步", "Sync now"),
                             if (busy) tr("同步中…", "同步中…", "Syncing…") else null,
                             enabled = config.enabled && !busy
                         ) {
-                            run {
+                            run(manualSync = true) {
                                 val report = SyncRunner.runOnce(context)
                                 when {
                                     report == null -> "同步未开启"
@@ -792,7 +587,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             channel, formState, enabled = !busy,
                             onOneDriveLogin = { startOneDriveLogin() }
                         )
-                        if (channel != SyncChannel.LOCAL) {
                             SyncRow(
                                 tr("测试连接", "測試連線", "Test connection"),
                                 tr(
@@ -802,7 +596,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 ),
                                 enabled = !busy
                             ) { testConnection(channel) }
-                        }
                         testMessage?.let { text ->
                             Text(
                                 text,
@@ -860,11 +653,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     if (wizardStep == 2) {
                     SyncGroup(tr("完成", "完成", "Finish")) {
-                        // channel 经净化只可能是 OneDrive / S3 / WebDAV；
-                        // LOCAL / SERVER 分支保留代码但向导不可达，
-                        // 已加入用户走下方 joined 区，不受影响。
                         when (channel) {
-                            SyncChannel.LOCAL -> Unit
                             SyncChannel.WEBDAV -> Text(
                                 tr("这个 WebDAV 服务还不能保证多台设备同时写入不出错，所以暂不开放同步，只能测试连接。", "這個 WebDAV 服務還不能保證多台裝置同時寫入不出錯，所以暫不開放同步，只能測試連線。", "This WebDAV service can't yet guarantee safe writes from several devices, so sync stays off; you can still test the connection."),
                                 modifier = Modifier.padding(14.dp),
@@ -905,121 +694,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                     }
                                 }
                             }
-                            SyncChannel.SERVER -> {
-                                Column(
-                                    Modifier.padding(
-                                        horizontal = 14.dp, vertical = 10.dp
-                                    ),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = formState.serverSpaceName,
-                                        onValueChange = {
-                                            formState.serverSpaceName = it
-                                        },
-                                        label = {
-                                            Text(
-                                                tr(
-                                                    "新空间名称",
-                                                    "新空間名稱",
-                                                    "New space name"
-                                                )
-                                            )
-                                        },
-                                        singleLine = true,
-                                        enabled = !busy,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                SyncRow(
-                                    tr("登录并创建空间", "登入並建立空間", "Log in and create space"),
-                                    tr(
-                                        "生成恢复密钥；服务端只存密文",
-                                        "產生恢復金鑰；伺服器只存密文",
-                                        "Creates a recovery key; server stores ciphertext only"
-                                    ),
-                                    enabled = !busy
-                                ) {
-                                    askMerge { confirm ->
-                                        setupServer(true, confirm)
-                                    }
-                                }
-                                SyncRow(
-                                    tr("登录并列出我的空间", "登入並列出我的空間", "Log in and list my spaces"),
-                                    tr(
-                                        "先选空间，再加入",
-                                        "先選空間，再加入",
-                                        "Pick a space, then join"
-                                    ),
-                                    enabled = !busy
-                                ) {
-                                    run {
-                                        val params = formState.toParams()
-                                        require(
-                                            formState.serverPassword.isNotEmpty()
-                                        ) { "请填写登录密码" }
-                                        val login = ServerSyncAdapter.login(
-                                            baseUrl = params.serverBaseUrl,
-                                            username = params.serverUsername,
-                                            password = formState.serverPassword,
-                                            deviceName = params.serverDeviceName
-                                                .ifBlank { "Android" },
-                                            allowInsecureHttp =
-                                                params.serverAllowInsecureHttp,
-                                            connectTimeoutMs =
-                                                params.connectTimeoutMs,
-                                            readTimeoutMs = params.readTimeoutMs
-                                        )
-                                        val spaces = ServerSyncAdapter.listSpaces(
-                                            baseUrl = params.serverBaseUrl,
-                                            token = login.token,
-                                            allowInsecureHttp =
-                                                params.serverAllowInsecureHttp,
-                                            connectTimeoutMs =
-                                                params.connectTimeoutMs,
-                                            readTimeoutMs = params.readTimeoutMs
-                                        )
-                                        withContext(Dispatchers.Main) {
-                                            serverSpaces = spaces
-                                            if (spaces.size == 1) {
-                                                joinSpaceId = spaces[0].spaceId
-                                            }
-                                        }
-                                        "已登录：${login.username}，共 ${spaces.size} 个空间。" +
-                                            "注意：本次登录已在服务端登记一台设备，" +
-                                            "加入时还会再登记一次，未用设备可在服务端撤销。"
-                                    }
-                                }
-                                serverSpaces.forEach { space ->
-                                    ChannelChoiceRow(
-                                        name = space.name.ifBlank { space.spaceId },
-                                        subtitle = space.spaceId +
-                                            " · ${space.objectCount} 个对象",
-                                        selected = joinSpaceId == space.spaceId,
-                                        enabled = !busy
-                                    ) { joinSpaceId = space.spaceId }
-                                }
-                                JoinFields(
-                                    joinSpaceId, { joinSpaceId = it },
-                                    joinRecovery, { joinRecovery = it },
-                                    !busy
-                                )
-                                SyncRow(
-                                    tr("加入所选空间", "加入所選空間", "Join selected space"),
-                                    tr(
-                                        "需恢复密钥才能解密",
-                                        "需恢復金鑰才能解密",
-                                        "Recovery key required to decrypt"
-                                    ),
-                                    enabled = !busy &&
-                                        joinSpaceId.isNotBlank() &&
-                                        joinRecovery.isNotBlank()
-                                ) {
-                                    askMerge { confirm ->
-                                        setupServer(false, confirm)
-                                    }
-                                }
-                            }
                         }
                     }
                     SyncGroup(tr("上一步", "上一步", "Back")) {
@@ -1032,7 +706,16 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     }
                 }
-                if (joined) {
+                if (joined && activeChannel == null) {
+                    SyncGroup(tr("已暂停", "已暫停", "Paused")) {
+                        SyncRow(tr("此渠道已停用", "此渠道已停用", "Retired storage"),
+                            tr("先保存恢复密钥并备份。断开后可在新空间合并本机内容，旧远端不变。",
+                               "先儲存恢復金鑰並備份。斷開後可在新空間合併本機內容，舊遠端不變。",
+                               "Back up and save the recovery key first. Disconnect, then merge local entries into a new space. The old remote stays intact."),
+                            enabled = false) {}
+                    }
+                }
+                if (joined && activeChannel != null) {
                     SyncGroup(tr("自动同步", "自動同步", "Automatic sync")) {
                         SyncRow(
                             tr("自动同步", "自動同步", "Automatic sync"),
@@ -1046,11 +729,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         }
                         SyncRow(
                             tr("仅 Wi-Fi 同步", "僅 Wi-Fi 同步", "Wi-Fi only"),
-                            if (currentChannel == SyncChannel.LOCAL) {
-                                tr("本地目录不联网，仍等非计量网络", "本機目錄不聯網，仍等非計量網路", "Local folder: no network, still waits for unmetered")
-                            } else {
-                                tr("仅非计量网络自动同步", "僅非計量網路自動同步", "Auto-sync on unmetered networks only")
-                            },
+                                tr("仅非计量网络自动同步", "僅非計量網路自動同步", "Auto-sync on unmetered networks only"),
                             checked = config.wifiOnly,
                             enabled = !busy
                         ) {
@@ -1070,16 +749,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             enabled = !busy
                         ) { editOpen = !editOpen }
                         if (editOpen) {
-                            if (currentChannel == SyncChannel.LOCAL) {
-                                SyncRow(
-                                    tr("重新选择同步目录", "重新選擇同步目錄", "Choose folder again"),
-                                    config.treeUri,
-                                    enabled = !busy
-                                ) {
-                                    pendingAction = "reselect"
-                                    treePicker.launch(null)
-                                }
-                            } else {
                                 ChannelForm(
                                     currentChannel, formState,
                                     enabled = !busy,
@@ -1090,20 +759,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                     ),
                                     onOneDriveLogin = { startOneDriveLogin() }
                                 )
-                                if (currentChannel == SyncChannel.SERVER) {
-                                    Text(
-                                        tr(
-                                            "填密码保存将重新登录并刷新令牌；留空只改参数并校验现有令牌。",
-                                            "填密碼儲存將重新登入並刷新令牌；留空只改參數並驗證現有令牌。",
-                                            "With a password, saving re-logs in and refreshes the token; blank keeps and verifies it."
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant,
-                                        modifier = Modifier.padding(
-                                            horizontal = 14.dp, vertical = 4.dp
-                                        )
-                                    )
-                                }
                                 SyncRow(
                                     tr("测试连接", "測試連線", "Test connection"),
                                     null,
@@ -1128,7 +783,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                         )
                                     )
                                 }
-                            }
                         }
                     }
                     SyncGroup(tr("已登录设备", "已登入裝置", "Signed-in devices")) {
@@ -1168,40 +822,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 actionLabel = tr("撤销", "撤銷", "Revoke")
                             ) { revokeTarget = device }
                         }
-                        if (currentChannel == SyncChannel.SERVER &&
-                            serverDevices.isNotEmpty()
-                        ) {
-                            Text(
-                                tr(
-                                    "服务端令牌：撤销后立即失效。",
-                                    "伺服器令牌：撤銷後立即失效。",
-                                    "Server tokens: revocation takes effect at once."
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.padding(
-                                    horizontal = 14.dp, vertical = 8.dp
-                                )
-                            )
-                            serverDevices.forEach { device ->
-                                SyncRow(
-                                    device.name.ifBlank { device.deviceId.take(8) } +
-                                        if (device.current) {
-                                            "（" + tr("本机", "本機", "this device") + "）"
-                                        } else {
-                                            ""
-                                        },
-                                    if (device.revoked) {
-                                        tr("令牌已撤销", "令牌已撤銷", "Token revoked")
-                                    } else {
-                                        tr("令牌有效", "令牌有效", "Token active")
-                                    },
-                                    enabled = !busy && !device.current &&
-                                        !device.revoked,
-                                    actionLabel = tr("撤销", "撤銷", "Revoke")
-                                ) { revokeServerTarget = device }
-                            }
-                        }
                         SyncRow(
                             tr("轮换数据密钥", "輪換資料金鑰", "Rotate data key"),
                             tr(
@@ -1212,6 +832,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             enabled = !busy
                         ) { rotateConfirm = true }
                     }
+                }
+                if (joined) {
                     SyncGroup(tr("恢复密钥", "恢復金鑰", "Recovery key")) {
                         SyncRow(
                             tr("同步编号", "同步編號", "Sync ID"),
@@ -1271,61 +893,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    if (joinOpen) {
-        PaperDialog(
-            onDismissRequest = { joinOpen = false },
-            title = { Text(tr("加入已有同步", "加入已有同步", "Join existing sync")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = joinSpaceId,
-                        onValueChange = { joinSpaceId = it },
-                        label = { Text(tr("同步编号", "同步編號", "Sync ID")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = joinRecovery,
-                        onValueChange = { joinRecovery = it },
-                        label = { Text(tr("恢复密钥", "恢復金鑰", "Recovery key")) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        tr(
-                            "恢复密钥仅本机校验，不上传、不入日志。",
-                            "恢復金鑰僅本機驗證，不上傳、不入記錄。",
-                            "Checked only on this device; never uploaded or logged."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = joinSpaceId.isNotBlank() &&
-                        joinRecovery.isNotBlank() && !busy,
-                    onClick = {
-                        joinOpen = false
-                        pendingAction = "join"
-                        treePicker.launch(null)
-                    }
-                ) { Text(tr("选择目录", "選擇目錄", "Choose folder")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { joinOpen = false }) {
-                    Text(tr("取消", "取消", "Cancel"))
-                }
-            }
-        )
-    }
     if (mergeConfirm) {
         PaperDialog(
             onDismissRequest = {
                 mergeConfirm = false
                 pendingSetup = null
-                pendingTree = null
             },
             title = { Text(tr("合并本机已有日记？", "合併本機已有日記？", "Merge existing diaries?")) },
             text = {
@@ -1403,57 +975,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             }
         )
     }
-    revokeServerTarget?.let { device ->
-        PaperDialog(
-            onDismissRequest = { revokeServerTarget = null },
-            title = { Text(tr("撤销服务端设备令牌？", "撤銷伺服器裝置令牌？", "Revoke server token?")) },
-            text = {
-                Text(
-                    tr(
-                        "「${device.name}」的令牌立即失效。密钥撤销与轮换需另行操作。",
-                        "「${device.name}」的令牌立即失效。金鑰撤銷與輪換需另行操作。",
-                        "This token stops working at once. Key revocation/rotation are separate steps."
-                    )
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    revokeServerTarget = null
-                    run {
-                        val spaceId = config.spaceId ?: return@run null
-                        val params = SyncChannelParams.fromConfig(config)
-                        val credentials = SyncCredentialStore(context)
-                            .load(spaceId, SyncChannel.SERVER)
-                        val token = credentials[SyncCredentialKeys.SERVER_TOKEN]
-                            ?: throw SyncException.Permanent("尚未保存服务端令牌")
-                        ServerSyncAdapter.revokeDevice(
-                            baseUrl = params.serverBaseUrl,
-                            token = token,
-                            deviceId = device.deviceId,
-                            allowInsecureHttp = params.serverAllowInsecureHttp,
-                            connectTimeoutMs = params.connectTimeoutMs,
-                            readTimeoutMs = params.readTimeoutMs
-                        )
-                        withContext(Dispatchers.Main) {
-                            serverDevices = serverDevices.map {
-                                if (it.deviceId == device.deviceId) {
-                                    it.copy(revoked = true)
-                                } else {
-                                    it
-                                }
-                            }
-                        }
-                        "服务端设备令牌已撤销。"
-                    }
-                }) { Text(tr("撤销", "撤銷", "Revoke")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { revokeServerTarget = null }) {
-                    Text(tr("取消", "取消", "Cancel"))
-                }
-            }
-        )
-    }
     if (rotateConfirm) {
         PaperDialog(
             onDismissRequest = { rotateConfirm = false },
@@ -1506,6 +1027,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     }
     recoveryShown?.let { recovery ->
         PaperDialog(
+            protectedContent = true,
             onDismissRequest = { recoveryShown = null },
             title = { Text(tr("恢复密钥", "恢復金鑰", "Recovery key")) },
             text = {
@@ -1562,9 +1084,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             text = {
                 Text(
                     tr(
-                        "删除本机密钥与渠道凭据并停止同步（服务端令牌尽力撤销）。日记保留；无恢复密钥无法重新加入。",
-                        "刪除本機金鑰與渠道憑證並停止同步（伺服器令牌盡力撤銷）。日記保留；無恢復金鑰無法重新加入。",
-                        "Deletes the local key and credentials and stops sync (server token revoked best-effort). Diaries stay; without the recovery key you can't rejoin."
+                        "删除本机密钥与渠道凭据并停止同步，请先保存恢复密钥并备份本机数据。日记保留；无恢复密钥无法重新加入。",
+                        "刪除本機金鑰與渠道憑證並停止同步，請先儲存恢復金鑰並備份本機資料。日記保留；無恢復金鑰無法重新加入。",
+                        "Deletes the local key and credentials and stops sync. Back up local data and save the recovery key first. Diaries stay; without the recovery key you can't rejoin."
                     )
                 )
             },
@@ -1573,44 +1095,24 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     forgetConfirm = false
                     run {
                         val spaceId = config.spaceId
+                        config.enabled = false
                         SyncScheduler.cancelAll(context)
-                        if (spaceId != null &&
-                            currentChannel == SyncChannel.SERVER
-                        ) {
-                            runCatching {
-                                val params = SyncChannelParams.fromConfig(config)
-                                val credentials = SyncCredentialStore(context)
-                                    .load(spaceId, SyncChannel.SERVER)
-                                val adapter = SyncChannels.buildAdapter(
-                                    context, SyncChannel.SERVER, params,
-                                    credentials, spaceId, null
-                                ) as ServerSyncAdapter
-                                adapter.revokeCurrentDevice()
-                            }
-                        }
                         if (spaceId != null) {
+                            if (activeChannel == null) store.detachRetiredSpace(spaceId)
                             SyncSpaceKeys(context).forgetSpace(spaceId)
                             SyncCredentialStore(context).deleteAll(spaceId)
                         }
                         // 暂存令牌一并清除，不留无主凭据。
                         OneDriveAuthStaging.clearStagedTokens(context)
-                        if (currentChannel == SyncChannel.LOCAL) {
-                            SafSyncAdapter.releasePersistable(
-                                context, config.treeUri
-                            )
-                        }
                         config.clearSpace()
                         withContext(Dispatchers.Main) {
                             devices = emptyList()
-                            serverDevices = emptyList()
                             devicesLoaded = false
                             formState.clearSecrets()
                             formState.oneDriveLoggedIn = false
-                            // 回到向导第一步；server / local 退出后
-                            // 净化为默认网盘渠道，不再显示其入口，
                             // OneDrive / S3 / WebDAV 保留原选中方便重新加入。
                             selectedChannel =
-                                syncWizardChannel(currentChannel.id).id
+                                syncWizardChannel(null).id
                             wizardStep = 0
                         }
                         "已退出同步空间，本机日记保留。"
@@ -1674,7 +1176,6 @@ private fun WizardSteps(step: Int) {
 
 @Composable
 private fun loginMissingLabel(key: String): String = when (key) {
-    "serverUrl" -> tr("服务地址", "服務地址", "server URL")
     "davUrl" -> tr("WebDAV 地址", "WebDAV 地址", "WebDAV URL")
     "endpoint" -> tr("端点", "端點", "endpoint")
     "region" -> tr("区域", "區域", "region")
@@ -1689,8 +1190,6 @@ private fun loginMissingLabel(key: String): String = when (key) {
 
 @Composable
 private fun channelName(channel: SyncChannel): String = when (channel) {
-    SyncChannel.LOCAL -> tr("本地目录", "本機目錄", "Local folder")
-    SyncChannel.SERVER -> tr("自建服务器", "自建伺服器", "Self-hosted server")
     SyncChannel.S3 -> "S3"
     SyncChannel.WEBDAV -> "WebDAV"
     SyncChannel.ONEDRIVE -> "OneDrive"
@@ -1698,16 +1197,6 @@ private fun channelName(channel: SyncChannel): String = when (channel) {
 
 @Composable
 private fun channelSubtitle(channel: SyncChannel): String = when (channel) {
-    SyncChannel.LOCAL -> tr(
-        "目录写入已暂停",
-        "目錄寫入已暫停",
-        "Folder writes paused"
-    )
-    SyncChannel.SERVER -> tr(
-        "自部署服务 · 多设备写入",
-        "自部署服務 · 多裝置寫入",
-        "Self-hosted · Multi-device writes"
-    )
     SyncChannel.S3 -> tr(
         "适合 R2、MinIO 等对象存储",
         "適合 R2、MinIO 等物件儲存",

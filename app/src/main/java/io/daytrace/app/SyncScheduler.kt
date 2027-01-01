@@ -36,13 +36,15 @@ import java.util.concurrent.TimeUnit
  * - 同步在 IO 线程运行，不阻塞日记编辑与保存。
  *
  * 会话原则（第六阶段统一渠道）：按配置渠道构造适配器 → 会话前
- * 能力探测（S3/WebDAV probeCapabilities、自建服务器兼容/会话核对）
+ * 能力探测（S3/WebDAV probeCapabilities、OneDrive 目录及条件写）
  * → 能力不足则拒绝推送 → 轮换世代已推进时凭
  * 设备私钥取新密钥 → 本机未登记则登记、已被撤销则停机 → 引擎同步
  * （持当前+上一世代密钥）。凭据只从 Keystore 包装存储读取。
  */
 internal object SyncRunner {
     private val sessionLock = Mutex()
+
+    suspend fun <T> exclusive(action: suspend () -> T): T = sessionLock.withLock { action() }
 
     /**
      * 执行一轮同步。未启用/未配置时直接返回 null 且不做任何 IO。
@@ -54,7 +56,7 @@ internal object SyncRunner {
         val config = SyncExperimentConfig(context)
         val spaceId = config.spaceId
         if (!config.enabled || config.pausedForKey || spaceId == null) return@withContext null
-        val channel = SyncChannel.fromId(config.channelId)
+        val channel = SyncChannel.fromId(config.channelId) ?: return@withContext null
         val params = SyncChannelParams.fromConfig(config)
         val store = Store.get(context)
         val status = store.syncStatus()
@@ -75,7 +77,7 @@ internal object SyncRunner {
         try {
             val credentials = SyncCredentialStore(context).load(spaceId, channel)
             val adapter = SyncChannels.buildAdapter(
-                context, channel, params, credentials, spaceId, config.treeUri
+                context, channel, params, credentials, spaceId
             )
             val caps = SyncChannels.probe(channel, adapter)
             SyncChannels.requireWritable(caps)

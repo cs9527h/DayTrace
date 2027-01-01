@@ -167,18 +167,14 @@ internal class SyncExperimentConfig(context: Context) {
         context.getSharedPreferences("sync_experiment", Context.MODE_PRIVATE)
 
     var enabled: Boolean
-        get() = BuildConfig.SYNC_AVAILABLE && prefs.getBoolean("enabled", false)
+        get() = BuildConfig.SYNC_AVAILABLE && SyncChannel.fromId(channelId) != null && prefs.getBoolean("enabled", false)
         set(value) = prefs.edit { putBoolean("enabled", value) }
-    var treeUri: String?
-        get() = prefs.getString("tree_uri", null)
-        set(value) = prefs.edit { putString("tree_uri", value) }
     var spaceId: String?
         get() = prefs.getString("space_id", null)
         set(value) = prefs.edit { putString("space_id", value) }
 
-    /** 当前渠道 id（local/server/s3/webdav）；旧版无此键时按本地目录。 */
     var channelId: String
-        get() = prefs.getString("channel", null) ?: "local"
+        get() = prefs.getString("channel", null) ?: ""
         set(value) = prefs.edit { putString("channel", value) }
 
     /**
@@ -191,23 +187,12 @@ internal class SyncExperimentConfig(context: Context) {
         params.forEach { (key, value) -> putString("ch_$key", value) }
     }
 
-    /**
-     * 单写者降级确认绑定的渠道配置指纹（渠道+端点+位置，不含凭据）。
-     * 配置变更后指纹变化，旧确认自动失效，须重新确认。
-     */
-    var singleWriterAckFor: String?
-        get() = prefs.getString("single_writer_ack_for", null)
-        set(value) = prefs.edit { putString("single_writer_ack_for", value) }
     var autoSync: Boolean
         get() = prefs.getBoolean("auto", true)
         set(value) = prefs.edit { putBoolean("auto", value) }
     var wifiOnly: Boolean
         get() = prefs.getBoolean("wifi_only", false)
         set(value) = prefs.edit { putBoolean("wifi_only", value) }
-    /** SAF 目录无可靠条件写：用户明确确认单写者降级后才允许推送。 */
-    var singleWriterAcknowledged: Boolean
-        get() = prefs.getBoolean("single_writer_ack", false)
-        set(value) = prefs.edit { putBoolean("single_writer_ack", value) }
     var lastSyncAt: Long
         get() = prefs.getLong("last_sync_at", 0L)
         set(value) = prefs.edit { putLong("last_sync_at", value) }
@@ -221,7 +206,9 @@ internal class SyncExperimentConfig(context: Context) {
     fun clearSpace() = prefs.edit {
         remove("space_id"); remove("tree_uri")
         putBoolean("enabled", false)
-        putBoolean("single_writer_ack", false)
+        remove("single_writer_ack")
+        remove("channel"); remove("last_sync_at")
+        prefs.all.keys.filter { it.startsWith("ch_server") }.forEach { remove(it) }
         remove("single_writer_ack_for")
         putBoolean("paused_key", false)
         remove("last_error")
@@ -273,7 +260,7 @@ internal class SyncSpaceKeys(context: Context) {
     }
 
     /**
-     * 为既有空间 ID 创建数据密钥（自建服务端空间 ID 由服务端分配）。
+     * 为既有空间 ID 创建数据密钥。
      * 本机已有该空间密钥时拒绝覆盖，防止误操作毁掉旧空间解密能力。
      * @return 恢复密钥文本（只展示一次，调用方不得落盘/记日志）。
      */

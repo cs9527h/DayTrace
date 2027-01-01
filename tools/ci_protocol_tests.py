@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""真实服务协议测试（CI 用，仅标准库）：对真实 S3 / WebDAV / 自建服务端
+"""真实服务协议测试（CI 用，仅标准库）：对真实 S3 / WebDAV
 跑 DayTrace 同步适配器依赖的协议子集，输出 JUnit XML + 能力 JSON。
 
-这不是 mock：端点必须是真实服务（MinIO/Silo、Apache mod_dav、自建服务端
-容器）。mock 通过不算数，本脚本在真实服务上失败即如实失败。
+这不是 mock：端点必须是真实服务（MinIO/Silo、Apache mod_dav
+）。mock 通过不算数，本脚本在真实服务上失败即如实失败。
 
 子命令：
   s3      --endpoint http://127.0.0.1:9000 --access-key .. --secret-key ..
           [--bucket daytrace-ci] [--region us-east-1]
   webdav  --base-url http://127.0.0.1:8080 --username .. --password ..
-  server  --base-url http://127.0.0.1:8787 --username .. --password ..
 
 通用：--junit out.xml --capabilities out.json [--wait-seconds 60]
 
@@ -549,102 +548,6 @@ def webdav_tests(args):
     runner.run("delete_and_404", delete_and_404)
     runner.run("capability_gate_consistent", capability_gate_consistent)
     return runner
-
-# ---------------------------------------------------------------- 自建服务端
-
-def server_tests(args):
-    runner = Runner("server")
-    base = args.base_url.rstrip("/")
-    wait_ready(base, "/healthz", args.wait_seconds, ok_statuses=(200,))
-    state = {}
-
-    def call(method, path, body=None, token=None, headers=None, raw=None):
-        send = dict(headers or {})
-        payload = raw
-        if body is not None:
-            payload = json.dumps(body).encode()
-            send["Content-Type"] = "application/json"
-        if token:
-            send["Authorization"] = f"Bearer {token}"
-        if payload is not None:
-            send["Content-Length"] = str(len(payload))
-        status, resp_headers, data = http_request(
-            base, method, path, body=payload, headers=send)
-        parsed = None
-        if data and "application/json" in resp_headers.get("content-type", ""):
-            parsed = json.loads(data.decode())
-        return status, resp_headers, data, parsed
-
-    def health_and_meta():
-        status, _, _, body = call("GET", "/healthz")
-        assert status == 200 and body.get("status") == "ok", \
-            f"/healthz 异常: {status} {body}"
-        status, _, _, body = call("GET", "/v1/meta")
-        assert status == 200 and body.get("apiVersion") == 1, \
-            f"/v1/meta 异常: {status} {body}"
-
-    def login_and_space():
-        status, _, _, body = call("POST", "/v1/auth/login", {
-            "username": args.username, "password": args.password,
-            "deviceName": "ci-protocol"})
-        assert status == 200, f"登录 HTTP {status}: {body}"
-        state["token"] = body["token"]
-        status, _, _, body = call("POST", "/v1/spaces",
-                                  {"name": "ci"}, token=state["token"])
-        assert status == 201, f"建空间 HTTP {status}: {body}"
-        state["space"] = body["spaceId"]
-
-    def obj(key):
-        return f"/v1/spaces/{state['space']}/objects/{key}"
-
-    def conditional_write():
-        status, _, _, body = call(
-            "PUT", obj("changes/a.sync"), token=state["token"],
-            headers={"If-None-Match": "*"}, raw=b"first")
-        assert status == 201, f"putIfAbsent HTTP {status}"
-        status, _, _, _ = call(
-            "PUT", obj("changes/a.sync"), token=state["token"],
-            headers={"If-None-Match": "*"}, raw=b"second")
-        assert status == 412, f"重复 putIfAbsent 应 412，实际 {status}"
-        status, _, _, _ = call(
-            "PUT", obj("changes/a.sync"), token=state["token"], raw=b"x")
-        assert status == 428, f"无条件 PUT 应 428，实际 {status}"
-        status, _, data, _ = call("GET", obj("changes/a.sync"),
-                                  token=state["token"])
-        assert data == b"first", "内容被覆盖"
-
-    def unauthorized_and_isolation():
-        status, _, _, _ = call("GET", obj("changes/a.sync"))
-        assert status == 401, f"未授权应 401，实际 {status}"
-        status, _, _, _ = call("GET", obj("changes/a.sync"),
-                               token="forged-token")
-        assert status == 401, f"伪造令牌应 401，实际 {status}"
-
-    def list_and_range():
-        call("PUT", obj("blobs/data"), token=state["token"],
-             headers={"If-None-Match": "*"}, raw=b"0123456789")
-        status, _, data, _ = call(
-            "GET", obj("blobs/data"), token=state["token"],
-            headers={"Range": "bytes=2-4"})
-        assert status == 206 and data == b"234", \
-            f"Range 应 206/234，实际 {status}/{data!r}"
-        status, _, _, body = call(
-            "GET", f"/v1/spaces/{state['space']}/objects?limit=100",
-            token=state["token"])
-        keys = [item["key"] for item in body["items"]]
-        assert "changes/a.sync" in keys and "blobs/data" in keys, \
-            f"列举缺对象: {keys}"
-
-    runner.run("health_and_meta", health_and_meta)
-    runner.run("login_and_space", login_and_space)
-    runner.run("conditional_write", conditional_write)
-    runner.run("unauthorized_and_isolation", unauthorized_and_isolation)
-    runner.run("list_and_range", list_and_range)
-    runner.capabilities.update({"conditional_write": True,
-                                "range_read": True, "device_tokens": True})
-    return runner
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -668,15 +571,8 @@ def main(argv=None):
     p_dav.add_argument("--username", required=True)
     p_dav.add_argument("--password", required=True)
 
-    p_srv = sub.add_parser("server")
-    common(p_srv)
-    p_srv.add_argument("--base-url", required=True)
-    p_srv.add_argument("--username", required=True)
-    p_srv.add_argument("--password", required=True)
-
     args = parser.parse_args(argv)
-    runner = {"s3": s3_tests, "webdav": webdav_tests,
-              "server": server_tests}[args.command](args)
+    runner = {"s3": s3_tests, "webdav": webdav_tests}[args.command](args)
     runner.write_junit(args.junit)
     if args.capabilities:
         with open(args.capabilities, "w", encoding="utf-8") as fh:

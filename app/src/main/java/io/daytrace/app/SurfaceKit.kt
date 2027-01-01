@@ -237,9 +237,12 @@ internal fun PaperDialog(
     confirmButton: (@Composable () -> Unit)?,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
-    dismissButton: (@Composable () -> Unit)? = null
+    dismissButton: (@Composable () -> Unit)? = null,
+    protectedContent: Boolean = false
 ) {
-    Dialog(onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest, properties = DialogProperties(usePlatformDefaultWidth = false,
+        securePolicy = if (protectedContent) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+            else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
         val colors = MaterialTheme.colorScheme
         Surface(
             modifier = Modifier.padding(horizontal = 26.dp, vertical = 16.dp).widthIn(max = 404.dp)

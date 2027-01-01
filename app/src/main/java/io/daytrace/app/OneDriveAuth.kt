@@ -112,7 +112,7 @@ internal object OneDriveAuthStaging {
      * 开始登录：生成 PKCE/state 并保存待完成授权，返回浏览器
      * 授权 URL。调用方用 ACTION_VIEW 打开系统浏览器。
      */
-    fun begin(context: Context): String {
+    @Synchronized fun begin(context: Context): String {
         val (pending, url) = OneDriveOAuth.begin()
         saveWrapped(
             context, PENDING_CONTEXT,
@@ -171,13 +171,12 @@ internal object OneDriveAuthStaging {
                 return false
             }
             val pending = loadWrapped(context, PENDING_CONTEXT)
-            deleteWrapped(context, PENDING_CONTEXT)
             if (pending == null) {
                 recordError(context, "OneDrive 登录已失效（无待完成授权），请重新登录")
                 return false
             }
             val createdAt = pending["createdAt"]?.toLongOrNull() ?: 0L
-            if (System.currentTimeMillis() - createdAt > PENDING_TTL_MS) {
+            if (System.currentTimeMillis() - createdAt !in 0L..PENDING_TTL_MS) {
                 recordError(context, "OneDrive 登录超时，请重新登录")
                 return false
             }
@@ -191,6 +190,11 @@ internal object OneDriveAuthStaging {
             if (!stateMatches) {
                 recordError(context, "OneDrive 登录校验失败（state 不匹配），请重新登录")
                 return false
+            }
+            // 错误或过期回调不能消耗另一次正常登录。只允许一个匹配的回调兑换。
+            synchronized(this) {
+                if (loadWrapped(context, PENDING_CONTEXT) != pending) return false
+                deleteWrapped(context, PENDING_CONTEXT)
             }
             val oauthError = uri.getQueryParameter("error")
             if (oauthError != null) {

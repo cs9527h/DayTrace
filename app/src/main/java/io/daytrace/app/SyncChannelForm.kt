@@ -37,9 +37,6 @@ internal class ChannelFormState(initial: SyncChannelParams) {
     var davUsername by mutableStateOf(initial.davUsername)
     var davPrefix by mutableStateOf(initial.davPrefix)
     var oneDrivePrefix by mutableStateOf(initial.oneDrivePrefix)
-    var serverBaseUrl by mutableStateOf(initial.serverBaseUrl)
-    var serverUsername by mutableStateOf(initial.serverUsername)
-    var serverDeviceName by mutableStateOf(initial.serverDeviceName)
     var connectTimeoutMs by mutableStateOf(initial.connectTimeoutMs.toString())
     var readTimeoutMs by mutableStateOf(initial.readTimeoutMs.toString())
     var maxAttempts by mutableStateOf(initial.maxAttempts.toString())
@@ -49,8 +46,6 @@ internal class ChannelFormState(initial: SyncChannelParams) {
     var s3Secret by mutableStateOf("")
     var s3SessionToken by mutableStateOf("")
     var davPassword by mutableStateOf("")
-    var serverPassword by mutableStateOf("")
-    var serverSpaceName by mutableStateOf("")
 
     // OneDrive 登录状态（令牌在 Keystore 暂存/凭据存储中，
     // 表单只持有是否已登录，不持有令牌本身）。
@@ -66,10 +61,6 @@ internal class ChannelFormState(initial: SyncChannelParams) {
         davUsername = davUsername.trim(),
         davPrefix = davPrefix.trim(),
         oneDrivePrefix = oneDrivePrefix.trim(),
-        serverBaseUrl = serverBaseUrl.trim(),
-        serverUsername = serverUsername.trim(),
-        serverDeviceName = serverDeviceName.trim(),
-        serverAllowInsecureHttp = false,
         allowInsecureLocalhost = false,
         connectTimeoutMs = connectTimeoutMs.toIntOrNull()?.coerceIn(1_000, 120_000)
             ?: 10_000,
@@ -100,7 +91,6 @@ internal class ChannelFormState(initial: SyncChannelParams) {
             // OneDrive 令牌由 OAuth 登录写入暂存/凭据存储，
             // existing 即当前令牌组，表单不增删。
             SyncChannel.ONEDRIVE -> Unit
-            SyncChannel.SERVER, SyncChannel.LOCAL -> Unit
         }
         return merged
     }
@@ -110,7 +100,6 @@ internal class ChannelFormState(initial: SyncChannelParams) {
         s3Secret = ""
         s3SessionToken = ""
         davPassword = ""
-        serverPassword = ""
     }
 }
 
@@ -136,11 +125,6 @@ internal fun channelLoginMissing(
         if (value.isBlank()) missing += key
     }
     when (channel) {
-        SyncChannel.SERVER -> {
-            need("serverUrl", state.serverBaseUrl)
-            need("username", state.serverUsername)
-            need("password", state.serverPassword)
-        }
         SyncChannel.S3 -> {
             need("endpoint", state.s3Endpoint)
             need("region", state.s3Region)
@@ -156,7 +140,6 @@ internal fun channelLoginMissing(
         SyncChannel.ONEDRIVE -> {
             if (!state.oneDriveLoggedIn) missing += "oneDriveLogin"
         }
-        SyncChannel.LOCAL -> Unit
     }
     return missing
 }
@@ -176,45 +159,6 @@ internal fun ChannelForm(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         when (channel) {
-            SyncChannel.LOCAL -> Text(
-                tr(
-                    "本地目录并发写入不安全，请在设置中用本地备份。",
-                    "本機目錄並行寫入不安全，請在設定中用本機備份。",
-                    "Folders can't guarantee safe concurrent writes. Use local backup in Settings."
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant
-            )
-            SyncChannel.SERVER -> {
-                FormField(
-                    tr("服务地址", "服務地址", "Server URL"),
-                    state.serverBaseUrl, { state.serverBaseUrl = it }, enabled,
-                    "https://sync.example.com"
-                )
-                FormField(
-                    tr("用户名", "使用者名稱", "Username"),
-                    state.serverUsername, { state.serverUsername = it }, enabled
-                )
-                FormField(
-                    tr("密码（不保存）", "密碼（不保存）", "Password (not saved)"),
-                    state.serverPassword, { state.serverPassword = it }, enabled,
-                    password = true
-                )
-                FormField(
-                    tr("本机设备名", "本機裝置名", "Device name"),
-                    state.serverDeviceName, { state.serverDeviceName = it }, enabled,
-                    tr("如：我的手机", "如：我的手機", "e.g. My phone")
-                )
-                Text(
-                    tr(
-                        "只保存设备令牌（Keystore 加密），不保存密码。明文 HTTP 仅限本机，公网用 HTTPS。",
-                        "只保存裝置令牌（Keystore 加密），不保存密碼。明文 HTTP 僅限本機，公網用 HTTPS。",
-                        "Only the device token is saved (Keystore-encrypted), never the password. Plain HTTP is loopback-only; use HTTPS publicly."
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
-                )
-            }
             SyncChannel.S3 -> {
                 FormField(
                     tr("端点", "端點", "Endpoint"),
@@ -349,7 +293,6 @@ internal fun ChannelForm(
                 )
             }
         }
-        if (channel != SyncChannel.LOCAL) {
             TextButton(
                 onClick = { advanced = !advanced },
                 enabled = enabled
@@ -387,7 +330,6 @@ internal fun ChannelForm(
                         tr("子文件夹", "子資料夾", "Subfolder"),
                         state.oneDrivePrefix, { state.oneDrivePrefix = it }, enabled
                     )
-                    SyncChannel.SERVER, SyncChannel.LOCAL -> Unit
                 }
                 FormField(
                     tr("连接超时（毫秒）", "連線逾時（毫秒）", "Connect timeout (ms)"),
@@ -405,7 +347,6 @@ internal fun ChannelForm(
                     enabled, numeric = true
                 )
             }
-        }
     }
 }
 
