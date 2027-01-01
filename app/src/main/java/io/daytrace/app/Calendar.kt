@@ -89,7 +89,10 @@ internal fun MonthMasthead(
                 val ends = 14.dp.roundToPx() + arrow.width
                 val title = parts[1].measure(free.copy(maxWidth = (free.maxWidth - indent - ends).coerceAtLeast(1)))
                 val compactRoom = (toolbarSpace.value - ends - 4.dp.roundToPx()).coerceAtLeast(1)
-                val scaleTo = maxOf(.7f, minOf(21f / 28f, compactRoom.toFloat() / title.width.coerceAtLeast(1)))
+                // Cap at 21sp so a short title stays readable once compact,
+                // but never force a floor: a long title must still shrink to
+                // fit the measured room or it would run under "Today".
+                val scaleTo = minOf(21f / 28f, compactRoom.toFloat() / title.width.coerceAtLeast(1))
                 val t = collapse()
                 val scale = 1f - (1f - scaleTo) * t
                 val x = 4.dp.roundToPx() + (indent * (1f - t)).roundToInt()
