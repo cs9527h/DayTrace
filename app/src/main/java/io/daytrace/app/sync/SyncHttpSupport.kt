@@ -2,9 +2,14 @@ package io.daytrace.app.sync
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.ProtocolException
+import java.io.StringReader
+import java.nio.ByteBuffer
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.xml.sax.InputSource
+import org.xml.sax.SAXException
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
@@ -19,7 +24,7 @@ import org.w3c.dom.Node
  * S3 / WebDAV 网络适配器共享的 HTTP 基础设施（内部实现，不对外暴露）。
  *
  * 约束：
- * - 只用 [HttpURLConnection]，不引入新依赖，兼容 minSdk 26。
+ * - 复用 OkHttp，使用 WebDAV 原生方法，兼容 minSdk 26。
  * - 凭据只出现在请求头里，绝不写入异常信息与日志；异常只含操作名、
  *   HTTP 状态与服务端错误码。
  * - 强制 HTTPS；明文 http 仅在调用方显式打开 allowInsecureLocalhost
@@ -73,7 +78,7 @@ internal fun requireSecureEndpoint(raw: String, allowInsecureLocalhost: Boolean,
         "http" -> {
             val host = url.host.lowercase(Locale.US)
             val local = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
-            require(allowInsecureLocalhost && local) {
+            require(io.daytrace.app.BuildConfig.DEBUG && allowInsecureLocalhost && local) {
                 "$label 必须使用 HTTPS；明文 http 仅在 allowInsecureLocalhost=true" +
                     " 且主机为 localhost 时允许（本地测试专用）"
             }
@@ -145,14 +150,14 @@ internal fun percentDecode(value: String): String {
     return String(out.toByteArray(), StandardCharsets.UTF_8)
 }
 
-/** 去掉 ETag 的引号与弱校验前缀 W/，得到裸值；null/空返回 null。 */
+/** 只接受强 ETag，弱校验不能升级后用于 If-Match；null/空返回 null。 */
 internal fun normalizeEtag(raw: String?): String? {
     var value = raw?.trim() ?: return null
-    if (value.startsWith("W/")) value = value.substring(2).trim()
+    if (value.startsWith("W/")) return null
     if (value.length >= 2 && value.first() == '"' && value.last() == '"') {
         value = value.substring(1, value.length - 1)
     }
-    return value.ifEmpty { null }
+    return value.takeIf { it.isNotEmpty() && it != "*" && it.none { c -> c <= ' ' || c == '"' } }
 }
 
 /** 把裸 ETag 包成强校验形式 `"..."` 用于 If-Match；已带引号则原样。 */
@@ -203,24 +208,15 @@ internal fun parseXmlSecure(bytes: ByteArray, op: String): Document {
         val factory = DocumentBuilderFactory.newInstance()
         factory.isNamespaceAware = true
         factory.isExpandEntityReferences = false
-        // 以下特性在 Android 与 JVM 的实现上都应支持；个别实现不支持时逐项忽略，
-        // 但 DOCTYPE 禁用失败则整体拒绝解析，避免 XXE 面。
-        var doctypeDisabled = false
-        try {
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-            doctypeDisabled = true
-        } catch (_: Exception) {
-            // 继续尝试其他开关
-        }
-        if (!doctypeDisabled) {
-            try {
-                factory.setFeature("http://xml.org/sax/features/external-general-entities", false)
-                factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-            } catch (_: Exception) {
-                throw SyncException.Integrity("$op: XML 解析器无法禁用外部实体，拒绝解析远端响应")
-            }
-        }
-        return factory.newDocumentBuilder().parse(bytes.inputStream())
+        // Android 的解析器未实现桌面 Xerces 特性。限定 UTF-8，无编码二次
+        // 解释，进入 DOM 前拒绝所有实体/DTD 声明。解析器也不能访问外部资源。
+        if (bytes.size > 4 * 1024 * 1024) throw SyncException.Integrity("$op: XML 过大")
+        val text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
+        if ('\u0000' in text || "<!DOCTYPE" in text || "<!ENTITY" in text)
+            throw SyncException.Integrity("$op: XML 含不支持的声明")
+        val builder = factory.newDocumentBuilder()
+        builder.setEntityResolver { _, _ -> throw SAXException("External references denied") }
+        return builder.parse(InputSource(StringReader(text)))
     } catch (e: SyncException) {
         throw e
     } catch (e: Exception) {
@@ -261,17 +257,15 @@ internal fun xmlEscape(value: String): String = value
     .replace("\"", "&quot;")
     .replace("'", "&apos;")
 
-/**
- * 执行一次 HTTP 请求并完整读回响应体。
- *
- * - 不自动跟随重定向：3xx 交回上层分类（S3 的 301 意味着区域/端点配错，
- *   跟随会把签名与凭据带到未知主机）。
- * - 响应体按 Content-Length 校验完整性，提前结束视为 IO 失败（可重试）。
- * - PROPFIND/MKCOL/MOVE/PROPPATCH 等 WebDAV 方法：Android 的
- *   HttpURLConnection 接受任意大写方法名；桌面 JVM 只接受固定集合，
- *   此时回退到反射改 method 字段（JVM 单元测试需
- *   --add-opens java.base/java.net=ALL-UNNAMED；Android 上走不到这里）。
- */
+// Shared connections, no transparent redirects or retries beyond the adapter policy.
+private val client by lazy {
+    OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .retryOnConnectionFailure(false).build()
+}
+
+internal val maxBufferedObjectBytes: Long
+    get() = minOf(64L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 6)
+
 internal fun httpSyncRequest(
     policy: HttpSyncPolicy,
     method: String,
@@ -279,76 +273,32 @@ internal fun httpSyncRequest(
     headers: Map<String, String> = emptyMap(),
     body: ByteArray? = null
 ): HttpSyncResult {
-    val connection = url.openConnection() as HttpURLConnection
-    try {
-        connection.connectTimeout = policy.connectTimeoutMs
-        connection.readTimeout = policy.readTimeoutMs
-        connection.instanceFollowRedirects = false
-        connection.useCaches = false
-        setRequestMethodCompat(connection, method)
-        for ((name, value) in headers) {
-            connection.setRequestProperty(name, value)
-        }
-        if (body != null) {
-            connection.doOutput = true
-            connection.setFixedLengthStreamingMode(body.size)
-            connection.outputStream.use { it.write(body) }
-        }
-        val status = connection.responseCode
-        val responseHeaders = mutableMapOf<String, List<String>>()
-        for ((name, values) in connection.headerFields) {
-            if (name != null) responseHeaders[name.lowercase(Locale.US)] = values
-        }
-        val stream: InputStream? = try {
-            if (status >= 400) connection.errorStream else connection.inputStream
-        } catch (_: IOException) {
-            connection.errorStream
-        }
-        val responseBody = if (method == "HEAD" || status == 204 || status == 304) {
+    val transport = client.newBuilder()
+        .connectTimeout(policy.connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .readTimeout(policy.readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .writeTimeout(policy.readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .build()
+    val payload = body ?: if (method == "POST" || method == "PUT") ByteArray(0) else null
+    val builder = Request.Builder().url(url).header("Accept-Encoding", "identity")
+    for ((name, value) in headers) builder.header(name, value)
+    val request = builder.method(method, payload?.toRequestBody()).build()
+    transport.newCall(request).execute().use { response ->
+        val status = response.code
+        val limit = if (status >= 300) 1024L * 1024 else maxBufferedObjectBytes
+        val declared = response.header("Content-Length")?.toLongOrNull()
+        val bytes = if (method == "HEAD" || status == 204 || status == 304) {
             ByteArray(0)
         } else {
-            stream?.use { readFully(it) } ?: ByteArray(0)
+            if (declared != null && declared > limit)
+                throw SyncException.Capability("响应体超过内存安全上限")
+            val stream = response.body?.source()
+            if (stream != null && stream.request(limit + 1))
+                throw SyncException.Capability("响应体超过内存安全上限")
+            stream?.readByteArray() ?: ByteArray(0)
         }
-        val declared = connection.getHeaderField("Content-Length")?.toLongOrNull()
-        if (method != "HEAD" && declared != null && declared >= 0 &&
-            responseBody.size.toLong() != declared
-        ) {
-            throw IOException(
-                "响应体不完整: Content-Length=$declared 实际=${responseBody.size}"
-            )
-        }
-        return HttpSyncResult(status, responseHeaders, responseBody)
-    } finally {
-        connection.disconnect()
-    }
-}
-
-private fun readFully(stream: InputStream): ByteArray {
-    val out = ByteArrayOutputStream()
-    val buffer = ByteArray(64 * 1024)
-    while (true) {
-        val read = stream.read(buffer)
-        if (read < 0) break
-        out.write(buffer, 0, read)
-    }
-    return out.toByteArray()
-}
-
-private fun setRequestMethodCompat(connection: HttpURLConnection, method: String) {
-    try {
-        connection.requestMethod = method
-    } catch (e: ProtocolException) {
-        // 桌面 JVM 回退路径（单元测试）；Android 不应走到这里。
-        try {
-            val field = HttpURLConnection::class.java.getDeclaredField("method")
-            field.isAccessible = true
-            field.set(connection, method)
-        } catch (reflectionFailure: Exception) {
-            throw SyncException.Permanent(
-                "当前运行时不支持 HTTP 方法 $method（WebDAV 需要 PROPFIND 等方法）",
-                reflectionFailure
-            )
-        }
+        if (method != "HEAD" && declared != null && declared >= 0 && bytes.size.toLong() != declared)
+            throw IOException("响应体不完整")
+        return HttpSyncResult(status, response.headers.toMultimap(), bytes)
     }
 }
 
@@ -375,6 +325,8 @@ internal fun httpSyncWithRetry(
     for (index in 0 until policy.maxAttempts) {
         val result = try {
             attempt()
+        } catch (e: javax.net.ssl.SSLException) {
+            throw SyncException.Permanent("$op: TLS 验证失败")
         } catch (e: IOException) {
             lastIoFailure = e
             null

@@ -157,7 +157,6 @@ class SyncNetworkAdapterTest {
 
     private fun davAdapter(
         password: String = "test-app-password",
-        assumeAtomicWrite: Boolean = false,
         prefix: String = "daytrace"
     ): WebDavSyncAdapter {
         assumeReachable()
@@ -168,7 +167,6 @@ class SyncNetworkAdapterTest {
                 password = password,
                 prefix = prefix,
                 allowInsecureLocalhost = true,
-                assumeAtomicWrite = assumeAtomicWrite,
                 baseRetryDelayMs = 1,
                 maxRetryDelayMs = 5
             ),
@@ -447,37 +445,35 @@ class SyncNetworkAdapterTest {
         assertTrue(caps.conditionalWrite)
         assertTrue(caps.consistentList)
         assertTrue(caps.rangeRead)
-        // 第七阶段：原子写以 MOVE Overwrite:F 不覆盖重命名实测为准。
-        // mock 支持该语义（目标存在返回 412 且不覆盖），故探测后
-        // atomicWrite 为真、多写放行；旧期望（未声明即拒绝）已过期。
-        assertTrue(caps.atomicWrite)
-        assertTrue(caps.supportsMultiDeviceWrite())
+        // MOVE 不覆盖只能证明创建，不证明 If-Match PUT 更新原子可见。
+        assertFalse(caps.atomicWrite)
+        assertFalse(caps.supportsMultiDeviceWrite())
+        assertThrows(SyncException.Capability::class.java) { SyncChannels.requireWritable(caps) }
         assertTrue(adapter.list(".daytrace-probe/").isEmpty())
-        // 人工声明不再改变结论：声明与否都以实测为准。
-        val trusted = davAdapter(assumeAtomicWrite = true)
-        assertFalse(trusted.capabilities.atomicWrite)
-        assertTrue(trusted.probeCapabilities().supportsMultiDeviceWrite())
+        assertFalse(WebDavConfig::class.java.declaredFields.any { it.name.startsWith("assume") })
+        assertFalse(S3Config::class.java.declaredFields.any { it.name.startsWith("assume") })
     }
 
     @Test
     fun webDavProbeRejectsMultiWriteWhenConditionalsIgnored() {
         assumeReachable()
         control("action=ignore_conditionals&value=1")
-        val adapter = davAdapter(assumeAtomicWrite = true)
+        val adapter = davAdapter()
         val caps = adapter.probeCapabilities()
         assertFalse(caps.conditionalWrite)
         assertFalse(caps.supportsMultiDeviceWrite())
-        // 单写降级仍可用：先查后写保证 putIfAbsent 不覆盖。
-        assertTrue(adapter.putIfAbsent("changes/a.sync", "a".toByteArray()))
-        assertFalse(adapter.putIfAbsent("changes/a.sync", "b".toByteArray()))
-        assertArrayEquals("a".toByteArray(), adapter.get("changes/a.sync")!!.bytes)
+        // 安全能力失败不得降级到先查后写。
+        assertThrows(SyncException.Capability::class.java) {
+            adapter.putIfAbsent("changes/a.sync", "a".toByteArray())
+        }
+        assertNull(adapter.get("changes/a.sync"))
     }
 
     @Test
     fun webDavMoveCreateStrategyWhenIfNoneMatchIgnored() {
         assumeReachable()
         control("action=ignore_if_none_match&value=1")
-        val adapter = davAdapter(assumeAtomicWrite = true)
+        val adapter = davAdapter()
         val caps = adapter.probeCapabilities()
         // If-None-Match 被忽略，但 MOVE Overwrite:F + If-Match 可用，
         // 条件写仍成立，创建走 MOVE 策略。

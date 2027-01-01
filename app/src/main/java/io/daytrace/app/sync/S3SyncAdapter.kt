@@ -12,7 +12,7 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * S3 兼容对象存储适配器（AWS S3 / Cloudflare R2 / MinIO / 阿里云 OSS 等
- * S3 协议端点）。纯 Kotlin + HttpURLConnection，无新依赖，兼容 API 26。
+ * S3 协议端点）。纯 Kotlin + OkHttp，无新依赖，兼容 API 26。
  *
  * 验证程度（如实标注）：仅通过本地 Python mock（实现 SigV4 校验、条件头、
  * ListObjectsV2 分页、multipart 子集）与 AWS 官方 SigV4 已知向量验证；
@@ -29,11 +29,8 @@ import javax.crypto.spec.SecretKeySpec
  * [list] 的 etag 为服务端不透明 ETag（ListObjectsV2 不返回 user
  * metadata），[putConditional] 同样接受这种形式。
  *
- * 能力声明保守：条件写与强一致列举默认不声明（各 S3 兼容服务的条件写
- * 支持程度不一），须调用 [probeCapabilities] 实测通过，或在配置中显式
- * assume* 自行担责后，引擎才允许本渠道多设备写入。未声明条件写时
- * putIfAbsent/putConditional 退化为「先查后写 + 条件头兜底」的单写
- * 语义，存在竞态窗口，只适合单设备。
+ * 探测新建、更新和写后列举。S3 对象存储要求原子可见；此运行时
+ * 检查只能发现违约，不能为未经验证的兼容服务提供完整性担保。
  *
  * 凭据只出现在签名头中，不入日志与异常；[S3Config.toString] 脱敏。
  */
@@ -56,14 +53,6 @@ data class S3Config(
      * 对远程主机无效，生产配置不要打开。
      */
     val allowInsecureLocalhost: Boolean = false,
-    /** 用户已确认该服务支持条件写时显式声明，跳过探测结论。 */
-    val assumeConditionalWrite: Boolean = false,
-    /** 用户已确认该服务列举强一致时显式声明。 */
-    val assumeConsistentList: Boolean = false,
-    /** 用户已确认该服务支持 Range 读取时显式声明。 */
-    val assumeRangeRead: Boolean = false,
-    /** 单对象写入原子可见（S3 语义）；已知服务不满足时设 false 拒绝多写。 */
-    val assumeAtomicWrite: Boolean = true,
     /** 超过此大小走 multipart 分片上传。 */
     val multipartThresholdBytes: Long = 16L * 1024 * 1024,
     /** 分片大小；真实 S3 要求除末片外每片 ≥5MiB，默认 8MiB。 */
@@ -76,7 +65,7 @@ data class S3Config(
 ) {
     init {
         require(region.isNotBlank()) { "region 不得为空" }
-        require(bucket.isNotBlank() && '/' !in bucket && bucket.trim() == bucket) {
+        require(Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}").matches(bucket) && ".." !in bucket) {
             "bucket 非法"
         }
         require(accessKeyId.isNotBlank()) { "accessKeyId 不得为空" }
@@ -188,27 +177,29 @@ class S3SyncAdapter(
     )
 
     /**
-     * 当前能力声明。初始为保守值（或配置 assume* 声明），
+     * 当前能力声明。初始为保守值，
      * [probeCapabilities] 实测后更新；Range 实测成功也会更新 rangeRead。
      */
     @Volatile
     override var capabilities: Capabilities = Capabilities(
-        conditionalWrite = false, // assume* 已废弃：能力只能实测
+        conditionalWrite = false,
         consistentList = false,
-        atomicWrite = config.assumeAtomicWrite,
+        atomicWrite = false,
         rangeRead = false,
         // 接口以 ByteArray 传本体，单对象实际上限受内存约束。
-        maxObjectBytes = Int.MAX_VALUE.toLong()
+        maxObjectBytes = maxBufferedObjectBytes
     )
         private set
 
+    @Volatile private var blocked = false
+    private fun checkWriter() {
+        if (blocked) throw SyncException.Capability("未通过写入探测，已暂停")
+    }
+
     override fun putIfAbsent(key: String, bytes: ByteArray): Boolean {
+        checkWriter()
         validateSyncKey(key)
         checkSize(bytes)
-        if (!capabilities.conditionalWrite) {
-            // 未确认条件写：先查后写（单写降级），条件头仍发送兜底。
-            if (head(key) != null) return false
-        }
         val status = putObjectRaw(prefixedKey(prefix, key), bytes, ifNoneMatch = true, ifMatchEtag = null)
         return status != STATUS_PRECONDITION_FAILED
     }
@@ -336,6 +327,7 @@ class S3SyncAdapter(
     }
 
     override fun delete(key: String): Boolean {
+        checkWriter()
         validateSyncKey(key)
         // S3 DELETE 对不存在对象也返回 204，必须先 HEAD 区分契约语义。
         if (head(key) == null) return false
@@ -346,6 +338,7 @@ class S3SyncAdapter(
     }
 
     override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? {
+        checkWriter()
         validateSyncKey(key)
         checkSize(bytes)
         val remoteKey = prefixedKey(prefix, key)
@@ -363,14 +356,14 @@ class S3SyncAdapter(
         }
         ensureSuccess("S3 HEAD", headResult)
         val serverEtag = normalizeEtag(headResult.header("etag"))
-        val declaredSha = headResult.header(META_SHA256_HEADER)?.lowercase(Locale.US)
+            ?: throw SyncException.Capability("S3 条件更新缺少强 ETag")
+        val actual = currentSha(key)
         // expectedEtag 可为内容 SHA（引擎约定）或服务端 ETag（list 返回形式）。
         val matchesExpected = expectedEtag != null &&
-            (expectedEtag == declaredSha || expectedEtag == serverEtag ||
-                (declaredSha == null && expectedEtag == currentSha(key)))
+            (expectedEtag == actual || expectedEtag == serverEtag)
         if (!matchesExpected) {
             // 已是目标内容（响应丢失后重试/并发写了相同内容）：幂等成功。
-            val current = declaredSha ?: currentSha(key)
+            val current = actual
             return if (current == newSha) newSha else null
         }
         val status = putObjectRaw(remoteKey, bytes, ifNoneMatch = false, ifMatchEtag = serverEtag)
@@ -381,18 +374,13 @@ class S3SyncAdapter(
         }
     }
 
-    /**
-     * 实测渠道能力：在前缀下写一个随机探针对象，验证条件创建
-     * （If-None-Match 不覆盖）、条件更新（If-Match 错误值被拒）、
-     * Range 读取与写后立即可见（列举一致性的一次观测，不构成证明，
-     * 但与配置 assume* 结合决定声明）。探针对象最后删除清理。
-     *
-     * 凭据错误抛 [SyncException.Permanent]、网络不通抛
-     * [SyncException.Transient]（此时能力声明保持不变）；
-     * 只有服务端明确的协议行为才把对应能力记为 false。
-     * 配置中 assume* 显式声明的能力不被探测降级（用户担责）。
-     */
+    /** 随机键验证拒绝重复创建、有效更新、拒绝过期版本与列举。 */
+    @Synchronized
     fun probeCapabilities(): Capabilities {
+        blocked = true
+        capabilities = Capabilities(false, false, false, maxObjectBytes = maxBufferedObjectBytes)
+        completionVerified = false
+        var owned = false
         val probeKey = ".daytrace-probe/" + UUID.randomUUID().toString()
         val remoteKey = prefixedKey(prefix, probeKey)
         var conditionalCreate = false
@@ -405,6 +393,7 @@ class S3SyncAdapter(
             if (created == STATUS_PRECONDITION_FAILED) {
                 throw SyncException.Transient("S3 探针键冲突，请重试探测")
             }
+            owned = true
             // 条件创建：第二次 If-None-Match 必须被拒且内容不被覆盖。
             val second = putObjectRaw(
                 remoteKey, "daytrace-probe-overwrite".toByteArray(StandardCharsets.UTF_8),
@@ -413,12 +402,14 @@ class S3SyncAdapter(
             val afterSecond = get(probeKey)
             conditionalCreate = second == STATUS_PRECONDITION_FAILED &&
                 afterSecond != null && afterSecond.bytes.contentEquals(first)
-            // 条件更新：错误 If-Match 必须被拒。
-            val wrongMatch = putObjectRaw(
-                remoteKey, "daytrace-probe-v2".toByteArray(StandardCharsets.UTF_8),
-                ifNoneMatch = false, ifMatchEtag = "daytrace-probe-wrong-etag"
-            )
-            conditionalUpdate = wrongMatch == STATUS_PRECONDITION_FAILED
+            val original = normalizeEtag(execute("S3 HEAD", "HEAD", remoteKey).header("etag"))
+            if (conditionalCreate && original != null) {
+                val next = "daytrace-probe-v2".toByteArray()
+                val changed = putObjectRaw(remoteKey, next, false, original)
+                val stale = putObjectRaw(remoteKey, first, false, original)
+                conditionalUpdate = changed in 200..299 && stale == STATUS_PRECONDITION_FAILED &&
+                    get(probeKey)?.bytes?.contentEquals(next) == true
+            }
             // Range：请求首字节应得 206 且长度为 1。
             val rangeResult = execute(
                 "S3 GET(range)", "GET", remoteKey,
@@ -428,17 +419,18 @@ class S3SyncAdapter(
             // 写后立即可见（列举一致性观测）。
             listVisible = list(".daytrace-probe/").any { it.key == probeKey }
         } finally {
-            try {
-                execute("S3 DELETE(probe)", "DELETE", remoteKey)
-            } catch (_: Exception) {
-                // 清理失败不掩盖探测结论；探针键随机且在专用前缀下。
+            if (owned) {
+                val deletion = execute("S3 DELETE(probe)", "DELETE", remoteKey)
+                if (deletion.status != 404) ensureSuccess("S3 DELETE(probe)", deletion)
             }
         }
         capabilities = capabilities.copy(
             conditionalWrite = conditionalCreate && conditionalUpdate,
             consistentList = listVisible,
+            atomicWrite = conditionalCreate && conditionalUpdate,
             rangeRead = rangeOk
         )
+        blocked = !capabilities.supportsMultiDeviceWrite()
         return capabilities
     }
 
@@ -470,6 +462,7 @@ class S3SyncAdapter(
         if (ifNoneMatch) conditionalHeaders["If-None-Match"] = "*"
         if (ifMatchEtag != null) conditionalHeaders["If-Match"] = quotedEtag(ifMatchEtag)
         return if (bytes.size.toLong() > config.multipartThresholdBytes) {
+            verifyCompletionConditions()
             putMultipart(remoteKey, bytes, conditionalHeaders)
         } else {
             val headers = conditionalHeaders + mapOf(
@@ -484,6 +477,35 @@ class S3SyncAdapter(
             ensureSuccess("S3 PUT", result)
             result.status
         }
+    }
+
+    @Volatile private var completionVerified = false
+
+    // PUT support does not imply CompleteMultipartUpload enforces the same headers.
+    // Test inexpensive single-part completions on an isolated key before real parts.
+    @Synchronized private fun verifyCompletionConditions() {
+        if (completionVerified) return
+        val key = ".daytrace-probe/" + UUID.randomUUID()
+        val remote = prefixedKey(prefix, key)
+        val baseline = "completion".toByteArray()
+        val replacement = "replacement".toByteArray()
+        if (putObjectRaw(remote, baseline, true, null) == STATUS_PRECONDITION_FAILED)
+            throw SyncException.Capability("S3 分片探针冲突")
+        try {
+            for (condition in listOf(mapOf("If-None-Match" to "*"),
+                mapOf("If-Match" to quotedEtag("not-a-match")))) {
+                if (putMultipart(remote, replacement, condition) != STATUS_PRECONDITION_FAILED ||
+                    get(key)?.bytes?.contentEquals(baseline) != true) {
+                    blocked = true
+                    capabilities = capabilities.copy(conditionalWrite = false)
+                    throw SyncException.Capability("S3 分片提交不支持条件写入")
+                }
+            }
+        } finally {
+            val result = execute("S3 DELETE(probe)", "DELETE", remote)
+            if (result.status != 404) ensureSuccess("S3 DELETE(probe)", result)
+        }
+        completionVerified = true
     }
 
     /** Multipart 分片上传：Initiate → 逐片 PUT（各自重试）→ Complete（带条件头）；失败 Abort 清理。 */
@@ -665,7 +687,7 @@ class S3SyncAdapter(
                 amzDate = amzDate
             )
             val wireHeaders = signedHeaders.toMutableMap()
-            wireHeaders.remove("host") // Host 由 HttpURLConnection 按 URL 生成
+            wireHeaders.remove("host") // Host 由 OkHttp 按 URL 生成
             wireHeaders["Authorization"] = authorization
             httpSyncRequest(policy, method, url, wireHeaders, body)
         }

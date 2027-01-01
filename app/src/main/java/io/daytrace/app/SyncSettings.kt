@@ -29,7 +29,6 @@ import io.daytrace.app.sync.ServerDevice
 import io.daytrace.app.sync.ServerSpace
 import io.daytrace.app.sync.ServerSyncAdapter
 import io.daytrace.app.sync.StampPayload
-import io.daytrace.app.sync.SyncChannelMigration
 import io.daytrace.app.sync.SyncConflict
 import io.daytrace.app.sync.SyncCrypto
 import io.daytrace.app.sync.SyncEngine
@@ -50,7 +49,7 @@ import java.util.Date
  *
  * 四个已实现渠道：本地目录 / 自建服务器 / S3 / WebDAV。渠道配置、
  * 连接测试（能力探测）、创建/加入空间、凭据 Keystore 加密存储、
- * 设备登记/撤销、密钥轮换、渠道迁移均在此接线；未实现渠道不出现、
+ * 设备登记/撤销、密钥轮换在此接线；未实现渠道不出现、
  * 不做假入口。加密未经独立安全审查，界面明示实验性质，不宣称
  * 生产级端到端加密；各联网渠道真实服务验证程度如实标注在表单中。
  */
@@ -66,12 +65,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     var message by remember { mutableStateOf<String?>(null) }
     var recoveryShown by remember { mutableStateOf<String?>(null) }
     var selectedChannel by rememberSaveable {
-        mutableStateOf(SyncChannel.fromId(config.channelId).id)
+        mutableStateOf(config.channelId?.takeUnless { it == SyncChannel.LOCAL.id } ?: SyncChannel.SERVER.id)
     }
     val formState = remember {
         ChannelFormState(SyncChannelParams.fromConfig(config))
     }
-    var ackChecked by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var joinOpen by rememberSaveable { mutableStateOf(false) }
     var joinSpaceId by rememberSaveable { mutableStateOf("") }
@@ -85,9 +83,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     var stopConfirm by remember { mutableStateOf(false) }
     var forgetConfirm by remember { mutableStateOf(false) }
     var editOpen by rememberSaveable { mutableStateOf(false) }
-    var migrateOpen by rememberSaveable { mutableStateOf(false) }
-    var migrateTarget by rememberSaveable { mutableStateOf(SyncChannel.S3.id) }
-    var migrateConfirm by remember { mutableStateOf(false) }
     var devices by remember { mutableStateOf<List<DeviceRegistration>>(emptyList()) }
     var serverDevices by remember { mutableStateOf<List<ServerDevice>>(emptyList()) }
     var devicesLoaded by remember { mutableStateOf(false) }
@@ -149,11 +144,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         config.enabled = true
         config.pausedForKey = false
         config.lastError = null
-        if (ackChecked) {
-            SyncChannels.setSingleWriterAcknowledged(
-                config, targetChannel, params, true
-            )
-        }
         SyncScheduler.updatePeriodic(context)
     }
 
@@ -216,79 +206,12 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    /**
-     * 渠道迁移：暂停旧渠道调度 → 复制全部对象到新渠道并逐个校验 →
-     * 切换配置。旧渠道数据保留不删；失败不切换、恢复旧渠道启用状态。
-     * 目标为自建服务器不受支持（空间 ID 由服务端分配，见文档）。
-     */
-    suspend fun executeMigration(
-        target: SyncChannel,
-        targetTreeUri: String?
-    ): String {
-        val spaceId = config.spaceId
-            ?: throw SyncException.Permanent("尚未加入同步空间")
-        require(target != SyncChannel.SERVER) {
-            "暂不支持迁入自建服务器（空间 ID 由服务端分配）"
-        }
-        require(target != currentChannel) { "目标渠道与当前渠道相同" }
-        val wasEnabled = config.enabled
-        config.enabled = false
-        SyncScheduler.cancelAll(context)
-        try {
-            val sourceParams = SyncChannelParams.fromConfig(config)
-            val sourceCredentials = SyncCredentialStore(context)
-                .load(spaceId, currentChannel)
-            val source = SyncChannels.buildAdapter(
-                context, currentChannel, sourceParams, sourceCredentials,
-                spaceId, config.treeUri
-            )
-            val targetParams = formState.toParams()
-            val targetCredentials = formState.credentials(target, emptyMap())
-            val targetAdapter = SyncChannels.buildAdapter(
-                context, target, targetParams, targetCredentials,
-                spaceId, targetTreeUri
-            )
-            val caps = SyncChannels.probe(target, targetAdapter)
-            SyncChannels.requireWritable(caps, ackChecked, target)
-            val report = SyncChannelMigration.migrate(
-                source, targetAdapter, spaceId
-            )
-            // 校验通过才切换；旧渠道配置与数据保留，凭据不删除。
-            saveChannelConfig(
-                target, spaceId, targetParams, targetCredentials, targetTreeUri
-            )
-            config.enabled = wasEnabled
-            if (wasEnabled) {
-                SyncScheduler.updatePeriodic(context)
-                SyncScheduler.enqueueManual(context)
-            }
-            withContext(Dispatchers.Main) {
-                formState.clearSecrets()
-                migrateOpen = false
-                selectedChannel = target.id
-            }
-            return "迁移完成：共 ${report.totalObjects} 个对象，" +
-                "复制 ${report.copiedObjects} 个" +
-                "（${report.copiedBytes} 字节），" +
-                "已存在同内容跳过 ${report.skippedIdentical} 个。" +
-                "旧渠道数据保留未删，确认新渠道同步正常后可自行清理。"
-        } catch (e: Exception) {
-            config.enabled = wasEnabled
-            if (wasEnabled) SyncScheduler.updatePeriodic(context)
-            throw e
-        }
-    }
-    /** 本地目录创建/加入（选目录后、合并确认后执行）。 */
-    suspend fun migrateToLocal(uri: Uri): String {
-        SafSyncAdapter.takePersistable(context, uri)
-        return executeMigration(SyncChannel.LOCAL, uri.toString())
-    }
-
     fun finishLocalSetup(confirmMerge: Boolean) {
         val uri = pendingTree ?: return
         val action = pendingAction
         pendingTree = null
         run {
+            if (action == "create" || action == "join") throw SyncException.Capability("目录写入已暂停")
             SafSyncAdapter.takePersistable(context, uri)
             val keys = SyncSpaceKeys(context)
             when (action) {
@@ -333,15 +256,14 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     // 换目录后旧单写者确认失效，须在自动同步区重新确认。
                     config.singleWriterAckFor = null
                     config.singleWriterAcknowledged = false
-                    "同步目录已更新。单写者降级确认已重置，请重新确认后再同步。"
+                    "同步目录已更新。目录写入继续暂停。"
                 }
-                "migrate" -> migrateToLocal(uri)
                 else -> null
             }
         }
     }
 
-    /** S3/WebDAV 创建/加入：先探测能力，能力不足须已确认单写者降级。 */
+    /** S3/WebDAV 创建/加入：先探测能力，能力不足禁止写入。 */
     fun setupObjectChannel(target: SyncChannel, create: Boolean, confirmMerge: Boolean) {
         run {
             val params = formState.toParams()
@@ -353,7 +275,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             withContext(Dispatchers.Main) {
                 testMessage = "连接测试：" + SyncChannels.describe(caps)
             }
-            SyncChannels.requireWritable(caps, ackChecked, target)
+            SyncChannels.requireWritable(caps)
             val keys = SyncSpaceKeys(context)
             val spaceId: String
             var recovery: String? = null
@@ -507,7 +429,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     "连接测试：" + SyncChannels.describe(caps) +
                         if (caps.supportsMultiDeviceWrite()) ""
                         else "。能力不足：${SyncChannels.describeMissing(caps)}，" +
-                            "需确认单写者降级才能推送。"
+                            "禁止写入。"
                 }
             }
             withContext(Dispatchers.Main) { testMessage = result }
@@ -553,7 +475,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 if (meta.spaceId != spaceId) {
                     throw SyncException.Permanent(
                         "新位置已有其他同步空间，拒绝保存；" +
-                            "换渠道请用渠道迁移"
+                            "暂不支持跨渠道迁移"
                     )
                 }
             }
@@ -566,7 +488,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 formState.clearSecrets()
                 testMessage = "已保存。连接测试：" + SyncChannels.describe(caps)
             }
-            "渠道配置已保存。位置变更后单写者确认可能已失效，同步前会再次探测。"
+            "渠道配置已保存，同步前会再次探测。"
         }
     }
 
@@ -583,13 +505,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             spaceId, config.treeUri
         )
         val caps = SyncChannels.probe(currentChannel, adapter)
-        SyncChannels.requireWritable(
-            caps,
-            SyncChannels.isSingleWriterAcknowledged(
-                config, currentChannel, params
-            ),
-            currentChannel
-        )
+        SyncChannels.requireWritable(caps)
         val keys = SyncSpaceKeys(context)
         return Triple(
             adapter, keys.loadDataKey(spaceId),
@@ -639,7 +555,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     finishLocalSetup(confirm)
                 }
                 "reselect" -> finishLocalSetup(confirmMerge = false)
-                "migrate" -> migrateConfirm = true
             }
         }
     }
@@ -661,9 +576,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             ) {
                 Text(
                     tr(
-                        "实验同步：本地目录 / 自建服务器 / S3 / WebDAV 四渠道，数据加密后写入所选渠道。加密尚未经过独立安全审查，请勿用真实重要日记测试；未开启时应用完全离线。",
-                        "實驗同步：本機目錄 / 自建伺服器 / S3 / WebDAV 四渠道，資料加密後寫入所選渠道。加密尚未經過獨立安全審查，請勿用真實重要日記測試；未開啟時應用完全離線。",
-                        "Experimental sync over local folder / self-hosted server / S3 / WebDAV. Encryption has not had an independent security review; do not test with important real diaries. Off means fully offline."
+                        "同步默认关闭。请只使用合成数据测试，加密尚未通过独立审查。连接测试会访问所选服务，并可能写入、清理随机探针。",
+                        "同步預設關閉。請只使用合成資料測試，加密尚未通過獨立審查。連線測試會存取所選服務，並可能寫入、清理隨機探針。",
+                        "Off by default. Synthetic data only. Encryption awaits independent review. Connection tests contact your service and may write and remove random probes."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -744,7 +659,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 }
                 if (!joined) {
                     SyncGroup(tr("选择渠道", "選擇渠道", "Choose channel")) {
-                        SyncChannel.entries.forEach { option ->
+                        listOf(SyncChannel.SERVER, SyncChannel.S3, SyncChannel.WEBDAV).forEach { option ->
                             ChannelChoiceRow(
                                 name = channelName(option),
                                 subtitle = channelSubtitle(option),
@@ -761,9 +676,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             " · " + channelName(channel)
                     ) {
                         ChannelForm(channel, formState, enabled = !busy)
-                        if (channel != SyncChannel.SERVER) {
-                            AckRow(ackChecked, !busy) { ackChecked = it }
-                        }
                         if (channel != SyncChannel.LOCAL) {
                             SyncRow(
                                 tr("连接测试", "連線測試", "Test connection"),
@@ -788,26 +700,13 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     SyncGroup(tr("同步空间", "同步空間", "Sync space")) {
                         when (channel) {
-                            SyncChannel.LOCAL -> {
-                                SyncRow(
-                                    tr("创建同步空间", "建立同步空間", "Create sync space"),
-                                    if (ackChecked) {
-                                        tr("选择目录并生成恢复密钥", "選擇目錄並產生恢復金鑰", "Choose a folder and generate a recovery key")
-                                    } else {
-                                        tr("请先确认上方单写者降级", "請先確認上方單寫者降級", "Confirm single-writer mode above first")
-                                    },
-                                    enabled = !busy && ackChecked
-                                ) {
-                                    pendingAction = "create"
-                                    treePicker.launch(null)
-                                }
-                                SyncRow(
-                                    tr("加入已有空间", "加入已有空間", "Join existing space"),
-                                    tr("填写空间 ID 与恢复密钥", "填寫空間 ID 與恢復金鑰", "Enter space ID and recovery key"),
-                                    enabled = !busy && ackChecked
-                                ) { joinOpen = true }
-                            }
-                            SyncChannel.S3, SyncChannel.WEBDAV -> {
+                            SyncChannel.LOCAL -> Unit
+                            SyncChannel.WEBDAV -> Text(
+                                tr("仅支持连接测试。未确认原子写入，暂不开放同步。", "僅支援連線測試。未確認原子寫入，暫不開放同步。", "Connection test only. Atomic writes are unverified."),
+                                modifier = Modifier.padding(14.dp),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            SyncChannel.S3 -> {
                                 SyncRow(
                                     tr("创建同步空间", "建立同步空間", "Create sync space"),
                                     tr(
@@ -986,39 +885,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             SyncScheduler.updatePeriodic(context)
                             revision++
                         }
-                        val params = SyncChannelParams.fromConfig(config)
-                        SyncRow(
-                            tr("单写者降级确认", "單寫者降級確認", "Single-writer acknowledgement"),
-                            when (currentChannel) {
-                                SyncChannel.SERVER -> tr(
-                                    "自建服务器支持多设备写入，无需降级；此开关不影响服务端渠道。",
-                                    "自建伺服器支援多裝置寫入，無需降級；此開關不影響伺服器渠道。",
-                                    "The server supports multi-device writes; this does not affect it."
-                                )
-                                SyncChannel.LOCAL -> tr(
-                                    "本地目录无法保证多设备同时写入安全。确认同一时间只有一台设备写入、其他设备等目录同步完成后再写。",
-                                    "本機目錄無法保證多裝置同時寫入安全。確認同一時間只有一台裝置寫入、其他裝置等目錄同步完成後再寫。",
-                                    "Local folders cannot guarantee safe simultaneous writes. Confirm only one device writes at a time."
-                                )
-                                else -> tr(
-                                    "每次同步前都会实测渠道能力；能力不足时，只有确认单写者降级（同一时间只有一台设备写入）才允许推送。换端点/桶/前缀后确认自动失效。",
-                                    "每次同步前都會實測渠道能力；能力不足時，只有確認單寫者降級（同一時間只有一台裝置寫入）才允許推送。換端點/桶/前綴後確認自動失效。",
-                                    "Capabilities are probed before every session; if insufficient, pushing requires this acknowledgement. Changing location resets it."
-                                )
-                            },
-                            checked = SyncChannels.isSingleWriterAcknowledged(
-                                config, currentChannel, params
-                            ),
-                            enabled = !busy
-                        ) {
-                            val now = SyncChannels.isSingleWriterAcknowledged(
-                                config, currentChannel, params
-                            )
-                            SyncChannels.setSingleWriterAcknowledged(
-                                config, currentChannel, params, !now
-                            )
-                            revision++
-                        }
                     }
                     SyncGroup(tr("渠道设置", "渠道設定", "Channel settings")) {
                         SyncRow(
@@ -1172,87 +1038,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             enabled = !busy
                         ) { rotateConfirm = true }
                     }
-                    SyncGroup(tr("渠道迁移", "渠道遷移", "Channel migration")) {
-                        SyncRow(
-                            tr("迁移到其他渠道", "遷移到其他渠道", "Migrate to another channel"),
-                            tr(
-                                "暂停旧渠道、复制全部加密对象到新渠道并校验、切换；旧数据保留不删，不整库覆盖。",
-                                "暫停舊渠道、複製全部加密物件到新渠道並驗證、切換；舊資料保留不刪，不整庫覆蓋。",
-                                "Pause, copy all encrypted objects with verification, switch. Old data is kept."
-                            ),
-                            enabled = !busy
-                        ) { migrateOpen = !migrateOpen }
-                        if (migrateOpen) {
-                            val target = SyncChannel.fromId(migrateTarget)
-                            listOf(
-                                SyncChannel.LOCAL,
-                                SyncChannel.S3,
-                                SyncChannel.WEBDAV
-                            ).forEach { option ->
-                                ChannelChoiceRow(
-                                    name = channelName(option),
-                                    subtitle = if (option == currentChannel) {
-                                        tr("当前渠道", "目前渠道", "Current channel")
-                                    } else {
-                                        channelSubtitle(option)
-                                    },
-                                    selected = target == option,
-                                    enabled = !busy && option != currentChannel
-                                ) {
-                                    migrateTarget = option.id
-                                    testMessage = null
-                                }
-                            }
-                            ChannelChoiceRow(
-                                name = channelName(SyncChannel.SERVER),
-                                subtitle = tr(
-                                    "暂不支持迁入：服务端空间 ID 由服务端分配，与现有空间不一致",
-                                    "暫不支援遷入：伺服器空間 ID 由伺服器分配，與現有空間不一致",
-                                    "Not supported: server space IDs are server-assigned"
-                                ),
-                                selected = false,
-                                enabled = false
-                            ) {}
-                            if (target != currentChannel) {
-                                ChannelForm(target, formState, enabled = !busy)
-                                AckRow(ackChecked, !busy) { ackChecked = it }
-                                if (target != SyncChannel.LOCAL) {
-                                    SyncRow(
-                                        tr("连接测试", "連線測試", "Test connection"),
-                                        null,
-                                        enabled = !busy
-                                    ) { testConnection(target) }
-                                }
-                                testMessage?.let { text ->
-                                    Text(
-                                        text,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant,
-                                        modifier = Modifier.padding(
-                                            horizontal = 14.dp, vertical = 8.dp
-                                        )
-                                    )
-                                }
-                                SyncRow(
-                                    tr("开始迁移", "開始遷移", "Start migration"),
-                                    tr(
-                                        "迁移前请确保其他设备暂停写入本空间",
-                                        "遷移前請確保其他裝置暫停寫入本空間",
-                                        "Make sure other devices stop writing first"
-                                    ),
-                                    enabled = !busy &&
-                                        (target != SyncChannel.LOCAL || ackChecked)
-                                ) {
-                                    if (target == SyncChannel.LOCAL) {
-                                        pendingAction = "migrate"
-                                        treePicker.launch(null)
-                                    } else {
-                                        migrateConfirm = true
-                                    }
-                                }
-                            }
-                        }
-                    }
                     SyncGroup(tr("密钥与空间", "金鑰與空間", "Key & space")) {
                         SyncRow(
                             tr("同步空间 ID", "同步空間 ID", "Sync space ID"),
@@ -1300,7 +1085,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         conflicts.forEach { conflict ->
                             ConflictBlock(conflict, busy) { payload ->
                                 run {
-                                    store.resolveSyncConflict(conflict.entityId, payload)
+                                    store.resolveSyncConflict(conflict.entityId, payload, conflict)
                                     "冲突已解决，解决结果将同步到其他设备。"
                                 }
                             }
@@ -1391,41 +1176,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     pendingSetup?.invoke(false)
                     pendingSetup = null
                 }) { Text(tr("仅空白加入", "僅空白加入", "Join only if empty")) }
-            }
-        )
-    }
-    if (migrateConfirm) {
-        val target = SyncChannel.fromId(migrateTarget)
-        PaperDialog(
-            onDismissRequest = {
-                migrateConfirm = false
-                pendingTree = null
-            },
-            title = { Text(tr("确认渠道迁移？", "確認渠道遷移？", "Confirm migration?")) },
-            text = {
-                Text(
-                    tr(
-                        "将暂停当前渠道（${channelName(currentChannel)}）调度，把全部加密对象复制到${channelName(target)}并逐个校验，校验通过才切换。旧渠道数据保留不删；目标已有同名不同内容对象时会中止且不覆盖。迁移期间请勿在其他设备写入本空间。",
-                        "將暫停目前渠道（${channelName(currentChannel)}）排程，把全部加密物件複製到${channelName(target)}並逐個驗證，驗證通過才切換。舊渠道資料保留不刪；目標已有同名不同內容物件時會中止且不覆蓋。遷移期間請勿在其他裝置寫入本空間。",
-                        "Pause the current channel, copy all encrypted objects with per-object verification, then switch. Old data is kept; conflicting target objects abort without overwriting."
-                    )
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    migrateConfirm = false
-                    if (target == SyncChannel.LOCAL) {
-                        finishLocalSetup(confirmMerge = false)
-                    } else {
-                        run { executeMigration(target, null) }
-                    }
-                }) { Text(tr("开始迁移", "開始遷移", "Migrate")) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    migrateConfirm = false
-                    pendingTree = null
-                }) { Text(tr("取消", "取消", "Cancel")) }
             }
         )
     }
@@ -1727,9 +1477,9 @@ private fun channelName(channel: SyncChannel): String = when (channel) {
 @Composable
 private fun channelSubtitle(channel: SyncChannel): String = when (channel) {
     SyncChannel.LOCAL -> tr(
-        "目录存放加密对象；仅单写者降级",
-        "目錄存放加密物件；僅單寫者降級",
-        "Encrypted objects in a folder; single-writer only"
+        "目录写入已暂停",
+        "目錄寫入已暫停",
+        "Folder writes paused"
     )
     SyncChannel.SERVER -> tr(
         "自部署同步服务；支持多设备写入",
@@ -1742,9 +1492,9 @@ private fun channelSubtitle(channel: SyncChannel): String = when (channel) {
         "S3-compatible storage; capabilities probed"
     )
     SyncChannel.WEBDAV -> tr(
-        "Nextcloud/坚果云等；能力靠连接测试实测",
-        "Nextcloud/堅果雲等；能力靠連線測試實測",
-        "Nextcloud/Jianguoyun etc.; capabilities probed"
+        "仅测试连接，暂停写入",
+        "僅測試連線，暫停寫入",
+        "Connection test only, writes paused"
     )
 }
 
@@ -1781,36 +1531,6 @@ private fun ChannelChoiceRow(
                     color = colors.onSurfaceVariant
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun AckRow(checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Checkbox(checked = checked, onCheckedChange = onChange, enabled = enabled)
-        Column(Modifier.weight(1f).padding(start = 4.dp)) {
-            Text(
-                tr(
-                    "确认单写者降级",
-                    "確認單寫者降級",
-                    "Confirm single-writer mode"
-                ),
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Text(
-                tr(
-                    "渠道能力不足以多设备同时写入时，确认同一时间只有一台设备写入本空间，其他设备等同步完成后再写。能力实测完整时此确认不生效。",
-                    "渠道能力不足以多裝置同時寫入時，確認同一時間只有一台裝置寫入本空間，其他裝置等同步完成後再寫。能力實測完整時此確認不生效。",
-                    "If the channel cannot support simultaneous writes, confirm only one device writes at a time."
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant
-            )
         }
     }
 }

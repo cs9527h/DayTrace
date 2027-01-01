@@ -31,8 +31,7 @@ import java.util.UUID
  *
  * 每次同步会话前必须 [SyncChannels.probe]：S3/WebDAV 实测能力、
  * 自建服务器核对版本/能力/会话、本地目录如实声明无多写能力；
- * 能力不足以多设备写入时，只有用户针对当前渠道配置明确确认
- * 单写者降级（指纹绑定，配置变更自动失效）才允许推送。
+ * 能力不足直接拒绝。无独占租约的渠道无法安全降级为单写者。
  */
 internal enum class SyncChannel(val id: String) {
     LOCAL("local"),
@@ -63,11 +62,7 @@ internal data class SyncChannelParams(
     val serverUsername: String = "",
     val serverDeviceName: String = "",
     val serverAllowInsecureHttp: Boolean = false,
-    // 高级（能力声明与网络）
-    val assumeConditionalWrite: Boolean = false,
-    val assumeConsistentList: Boolean = false,
-    val assumeAtomicWrite: Boolean = false,
-    val assumeRangeRead: Boolean = false,
+    // 网络参数
     val allowInsecureLocalhost: Boolean = false,
     val connectTimeoutMs: Int = 10_000,
     val readTimeoutMs: Int = 60_000,
@@ -86,10 +81,6 @@ internal data class SyncChannelParams(
         "serverUsername" to serverUsername,
         "serverDeviceName" to serverDeviceName,
         "serverAllowInsecureHttp" to serverAllowInsecureHttp.toString(),
-        "assumeConditionalWrite" to assumeConditionalWrite.toString(),
-        "assumeConsistentList" to assumeConsistentList.toString(),
-        "assumeAtomicWrite" to assumeAtomicWrite.toString(),
-        "assumeRangeRead" to assumeRangeRead.toString(),
         "allowInsecureLocalhost" to allowInsecureLocalhost.toString(),
         "connectTimeoutMs" to connectTimeoutMs.toString(),
         "readTimeoutMs" to readTimeoutMs.toString(),
@@ -97,8 +88,8 @@ internal data class SyncChannelParams(
     )
 
     /**
-     * 单写者降级确认指纹：绑定渠道与数据位置（不含凭据）。
-     * 换端点/桶/前缀/目录后指纹变化，旧确认失效须重新确认。
+     * 存储位置指纹，仅用于识别配置差异，不是写入凭据。
+     * 换端点/桶/前缀/目录后指纹变化。
      */
     fun fingerprint(channel: SyncChannel, spaceId: String?, treeUri: String?): String {
         val location = when (channel) {
@@ -131,12 +122,8 @@ internal data class SyncChannelParams(
                 serverBaseUrl = str("serverBaseUrl", defaults.serverBaseUrl),
                 serverUsername = str("serverUsername", defaults.serverUsername),
                 serverDeviceName = str("serverDeviceName", defaults.serverDeviceName),
-                serverAllowInsecureHttp = bool("serverAllowInsecureHttp"),
-                assumeConditionalWrite = false, // 第七阶段：已存人工声明一律忽略
-                assumeConsistentList = false, // 第七阶段：已存人工声明一律忽略
-                assumeAtomicWrite = false, // 第七阶段：已存人工声明一律忽略
-                assumeRangeRead = false, // 第七阶段：已存人工声明一律忽略
-                allowInsecureLocalhost = bool("allowInsecureLocalhost"),
+                serverAllowInsecureHttp = BuildConfig.DEBUG && bool("serverAllowInsecureHttp"),
+                allowInsecureLocalhost = BuildConfig.DEBUG && bool("allowInsecureLocalhost"),
                 connectTimeoutMs = int("connectTimeoutMs", defaults.connectTimeoutMs),
                 readTimeoutMs = int("readTimeoutMs", defaults.readTimeoutMs),
                 maxAttempts = int("maxAttempts", defaults.maxAttempts)
@@ -303,14 +290,7 @@ internal object SyncChannels {
                     ?.takeIf { it.isNotBlank() },
                 prefix = params.s3Prefix.trim(),
                 pathStyle = params.s3PathStyle,
-                allowInsecureLocalhost = params.allowInsecureLocalhost,
-                assumeConditionalWrite = false,
-                assumeConsistentList = false,
-                assumeRangeRead = false,
-                // S3 单对象原子可见为协议语义；用户显式声明更保守时
-                // 以界面高级参数为准（默认未勾选时仍按 S3 语义 true，
-                // 探测不证明原子性，见 S3SyncAdapter 文件头）。
-                assumeAtomicWrite = true,
+                allowInsecureLocalhost = BuildConfig.DEBUG && params.allowInsecureLocalhost,
                 connectTimeoutMs = params.connectTimeoutMs,
                 readTimeoutMs = params.readTimeoutMs,
                 maxAttempts = params.maxAttempts
@@ -324,11 +304,7 @@ internal object SyncChannels {
                     ?.takeIf { it.isNotEmpty() }
                     ?: throw SyncException.Permanent("尚未保存 WebDAV 密码/应用密码"),
                 prefix = params.davPrefix.trim(),
-                allowInsecureLocalhost = params.allowInsecureLocalhost,
-                assumeConditionalWrite = false,
-                assumeConsistentList = false,
-                assumeAtomicWrite = false,
-                assumeRangeRead = false,
+                allowInsecureLocalhost = BuildConfig.DEBUG && params.allowInsecureLocalhost,
                 connectTimeoutMs = params.connectTimeoutMs,
                 readTimeoutMs = params.readTimeoutMs,
                 maxAttempts = params.maxAttempts
@@ -368,33 +344,11 @@ internal object SyncChannels {
             SyncChannel.LOCAL -> adapter.capabilities
         }
 
-    /** 能力不足且未确认单写者降级时抛 Capability，明确说明缺什么。 */
-    fun requireWritable(caps: Capabilities, singleWriterAcknowledged: Boolean) =
-        requireWritable(caps, singleWriterAcknowledged, SyncChannel.LOCAL)
-
-    /**
-     * 第七阶段门禁：网络渠道（S3/WebDAV/自建）能力不足时单写者确认
-     * 无法约束其他设备，一律拒绝推送（只读拉取/恢复）；仅本地目录
-     * 保留指纹绑定的单写者降级。每次会话重新探测，能力退化即暂停。
-     */
-    fun requireWritable(
-        caps: Capabilities,
-        singleWriterAcknowledged: Boolean,
-        channel: SyncChannel
-    ) {
-        if (caps.supportsMultiDeviceWrite()) return
-        if (channel == SyncChannel.LOCAL && singleWriterAcknowledged) return
-        if (channel != SyncChannel.LOCAL) throw SyncException.Capability(
-            "当前渠道能力不足（" + describeMissing(caps) +
-                "），且无法约束其他设备写入，已暂停推送（仅可只读恢复）。" +
-                "请更换支持条件写的存储或改用自建服务器"
-        )
-        throw SyncException.Capability(
-            "当前渠道能力不足以支撑多设备同时写入（" +
-                describeMissing(caps) +
-                "）。请在同步设置中明确确认单写者降级" +
-                "（同一时间只有一台设备写入）后再同步"
-        )
+    /** 历史单写者确认与手动能力声明不再授权写入。 */
+    fun requireWritable(caps: Capabilities) {
+        if (!caps.supportsMultiDeviceWrite()) {
+            throw SyncException.Capability("已暂停写入。当前渠道" + describeMissing(caps))
+        }
     }
 
     fun describeMissing(caps: Capabilities): String {
@@ -412,37 +366,11 @@ internal object SyncChannels {
             " 原子写=${yesNo(caps.atomicWrite)}" +
             " Range=${yesNo(caps.rangeRead)}" +
             if (caps.supportsMultiDeviceWrite()) "（可多设备写入）"
-            else "（仅单写者降级）"
+            else "（暂停写入）"
 
     private fun yesNo(value: Boolean): String = if (value) "是" else "否"
 
-    /** 当前配置是否已确认单写者降级（含旧版本地目录确认迁移）。 */
-    fun isSingleWriterAcknowledged(
-        config: SyncExperimentConfig,
-        channel: SyncChannel,
-        params: SyncChannelParams
-    ): Boolean {
-        val fingerprint = params.fingerprint(channel, config.spaceId, config.treeUri)
-        if (config.singleWriterAckFor == fingerprint) return true
-        // 旧版只有布尔确认且渠道为本地目录：视为已确认当前目录。
-        return channel == SyncChannel.LOCAL && config.singleWriterAcknowledged
-    }
 
-    fun setSingleWriterAcknowledged(
-        config: SyncExperimentConfig,
-        channel: SyncChannel,
-        params: SyncChannelParams,
-        acknowledged: Boolean
-    ) {
-        config.singleWriterAckFor = if (acknowledged) {
-            params.fingerprint(channel, config.spaceId, config.treeUri)
-        } else {
-            null
-        }
-        if (channel == SyncChannel.LOCAL) {
-            config.singleWriterAcknowledged = acknowledged
-        }
-    }
 }
 
 /**
@@ -471,6 +399,8 @@ internal object SyncDeviceOperations {
                         "如需恢复请以新设备身份重新加入"
                 )
             }
+            if (existing.publicKeyBase64 != SyncKeyLifecycle.encodePublicKey(keys.deviceKeyPair(spaceId).public))
+                throw SyncException.Integrity("本机设备公钥与已登记身份不一致")
             return existing
         }
         val keyPair = keys.deviceKeyPair(spaceId)
@@ -511,14 +441,34 @@ internal object SyncDeviceOperations {
         deviceId: String,
         keys: SyncSpaceKeys
     ): ByteArray? {
+        val localEpoch = keys.keyEpoch(spaceId)
         val manifest = SyncKeyLifecycle.readManifest(adapter, spaceId)
-            ?: return null
-        if (manifest.epoch <= keys.keyEpoch(spaceId)) return null
+        if (manifest == null && localEpoch == 1L) return null
+        if (manifest == null || manifest.epoch < localEpoch)
+            throw SyncException.Integrity("密钥世代清单缺失或回退")
+        val local = keys.loadDataKey(spaceId)
+        try {
+            if (manifest.fingerprint == SyncCrypto.spaceFingerprint(local, spaceId)) {
+                // 恢复密钥加入已轮换空间，或上次中断在写入世代之前。
+                if (manifest.epoch > localEpoch) keys.adoptFetchedKey(spaceId, manifest.epoch, local)
+                return null
+            }
+            if (manifest.epoch != localEpoch + 1L || deviceId !in manifest.deviceIds)
+                throw SyncException.Permanent("本机未获本次轮换授权或缺少过渡世代")
+            SyncKeyLifecycle.verifyRotation(adapter, manifest, local)
+        } finally {
+            SyncCrypto.wipe(local)
+        }
         val keyPair = keys.deviceKeyPair(spaceId)
         val (epoch, newKey) = SyncKeyLifecycle.fetchDataKey(
             adapter, spaceId, deviceId, keyPair.private
         )
         try {
+            if (epoch != manifest.epoch || SyncCrypto.spaceFingerprint(newKey, spaceId) != manifest.fingerprint)
+                throw SyncException.Integrity("轮换期间清单发生变化")
+            val registered = SyncKeyLifecycle.requireDeviceActive(adapter, spaceId, deviceId, newKey)
+            if (registered?.publicKeyBase64 != SyncKeyLifecycle.encodePublicKey(keyPair.public) ||
+                registered.keyEpoch != epoch) throw SyncException.Integrity("登记身份与设备密钥不匹配")
             keys.adoptFetchedKey(spaceId, epoch, newKey)
             return newKey.copyOf()
         } finally {
@@ -550,12 +500,15 @@ internal object SyncDeviceOperations {
         val previousKey = keys.loadPreviousDataKey(spaceId)
         var newKey: ByteArray? = null
         try {
+            adapter.capabilities.requireMultiDeviceWrite()
+            val pending = if (keys.rotationInProgress(spaceId)) keys.beginRotation(spaceId) else null
+            newKey = pending?.second
             ensureRegistered(
                 adapter, spaceId, deviceId, keys, currentKey,
-                keys.keyEpoch(spaceId), previousKey
+                keys.keyEpoch(spaceId), newKey ?: previousKey
             )
             val registrations = listRegistrations(
-                adapter, spaceId, currentKey, previousKey
+                adapter, spaceId, currentKey, newKey ?: previousKey
             )
             val active = registrations.filter { !it.revoked }
             val revokedIds = registrations.filter { it.revoked }
@@ -563,10 +516,10 @@ internal object SyncDeviceOperations {
             check(active.any { it.deviceId == deviceId }) {
                 "本机不在活跃设备列表中，拒绝轮换"
             }
-            val (newEpoch, generated) = keys.beginRotation(spaceId)
+            val (newEpoch, generated) = pending ?: keys.beginRotation(spaceId)
             newKey = generated
             SyncKeyLifecycle.publishRotation(
-                adapter, spaceId, active, revokedIds, generated, newEpoch
+                adapter, spaceId, active, revokedIds, generated, newEpoch, currentKey
             )
             keys.commitRotation(spaceId)
             val recovery = SyncCrypto.encodeRecoveryKey(generated)
@@ -575,7 +528,7 @@ internal object SyncDeviceOperations {
             try {
                 val engine = SyncEngine(
                     replica = replica,
-                    requireMultiDeviceSafety = false,
+                    requireMultiDeviceSafety = true,
                     expectedSpaceId = spaceId,
                     dataKey = generated,
                     previousDataKey = currentKey,

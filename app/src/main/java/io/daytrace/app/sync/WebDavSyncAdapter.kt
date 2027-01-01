@@ -9,7 +9,7 @@ import org.w3c.dom.Element
 
 /**
  * WebDAV 同步适配器（Nextcloud / 坚果云 / Apache mod_dav 等）。
- * 纯 Kotlin + HttpURLConnection，无新依赖，兼容 API 26。
+ * 纯 Kotlin + OkHttp，无新依赖，兼容 API 26。
  *
  * 验证程度（如实标注）：仅通过本地 Python mock（PROPFIND/PUT/GET/HEAD/
  * DELETE/MKCOL/MOVE/PROPPATCH/条件头子集）验证；Nextcloud / 坚果云等
@@ -31,12 +31,8 @@ import org.w3c.dom.Element
  *
  * 能力声明保守：条件写默认不声明。[probeCapabilities] 实测
  * If-None-Match 创建、If-Match 更新、MOVE Overwrite:F 创建三条路径；
- * 创建可用 If-None-Match 或 MOVE 任一实现，但更新必须 If-Match
- * 错误 etag 被拒且正确 etag 被立即接受，才声明
- * conditionalWrite=true，否则引擎拒绝多设备写入、降级单写
- * （先查后写，存在竞态窗口）。Apache mod_dav 写入后约 1 秒内发
- * 弱 ETag，If-Match 强比较永不匹配、立即 CAS 必 412，故对它如实
- * 判条件写不足、拒绝多写，不等待 etag 变强冒充可用。
+ * 创建可用 If-None-Match 或 MOVE 任一实现，但更新必须有 If-Match
+ * 才声明 conditionalWrite=true。无法证明原子可见性，不放行会话写入。
  *
  * 凭据只出现在 Authorization 头中，不入日志与异常；配置 toString 脱敏。
  */
@@ -53,14 +49,6 @@ data class WebDavConfig(
      * 对远程主机无效，生产配置不要打开。
      */
     val allowInsecureLocalhost: Boolean = false,
-    /** 用户已确认该服务支持条件写时显式声明，跳过探测结论。 */
-    val assumeConditionalWrite: Boolean = false,
-    /** 用户已确认该服务列举强一致时显式声明。 */
-    val assumeConsistentList: Boolean = false,
-    /** 用户已确认单对象写入原子可见时显式声明（探测无法证明）。 */
-    val assumeAtomicWrite: Boolean = false,
-    /** 用户已确认该服务支持 Range 读取时显式声明。 */
-    val assumeRangeRead: Boolean = false,
     val connectTimeoutMs: Int = 10_000,
     val readTimeoutMs: Int = 60_000,
     val maxAttempts: Int = 4,
@@ -79,8 +67,8 @@ data class WebDavConfig(
             " password=${maskCredential(password)}, prefix=$prefix)"
 }
 
-/** 条件创建策略，由探测决定；探测前用条件头 + 先查后写兜底。 */
-private enum class DavCreateStrategy { IF_NONE_MATCH, MOVE_OVERWRITE, HEAD_CHECK }
+/** 条件创建策略，由探测决定；没有先查后写降级。 */
+private enum class DavCreateStrategy { IF_NONE_MATCH, MOVE_OVERWRITE }
 
 /**
  * WebDAV 适配器。所有方法同步阻塞，调用方放后台线程。
@@ -117,24 +105,27 @@ class WebDavSyncAdapter(
     private var createStrategy: DavCreateStrategy = DavCreateStrategy.IF_NONE_MATCH
 
     /**
-     * 当前能力声明。初始保守（或配置 assume*），[probeCapabilities]
+     * 当前能力声明。初始保守，[probeCapabilities]
      * 实测后更新。不满足多写条件时引擎拒绝多设备写入、降级单写。
      */
     @Volatile
     override var capabilities: Capabilities = Capabilities(
-        conditionalWrite = false, // assume* 已废弃：能力只能实测
+        conditionalWrite = false,
         consistentList = false,
-        atomicWrite = false, // WebDAV 原子写不可探测证明，不声明
+        atomicWrite = false,
         rangeRead = false,
-        maxObjectBytes = Int.MAX_VALUE.toLong()
+        maxObjectBytes = maxBufferedObjectBytes
     )
         private set
 
+    @Volatile private var blocked = false
+    private fun checkWriter() {
+        if (blocked) throw SyncException.Capability("未通过写入探测，已暂停")
+    }
+
     override fun putIfAbsent(key: String, bytes: ByteArray): Boolean {
+        checkWriter()
         validateSyncKey(key)
-        if (!capabilities.conditionalWrite || createStrategy == DavCreateStrategy.HEAD_CHECK) {
-            if (head(key) != null) return false
-        }
         val status = createObjectRaw(key, bytes)
         return status != STATUS_PRECONDITION_FAILED
     }
@@ -220,6 +211,7 @@ class WebDavSyncAdapter(
     // listPage 用接口默认实现（基于 list 切片）：WebDAV 无原生游标分页。
 
     override fun delete(key: String): Boolean {
+        checkWriter()
         validateSyncKey(key)
         val result = execute("WebDAV DELETE", "DELETE", key)
         if (result.status == 404) return false
@@ -228,6 +220,7 @@ class WebDavSyncAdapter(
     }
 
     override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? {
+        checkWriter()
         validateSyncKey(key)
         val newSha = sha256Hex(bytes)
         val current = try {
@@ -244,13 +237,10 @@ class WebDavSyncAdapter(
                 newSha
             }
         }
-        val matchesExpected = expectedEtag != null &&
-            (expectedEtag == current.sha256 || expectedEtag == current.serverEtag ||
-                (current.sha256 == null && expectedEtag == get(key)?.etag))
-        if (!matchesExpected) {
-            val currentSha = current.sha256 ?: get(key)?.etag
+        val currentSha = get(key)?.etag
+        if (expectedEtag == null || (expectedEtag != currentSha && expectedEtag != current.serverEtag))
             return if (currentSha == newSha) newSha else null
-        }
+        if (current.serverEtag == null) throw SyncException.Capability("WebDAV 条件更新缺少强 ETag")
         val status = putObjectRaw(key, bytes, ifMatchEtag = current.serverEtag)
         return if (status == STATUS_PRECONDITION_FAILED) {
             if (get(key)?.etag == newSha) newSha else null
@@ -265,10 +255,15 @@ class WebDavSyncAdapter(
      * Range、死属性与写后立即可见。探针对象最后清理。
      *
      * 凭据错误抛 [SyncException.Permanent]、网络不通抛
-     * [SyncException.Transient]（能力声明保持不变）；只有服务端明确
-     * 的协议行为才把对应能力记为 false。assume* 声明不被探测降级。
+     * [SyncException.Transient]（撤销写入能力）；只有服务端明确
+     * 的协议行为才把对应能力记为 false。
      */
+    @Synchronized
     fun probeCapabilities(): Capabilities {
+        blocked = true
+        capabilities = Capabilities(false, false, false, maxObjectBytes = maxBufferedObjectBytes)
+        var owned = false
+        var tempOwned = false
         val options = execute("WebDAV OPTIONS", "OPTIONS", logicalKey = "", collection = true)
         ensureSuccess("WebDAV OPTIONS", options)
         val probeKey = ".daytrace-probe/" + UUID.randomUUID().toString()
@@ -285,6 +280,7 @@ class WebDavSyncAdapter(
             if (created == STATUS_PRECONDITION_FAILED) {
                 throw SyncException.Transient("WebDAV 探针键冲突，请重试探测")
             }
+            owned = true
             // If-None-Match 创建：第二次必须被拒且不覆盖。
             val second = putObjectRaw(
                 probeKey, "daytrace-probe-overwrite".toByteArray(StandardCharsets.UTF_8),
@@ -297,36 +293,21 @@ class WebDavSyncAdapter(
             // 探针对象，故以 MOVE 前的实际内容为基准比对，不能假设仍是
             // first，否则会把可用的 MOVE 策略误判为不可用。
             val beforeMove = get(probeKey)?.bytes
-            putObjectRaw(tempKey, "daytrace-probe-temp".toByteArray(StandardCharsets.UTF_8))
+            if (putObjectRaw(tempKey, "daytrace-probe-temp".toByteArray(), ifNoneMatch = true) == STATUS_PRECONDITION_FAILED)
+                throw SyncException.Capability("WebDAV 临时探针冲突")
+            tempOwned = true
             val moveStatus = moveObjectRaw(tempKey, probeKey, overwrite = false)
             moveOk = moveStatus == STATUS_PRECONDITION_FAILED &&
                 beforeMove != null &&
                 get(probeKey)?.bytes?.contentEquals(beforeMove) == true
-            // If-Match 更新：错误 ETag 必须被拒，且正确 ETag 必须被
-            // 立即接受。只验前者会误判：mod_dav 弱 ETag 期间正确
-            // etag 也 412，索引刚写完就 CAS 必然假冲突，这类服务
-            // 条件写不可靠，须判不足并拒绝多写（安全方向）。
-            val wrongMatch = putObjectRaw(
-                probeKey, "daytrace-probe-v2".toByteArray(StandardCharsets.UTF_8),
-                ifMatchEtag = "daytrace-probe-wrong-etag"
-            )
-            val serverEtag = try {
-                propfindEntry(probeKey)
-            } catch (_: SyncException.Capability) {
-                headEntry(probeKey)
-            }?.serverEtag
-            val correctMatch = if (serverEtag != null) {
-                putObjectRaw(
-                    probeKey,
-                    "daytrace-probe-v2".toByteArray(StandardCharsets.UTF_8),
-                    ifMatchEtag = serverEtag
-                )
-            } else {
-                null
+            val previous = normalizeEtag(execute("WebDAV HEAD", "HEAD", probeKey).header("etag"))
+            if (previous != null) {
+                val next = "daytrace-probe-v2".toByteArray()
+                val changed = putObjectRaw(probeKey, next, ifMatchEtag = previous)
+                val stale = putObjectRaw(probeKey, first, ifMatchEtag = previous)
+                ifMatchOk = changed in 200..299 && stale == STATUS_PRECONDITION_FAILED &&
+                    get(probeKey)?.bytes?.contentEquals(next) == true
             }
-            ifMatchOk = wrongMatch == STATUS_PRECONDITION_FAILED &&
-                correctMatch != null &&
-                correctMatch != STATUS_PRECONDITION_FAILED
             // Range 与写后立即可见。
             val rangeResult = execute(
                 "WebDAV GET(range)", "GET", probeKey,
@@ -341,31 +322,18 @@ class WebDavSyncAdapter(
                 deadPropsSupported = true
             }
         } finally {
-            try {
-                execute("WebDAV DELETE(probe)", "DELETE", probeKey)
-            } catch (_: Exception) {
-                // 清理失败不掩盖探测结论。
-            }
-            try {
-                execute("WebDAV DELETE(probe)", "DELETE", tempKey)
-            } catch (_: Exception) {
-                // 同上。
+            for (key in listOfNotNull(probeKey.takeIf { owned }, tempKey.takeIf { tempOwned })) {
+                val result = execute("WebDAV DELETE(probe)", "DELETE", key)
+                if (result.status != 404) ensureSuccess("WebDAV DELETE(probe)", result)
             }
         }
-        createStrategy = when {
-            ifNoneMatchOk -> DavCreateStrategy.IF_NONE_MATCH
-            moveOk -> DavCreateStrategy.MOVE_OVERWRITE
-            else -> DavCreateStrategy.HEAD_CHECK
-        }
+        createStrategy = if (ifNoneMatchOk) DavCreateStrategy.IF_NONE_MATCH else DavCreateStrategy.MOVE_OVERWRITE
         capabilities = capabilities.copy(
-            conditionalWrite =
-                ((ifNoneMatchOk || moveOk) && ifMatchOk),
+            conditionalWrite = (ifNoneMatchOk || moveOk) && ifMatchOk,
             consistentList = listVisible,
-            rangeRead = rangeOk,
-            // 原子写以 MOVE 不覆盖重命名实测为准（临时对象+rename 路径），
-            // 不再接受人工声明；PUT 直写撕裂由索引校验链检测并重试。
-            atomicWrite = moveOk
+            rangeRead = rangeOk
         )
+        blocked = !capabilities.conditionalWrite || !listVisible
         return capabilities
     }
 
@@ -395,7 +363,8 @@ class WebDavSyncAdapter(
         val dir = key.substringBeforeLast('/', "")
         val tempKey = (if (dir.isEmpty()) "" else "$dir/") +
             ".daytrace-tmp-" + UUID.randomUUID().toString()
-        putObjectRaw(tempKey, bytes)
+        if (putObjectRaw(tempKey, bytes, ifNoneMatch = true) == STATUS_PRECONDITION_FAILED)
+            throw SyncException.Capability("WebDAV 临时对象冲突")
         val status = moveObjectRaw(tempKey, key, overwrite = false)
         if (status == STATUS_PRECONDITION_FAILED) {
             try {

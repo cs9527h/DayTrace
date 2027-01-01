@@ -39,12 +39,6 @@ internal class ChannelFormState(initial: SyncChannelParams) {
     var serverBaseUrl by mutableStateOf(initial.serverBaseUrl)
     var serverUsername by mutableStateOf(initial.serverUsername)
     var serverDeviceName by mutableStateOf(initial.serverDeviceName)
-    var serverAllowInsecureHttp by mutableStateOf(initial.serverAllowInsecureHttp)
-    var assumeConditionalWrite by mutableStateOf(initial.assumeConditionalWrite)
-    var assumeConsistentList by mutableStateOf(initial.assumeConsistentList)
-    var assumeAtomicWrite by mutableStateOf(initial.assumeAtomicWrite)
-    var assumeRangeRead by mutableStateOf(initial.assumeRangeRead)
-    var allowInsecureLocalhost by mutableStateOf(initial.allowInsecureLocalhost)
     var connectTimeoutMs by mutableStateOf(initial.connectTimeoutMs.toString())
     var readTimeoutMs by mutableStateOf(initial.readTimeoutMs.toString())
     var maxAttempts by mutableStateOf(initial.maxAttempts.toString())
@@ -69,12 +63,8 @@ internal class ChannelFormState(initial: SyncChannelParams) {
         serverBaseUrl = serverBaseUrl.trim(),
         serverUsername = serverUsername.trim(),
         serverDeviceName = serverDeviceName.trim(),
-        serverAllowInsecureHttp = serverAllowInsecureHttp,
-        assumeConditionalWrite = assumeConditionalWrite,
-        assumeConsistentList = assumeConsistentList,
-        assumeAtomicWrite = assumeAtomicWrite,
-        assumeRangeRead = assumeRangeRead,
-        allowInsecureLocalhost = allowInsecureLocalhost,
+        serverAllowInsecureHttp = false,
+        allowInsecureLocalhost = false,
         connectTimeoutMs = connectTimeoutMs.toIntOrNull()?.coerceIn(1_000, 120_000)
             ?: 10_000,
         readTimeoutMs = readTimeoutMs.toIntOrNull()?.coerceIn(1_000, 600_000)
@@ -131,9 +121,9 @@ internal fun ChannelForm(
         when (channel) {
             SyncChannel.LOCAL -> Text(
                 tr(
-                    "选择一个本机目录存放加密后的同步对象，可配合网盘/Syncthing 在设备间搬运。目录无法保证多设备同时写入安全。",
-                    "選擇一個本機目錄存放加密後的同步物件，可配合網盤/Syncthing 在裝置間搬運。目錄無法保證多裝置同時寫入安全。",
-                    "Pick a local folder for encrypted sync objects. Folders cannot guarantee safe simultaneous multi-device writes."
+                    "本地目录不支持安全并发写入。请在设置中使用本地备份。",
+                    "本機目錄不支援安全並行寫入。請在設定中使用本機備份。",
+                    "Folders cannot guarantee safe concurrent writes. Use local backup in Settings."
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
@@ -263,36 +253,7 @@ internal fun ChannelForm(
                         tr("子目录前缀", "子目錄前綴", "Subfolder prefix"),
                         state.davPrefix, { state.davPrefix = it }, enabled
                     )
-                    SyncChannel.SERVER -> FormSwitch(
-                        tr(
-                            "允许明文 HTTP（仅局域网自测，令牌明文传输）",
-                            "允許明文 HTTP（僅區域網路自測，令牌明文傳輸）",
-                            "Allow plain HTTP (LAN testing only; token in clear)"
-                        ),
-                        state.serverAllowInsecureHttp,
-                        { state.serverAllowInsecureHttp = it }, enabled
-                    )
-                    SyncChannel.LOCAL -> Unit
-                }
-                if (channel == SyncChannel.S3 || channel == SyncChannel.WEBDAV) {
-                    Text(
-                        tr(
-                            "渠道能力只能由连接测试实测，无法人工声明绕过；能力不足时网络渠道暂停推送。",
-                            "渠道能力只能由連線測試實測，無法人工聲明繞過；能力不足時網路渠道暫停推送。",
-                            "Capabilities are probed only and cannot be claimed manually; insufficient channels pause pushing."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
-                    FormSwitch(
-                        tr(
-                            "允许 http://localhost（仅本地测试）",
-                            "允許 http://localhost（僅本機測試）",
-                            "Allow http://localhost (local testing only)"
-                        ),
-                        state.allowInsecureLocalhost,
-                        { state.allowInsecureLocalhost = it }, enabled
-                    )
+                    SyncChannel.SERVER, SyncChannel.LOCAL -> Unit
                 }
                 FormField(
                     tr("连接超时（毫秒）", "連線逾時（毫秒）", "Connect timeout (ms)"),
