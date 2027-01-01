@@ -128,6 +128,8 @@ internal fun SQLiteDatabase.hashes(): Map<String, String> =
 class Store internal constructor(context: Context) {
     internal val context = context.applicationContext as android.app.Application
     companion object {
+        // 所有句柄指向同一应用数据库。跨句柄的提交和缓存版本发布也需串行。
+        private val databaseLock = ReentrantLock()
         @Volatile private var instance: Store? = null
         @Synchronized fun get(context: Context): Store {
             val app = context.applicationContext
@@ -138,13 +140,19 @@ class Store internal constructor(context: Context) {
     internal val helper = Database(this.context)
     // ReentrantLock 而非协程 Mutex：同步引擎后端在普通线程同步落盘，
     // 必须与业务写入共用同一把锁串行化数据库访问。
-    internal val lock = ReentrantLock()
+    internal val lock get() = databaseLock
     internal val revision = MutableStateFlow(0L)
     private var initialized = false
     /** 是否已加入同步空间（首次打开时由 sync_meta 判定，加入后更新）。 */
     @Volatile internal var syncJoined: Boolean = false
     /** 最近一次已提交的同步状态缓存（lock 保护）；未加入时恒为 null。 */
+    private var cachedRevision: String? = null
     internal var lastSyncState: io.daytrace.app.sync.ReplicaState? = null
+        get() = field?.takeIf { cachedRevision == helper.writableDatabase.syncMeta("replica_revision") }
+        set(value) {
+            cachedRevision = helper.writableDatabase.syncMeta("replica_revision")
+            field = value
+        }
     /** 邮票标记（日期 ISO -> 稳定 ID），事务存储的内存镜像供界面同步读取。 */
     internal val stampsFlow = MutableStateFlow<Map<String, String>>(emptyMap())
 
@@ -230,6 +238,9 @@ class Store internal constructor(context: Context) {
                         marker(id).delete()
                     }
                     initialized = true
+                } else if (!syncJoined) {
+                    // 另一个句柄可能刚完成加入。此后每次业务提交都必须同步记账。
+                    syncJoined = db.syncMeta("space_id") != null
                 }
                 db.block()
             } finally {

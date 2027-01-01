@@ -69,8 +69,7 @@ fun appearancePayload(values: Map<String, String>): AppearancePayload =
 /**
  * 记录一次本地变更（载荷为 null 表示永久删除墓碑），无实际变化时返回
  * null 且不产生队列条目：主版本载荷与新载荷相等、或已是墓碑再删，
- * 都不重复入队。实体处于冲突中时恒记录（新向量覆盖全部分支，即以
- * 本次业务写入解决冲突），即使载荷与主版本相同。
+ * 都不重复入队。普通编辑、收藏、删除不得代替用户解决冲突。
  */
 fun recordLocalChange(
     replica: SyncReplica,
@@ -80,10 +79,12 @@ fun recordLocalChange(
     wallTimeEpochMilli: Long = System.currentTimeMillis()
 ): SyncChange? {
     val current = replica.record(entityId)
-    if (current != null && replica.conflict(entityId) == null &&
-        current.kind == kind && current.payload == payload
+    if (current != null && current.kind == kind && current.payload == payload
     ) {
         return null
+    }
+    if (replica.conflict(entityId) != null) {
+        throw SyncException.Permanent("请先在同步设置中确认该条目的冲突版本")
     }
     return if (payload == null) {
         replica.localDelete(entityId, kind, wallTimeEpochMilli)

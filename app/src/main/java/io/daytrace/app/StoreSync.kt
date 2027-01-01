@@ -473,6 +473,7 @@ private fun anchorCollectedRows(state: ReplicaState) =
  * 调用方必须已在事务内，且业务写入与本调用同事务提交。
  */
 internal fun SQLiteDatabase.writeReplicaState(state: ReplicaState, previous: ReplicaState?) {
+    putSyncMeta("replica_revision", UUID.randomUUID().toString())
     putSyncMeta("device_id", state.deviceId)
     putSyncMeta("space_id", state.boundSpaceId)
     putSyncMeta("pull_gen", state.pullCursorGeneration.toString())
@@ -827,12 +828,18 @@ private fun Store.syncBlobFile(hash: String): File = File(syncBlobDir(), hash)
  * 照片按哈希解析：已有 media 复用其 ID，否则用暂存 blob 物化新照片；
  * blob 缺失抛完整性失败整事务回滚。返回待删 pending 标记的照片 ID。
  */
-internal fun SQLiteDatabase.materializeBusiness(store: Store, state: ReplicaState): List<String> {
+internal fun SQLiteDatabase.materializeBusiness(
+    store: Store, state: ReplicaState, previous: ReplicaState
+): List<String> {
     val markers = mutableListOf<String>()
     val appearanceSync = syncMeta("appearance_sync") == "1"
     for (record in state.entities.values) {
+        // 上传日志和 ACK 不涉及正文，不能对每一笔元数据重写全部日记。
+        if (record == previous.entities[record.entityId]) continue
         when (record.kind) {
             EntityKind.ENTRY -> {
+                // 删除也必须验证实体 ID，保留的 draft 槽永不属于同步协议。
+                checkId(record.entityId)
                 if (record.isTombstone) {
                     delete("records", "slot=?", arrayOf(record.entityId))
                 } else {
@@ -873,6 +880,11 @@ internal fun SQLiteDatabase.materializeBusiness(store: Store, state: ReplicaStat
                 }
             }
             EntityKind.STAMP -> {
+                val date = stampDateOrNull(record.entityId)
+                if (date == null || (!record.isTombstone &&
+                    (record.payload as StampPayload).dateIso != date.toString())) {
+                    throw SyncException.Integrity("邮票日期与实体不一致")
+                }
                 if (record.isTombstone) {
                     delete("stamps", "day=?", arrayOf(record.entityId))
                 } else {
@@ -885,6 +897,8 @@ internal fun SQLiteDatabase.materializeBusiness(store: Store, state: ReplicaStat
                 }
             }
             EntityKind.APPEARANCE -> {
+                if (record.entityId != SyncReplica.APPEARANCE_ENTITY_ID)
+                    throw SyncException.Integrity("未知外观实体")
                 if (!appearanceSync) continue
                 val desired = if (record.isTombstone) emptyMap()
                     else Appearance.explicitValues((record.payload as AppearancePayload).values)
@@ -1033,8 +1047,13 @@ internal suspend fun Store.syncConflicts(): List<SyncConflict> = database {
 }
 
 /** 以选定载荷解决冲突（null 确认删除），业务物化与队列同事务。 */
-internal suspend fun Store.resolveSyncConflict(entityId: String, payload: io.daytrace.app.sync.SyncPayload?) {
+internal suspend fun Store.resolveSyncConflict(
+    entityId: String, payload: io.daytrace.app.sync.SyncPayload?, displayed: SyncConflict
+) {
     val replica = openSyncReplica()
+    if (replica.conflict(entityId) != displayed) {
+        throw SyncException.Transient("待解决的版本已变更，请刷新后重新选择")
+    }
     replica.resolveConflict(entityId, payload)
 }
 
@@ -1052,7 +1071,12 @@ internal class StoreReplicaBackend(
             val db = store.helper.writableDatabase
             var markers: List<String> = emptyList()
             db.transaction {
-                markers = db.materializeBusiness(store, state)
+                // 网络请求不持锁，期间保存、导入、另一轮同步都可能推进版本。
+                // 在业务表和同步表写入前验证同一个事务快照，失败须重开副本。
+                if (store.lastSyncState !== lastPersisted) {
+                    throw SyncException.Transient("本地同步状态已更新，请重新同步")
+                }
+                markers = db.materializeBusiness(store, state, lastPersisted)
                 db.writeReplicaState(state, lastPersisted)
             }
             store.lastSyncState = state

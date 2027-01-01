@@ -169,7 +169,7 @@ class SyncEngine(
                 }
             }
         } catch (e: Exception) {
-            counters.recordFailure(SyncException.Integrity("同步中断: ${e.javaClass.simpleName}: ${e.message}"))
+            counters.recordFailure(SyncException.Integrity("同步中断: ${e.javaClass.simpleName}"))
         }
         return finish(counters)
     }
@@ -192,7 +192,7 @@ class SyncEngine(
                 }
             }
         } catch (e: Exception) {
-            counters.recordFailure(SyncException.Integrity("推送中断: ${e.javaClass.simpleName}: ${e.message}"))
+            counters.recordFailure(SyncException.Integrity("推送中断: ${e.javaClass.simpleName}"))
         }
         return finish(counters)
     }
@@ -206,7 +206,7 @@ class SyncEngine(
             setState(SyncState.PULLING)
             pullPhase(adapter, counters)
         } catch (e: Exception) {
-            counters.recordFailure(SyncException.Integrity("拉取中断: ${e.javaClass.simpleName}: ${e.message}"))
+            counters.recordFailure(SyncException.Integrity("拉取中断: ${e.javaClass.simpleName}"))
         }
         return finish(counters)
     }
@@ -260,6 +260,9 @@ class SyncEngine(
     ): Preflight {
         val metaObject = adapter.get(META_KEY)
         if (metaObject == null) {
+            if (replica.indexAnchor() != null) {
+                throw SyncException.Integrity("已同步空间的元数据缺失，拒绝重新初始化")
+            }
             // 无元数据但已有同步对象：来源不明的远端，拒绝接管/覆盖。
             val hasObjects = listOf(CHANGE_PREFIX, INDEX_PREFIX, BLOB_PREFIX, DEVICE_PREFIX)
                 .any { adapter.list(it).isNotEmpty() }
@@ -360,7 +363,7 @@ class SyncEngine(
 
         val indexObject = adapter.get(INDEX_KEY)
             ?: run {
-                if (adapter.list(CHANGE_PREFIX).isNotEmpty()) {
+                if (replica.indexAnchor() != null || adapter.list(CHANGE_PREFIX).isNotEmpty()) {
                     throw SyncException.Integrity(
                         "远端存在变更对象但索引缺失，拒绝跟随未知状态"
                     )
@@ -1959,7 +1962,7 @@ class SyncEngine(
 
         fun recordFailure(e: SyncException) {
             failures++
-            errors += "${e.javaClass.simpleName}: ${e.message}"
+            errors += "${e.javaClass.simpleName}"
         }
 
         fun toReport(state: SyncState): SyncReport = SyncReport(

@@ -419,6 +419,32 @@ class SyncSecurityTest {
     // ---- 3. 增量索引 ----
 
     @Test
+    fun anchoredReplicaDoesNotInitializeAnEmptyReplacement() {
+        val a = Device("device-a")
+        val original = MemoryAdapter()
+        a.replica.upsertEntry("entry-1", entry("基线"))
+        assertTrue(a.sync(original).succeeded)
+        assertNotNull(a.replica.indexAnchor())
+        a.replica.upsertEntry("entry-1", entry("未提交"))
+        val empty = MemoryAdapter()
+        assertFalse(a.sync(empty).succeeded)
+        assertEquals(0, objectCount(empty))
+        assertTrue(a.replica.pendingChanges().isNotEmpty())
+        assertTrue(a.sync(original).succeeded)
+    }
+
+    @Test
+    fun exceptionMessagesDoNotEscapeIntoReports() {
+        val source = object : SyncAdapter by MemoryAdapter() {
+            override fun get(key: String): io.daytrace.app.sync.StoredObject? =
+                throw SyncException.Permanent("SYNTHETIC_PRIVATE_VALUE")
+        }
+        val report = Device("device-a").sync(source)
+        assertFalse(report.succeeded)
+        assertFalse(report.errors.any { it.contains("SYNTHETIC_PRIVATE_VALUE") })
+    }
+
+    @Test
     fun indexRollbackAndCorruptionBlockSyncWithoutWrites() {
         val remote = MemoryAdapter()
         val a = Device("device-a")

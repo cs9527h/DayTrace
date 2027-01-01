@@ -423,11 +423,70 @@ class StoreSyncTest {
         assertEquals(1, conflicts.size)
         assertEquals(setOf("本地版", "远端版"),
             conflicts.single().versions.map { (it.payload as EntryPayload).text }.toSet())
+        try {
+            store.favorite(entry.id, true)
+            fail("favorite must not implicitly resolve a conflict")
+        } catch (_: SyncException.Permanent) {}
+        assertFalse(Store(context).entries.first().single().favorite)
+        assertEquals(conflicts, Store(context).syncConflicts())
         // 解决冲突选远端版：业务物化 + 新变更入队，冲突清除。
         Store(context).resolveSyncConflict(entry.id,
-            EntryPayload("远端版", entry.time, entry.zone))
+            EntryPayload("远端版", entry.time, entry.zone), conflicts.single())
         assertEquals("远端版", Store(context).entries.first().single().text)
         assertTrue(Store(context).syncConflicts().isEmpty())
+        try {
+            store.resolveSyncConflict(entry.id, null, conflicts.single())
+            fail("obsolete confirmation must not delete a resolved version")
+        } catch (_: SyncException.Transient) {}
+        assertEquals("远端版", Store(context).entries.first().single().text)
+    }
+
+    @Test fun independentHandlesNoticeJoinAndRejectStalePersist() = runBlocking(Dispatchers.IO) {
+        val editor = Store(context)
+        val worker = Store(context)
+        val row = Entry(text = "original")
+        editor.save(row)
+        worker.joinSync("space-1", false, true)
+        val replica = worker.openSyncReplica()
+        editor.save(row.copy(text = "revision"))
+        try {
+            replica.markPushed(listOf(replica.pendingChanges().first().changeId))
+            fail("a second handle advanced the database")
+        } catch (_: SyncException.Transient) {}
+        assertEquals("revision", worker.entries.first().single().text)
+        assertEquals(2, worker.openSyncReplica().pendingChanges().size)
+    }
+
+    @Test fun staleEngineCannotUndoBusinessCommit() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val original = Entry(text = "first")
+        store.save(original)
+        store.joinSync("space-1", false, true)
+        val stale = store.openSyncReplica()
+        val edited = original.copy(text = "saved during network I/O")
+        store.save(edited)
+        try {
+            stale.markPushed(listOf(stale.pendingChanges().first().changeId))
+            fail("stale replica must restart")
+        } catch (_: SyncException.Transient) {}
+        val restart = Store(context)
+        assertEquals(edited, restart.entries.first().single())
+        assertEquals(2, restart.openSyncReplica().pendingChanges().size)
+    }
+
+    @Test fun tombstoneCannotTargetDraftSlot() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        store.joinSync("space-1", false, false)
+        val draft = Entry(text = "still writing")
+        store.putDraft(draft)
+        try {
+            store.openSyncReplica().applyRemote(SyncChange(
+                UUID.randomUUID().toString(), "draft", EntityKind.ENTRY, "peer",
+                VersionVector.of("peer" to 1L), null, draft.time
+            ))
+            fail("reserved slot")
+        } catch (_: IllegalArgumentException) {}
+        assertEquals(draft, Store(context).draft())
     }
 
     @Test fun draftNeverEntersSyncQueue() = runBlocking(Dispatchers.IO) {
