@@ -101,7 +101,7 @@ class SyncKeyLifecycleTest {
         val newKey = SyncCrypto.generateDataKey()
         SyncKeyLifecycle.publishRotation(
             remote, spaceId, listOf(regA), listOf(b.deviceId),
-            newKey, newEpoch = 2L
+            newKey, newEpoch = 2L, currentKey = oldKey
         )
 
         // B 取不到新密钥（包装对象已删）。
@@ -166,7 +166,7 @@ class SyncKeyLifecycleTest {
         assertThrows(SyncException::class.java) {
             SyncKeyLifecycle.publishRotation(
                 faulty, spaceId, listOf(regA, regB), emptyList(),
-                newKey, newEpoch = 2L
+                newKey, newEpoch = 2L, currentKey = oldKey
             )
         }
         assertNull(SyncKeyLifecycle.readManifest(remote, spaceId))
@@ -174,12 +174,12 @@ class SyncKeyLifecycleTest {
         // 重跑同一轮换收敛；再重跑幂等。
         val manifest = SyncKeyLifecycle.publishRotation(
             remote, spaceId, listOf(regA, regB), emptyList(),
-            newKey, newEpoch = 2L
+            newKey, newEpoch = 2L, currentKey = oldKey
         )
         assertEquals(2L, manifest.epoch)
         val again = SyncKeyLifecycle.publishRotation(
             remote, spaceId, listOf(regA, regB), emptyList(),
-            newKey, newEpoch = 2L
+            newKey, newEpoch = 2L, currentKey = oldKey
         )
         assertEquals(2L, again.epoch)
         for (device in listOf(a, b)) {
@@ -212,10 +212,12 @@ class SyncKeyLifecycleTest {
                 spaceId, a.deviceId, 2L, a.keyPair.public, newKey
             )
         )
-        // 清单不存在时包装世代 2 可取（首次登记场景）；清单在
-        // 世代 1 时必须拒绝切换。先发布世代 1 清单再验证。
+        assertThrows(SyncException.Transient::class.java) {
+            SyncKeyLifecycle.fetchDataKey(remote, spaceId, a.deviceId, a.keyPair.private)
+        }
+        // 清单在世代 1 时同样必须拒绝切换。
         SyncKeyLifecycle.publishRotation(
-            remote, spaceId, listOf(regA), emptyList(), oldKey, newEpoch = 1L
+            remote, spaceId, listOf(regA), emptyList(), oldKey, newEpoch = 1L, currentKey = oldKey
         )
         SyncKeyLifecycle.writeWrappedKey(
             remote,

@@ -167,7 +167,7 @@ internal class SyncExperimentConfig(context: Context) {
         context.getSharedPreferences("sync_experiment", Context.MODE_PRIVATE)
 
     var enabled: Boolean
-        get() = prefs.getBoolean("enabled", false)
+        get() = BuildConfig.SYNC_AVAILABLE && prefs.getBoolean("enabled", false)
         set(value) = prefs.edit { putBoolean("enabled", value) }
     var treeUri: String?
         get() = prefs.getString("tree_uri", null)
@@ -308,7 +308,14 @@ internal class SyncSpaceKeys(context: Context) {
         }
         val current = wrappedFile(spaceId)
         if (current.isFile) {
-            copyFileAtomic(current, previousWrappedFile(spaceId))
+            // 上次可能已替换当前钥，尚未来得及写世代。此时必须保留原上一代。
+            val installed = loadDataKey(spaceId)
+            try {
+                if (!java.security.MessageDigest.isEqual(installed, dataKey))
+                    copyFileAtomic(current, previousWrappedFile(spaceId))
+            } finally {
+                SyncCrypto.wipe(installed)
+            }
         }
         storeWrapped(spaceId, dataKey)
         writeTextAtomic(epochFile(spaceId), epoch.toString())
@@ -371,9 +378,12 @@ internal class SyncSpaceKeys(context: Context) {
     }
 
     /** 当前数据密钥世代（无记录时为 1）。 */
-    fun keyEpoch(spaceId: String): Long =
-        epochFile(spaceId).takeIf { it.isFile }
-            ?.readText()?.trim()?.toLongOrNull() ?: 1L
+    fun keyEpoch(spaceId: String): Long {
+        val file = epochFile(spaceId)
+        if (!file.exists()) return 1L
+        return file.readText().trim().toLongOrNull()?.takeIf { it > 0 }
+            ?: throw SyncException.Permanent("同步密钥世代异常，已暂停同步")
+    }
 
     /** 上一世代数据密钥（轮换过渡期解密旧密文用），无则 null。 */
     fun loadPreviousDataKey(spaceId: String): ByteArray? {
@@ -431,10 +441,12 @@ internal class SyncSpaceKeys(context: Context) {
         val newEpoch = journalEpoch.readText().trim().toLongOrNull()
             ?: throw SyncException.Permanent("轮换日志损坏，已暂停轮换")
         val current = wrappedFile(spaceId)
-        if (current.isFile) {
-            copyFileAtomic(current, previousWrappedFile(spaceId))
+        // 中断在替换当前钥之后时，重放绝不能把上一世代覆盖成新钥。
+        if (newEpoch < keyEpoch(spaceId)) throw SyncException.Permanent("轮换日志世代已过期")
+        if (!current.isFile || !current.readBytes().contentEquals(journal.readBytes())) {
+            if (current.isFile) copyFileAtomic(current, previousWrappedFile(spaceId))
+            copyFileAtomic(journal, current)
         }
-        copyFileAtomic(journal, current)
         writeTextAtomic(epochFile(spaceId), newEpoch.toString())
         journal.delete()
         journalEpoch.delete()
@@ -550,7 +562,7 @@ internal class SyncSpaceKeys(context: Context) {
                 out.flush()
                 out.fd.sync()
             }
-            check(tmp.renameTo(target) || target.isFile) { "无法保存同步密钥" }
+            check(tmp.renameTo(target)) { "无法保存同步密钥" }
         } finally {
             tmp.delete()
         }

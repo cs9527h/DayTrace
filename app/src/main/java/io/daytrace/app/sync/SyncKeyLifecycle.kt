@@ -265,6 +265,12 @@ object SyncKeyLifecycle {
                 "该设备已被撤销，不能以同一设备身份重新登记"
             )
         }
+        if (existing != null) {
+            if (existing.publicKeyBase64 != encodePublicKey(publicKey) || existing.keyEpoch != epoch) {
+                throw SyncException.Integrity("设备公钥或世代已变更，拒绝覆盖登记")
+            }
+            return existing
+        }
         val registration = DeviceRegistration(
             spaceId = spaceId,
             deviceId = deviceId,
@@ -273,7 +279,7 @@ object SyncKeyLifecycle {
             keyEpoch = epoch,
             wallTimeEpochMilli = wallTimeEpochMilli
         )
-        writeRegistration(adapter, registration, dataKey)
+        writeRegistration(adapter, registration, dataKey, null)
         writeWrappedKey(
             adapter,
             wrapDataKeyForDevice(spaceId, deviceId, epoch, publicKey, dataKey)
@@ -296,6 +302,14 @@ object SyncKeyLifecycle {
     ): DeviceRegistration? {
         val key = registryKey(deviceId)
         val stored = adapter.get(key) ?: return null
+        return checkedRegistration(stored, spaceId, deviceId, dataKey, previousDataKey)
+    }
+
+    private fun checkedRegistration(
+        stored: StoredObject, spaceId: String, deviceId: String,
+        dataKey: ByteArray, previousDataKey: ByteArray? = null
+    ): DeviceRegistration {
+        val key = registryKey(deviceId)
         val plain = decryptWithFallback(key, stored.bytes, dataKey, previousDataKey)
             ?: throw SyncException.Permanent(
                 "设备注册记录无法解开（密钥可能已轮换），已暂停同步"
@@ -344,10 +358,10 @@ object SyncKeyLifecycle {
         epoch: Long,
         wallTimeEpochMilli: Long = System.currentTimeMillis()
     ) {
-        val existing = try {
-            readRegistration(adapter, spaceId, targetDeviceId, dataKey)
-        } catch (_: SyncException.Permanent) {
-            null // 记录解不开时仍要能撤销：以调用方提供的公钥覆盖写。
+        val snapshot = adapter.get(registryKey(targetDeviceId))
+        val existing = snapshot?.let { checkedRegistration(it, spaceId, targetDeviceId, dataKey) }
+        if (existing != null && (existing.publicKeyBase64 != targetPublicKeyBase64 || existing.keyEpoch != epoch)) {
+            throw SyncException.Integrity("设备信息发生变化，请重新核对")
         }
         val registration = DeviceRegistration(
             spaceId = spaceId,
@@ -357,7 +371,7 @@ object SyncKeyLifecycle {
             keyEpoch = epoch,
             wallTimeEpochMilli = wallTimeEpochMilli
         )
-        writeRegistration(adapter, registration, dataKey)
+        writeRegistration(adapter, registration, dataKey, snapshot)
         // 包装对象删除失败不回滚撤销记录：取密钥路径先查注册表
         // （有密钥可读时）且轮换不会再为它包装；删除尽力而为，
         // 失败留待下次撤销/轮换重试。
@@ -367,12 +381,12 @@ object SyncKeyLifecycle {
     private fun writeRegistration(
         adapter: SyncAdapter,
         registration: DeviceRegistration,
-        dataKey: ByteArray
+        dataKey: ByteArray,
+        existing: StoredObject?
     ) {
         val key = registryKey(registration.deviceId)
         val plain = encodeRegistration(registration).toByteArray(StandardCharsets.UTF_8)
         val bytes = SyncCrypto.encrypt(dataKey, plain, key)
-        val existing = adapter.get(key)
         val result = adapter.putConditional(
             key, bytes, existing?.let { sha256Hex(it.bytes) }
         )
@@ -426,10 +440,13 @@ object SyncKeyLifecycle {
                 "本机没有可用的包装密钥（未登记或已被撤销），无法取得同步密钥"
             )
         val manifest = readManifest(adapter, spaceId)
-        if (manifest != null && wrapped.epoch > manifest.epoch) {
+        if (wrapped.epoch > (manifest?.epoch ?: 1L)) {
             throw SyncException.Transient(
                 "密钥轮换尚未提交完成，请稍后重试"
             )
+        }
+        if (manifest != null && wrapped.epoch != manifest.epoch) {
+            throw SyncException.Integrity("设备包装密钥世代与清单不一致")
         }
         val dataKey = unwrapDataKeyForDevice(wrapped, devicePrivateKey)
         if (manifest != null && wrapped.epoch == manifest.epoch &&
@@ -468,63 +485,90 @@ object SyncKeyLifecycle {
         revokedDeviceIds: List<String>,
         newDataKey: ByteArray,
         newEpoch: Long,
+        currentKey: ByteArray,
         wallTimeEpochMilli: Long = System.currentTimeMillis()
     ): KeyManifest {
         require(activeDevices.isNotEmpty()) { "轮换至少保留一台活跃设备" }
         require(activeDevices.none { it.revoked }) { "活跃设备列表含已撤销设备" }
+        val ids = activeDevices.map { it.deviceId }.sorted()
+        require(ids.distinct().size == ids.size && ids.none { it in revokedDeviceIds })
+        require(activeDevices.all { it.spaceId == spaceId })
         val fingerprint = SyncCrypto.spaceFingerprint(newDataKey, spaceId)
-        val current = readManifest(adapter, spaceId)
-        if (current != null && current.epoch > newEpoch) {
-            throw SyncException.Permanent("远端密钥世代已高于本次轮换，拒绝回退")
+        val existing = adapter.get(MANIFEST_KEY)
+        val current = existing?.let { decodeManifest(String(it.bytes, StandardCharsets.UTF_8)) }
+        if (current != null) {
+            if (current.spaceId != spaceId) throw SyncException.Integrity("清单空间不匹配")
+            if (current.epoch > newEpoch) throw SyncException.Permanent("远端密钥世代已推进")
+            if (current.epoch == newEpoch) {
+                if (current.fingerprint != fingerprint || current.deviceIds != ids)
+                    throw SyncException.Integrity("同世代轮换内容不一致，已隔离")
+                return current
+            }
+            if (current.fingerprint != SyncCrypto.spaceFingerprint(currentKey, spaceId))
+                throw SyncException.Integrity("原密钥与已发布清单不一致")
         }
-        if (current != null && current.epoch == newEpoch &&
-            current.fingerprint != fingerprint
-        ) {
-            throw SyncException.Integrity("同世代轮换指纹不一致，已隔离")
-        }
+        if (newEpoch != (current?.epoch ?: 1L) + 1 && !(current == null && newEpoch == 1L))
+            throw SyncException.Permanent("拒绝跨越未验证的轮换世代")
+        val manifest = KeyManifest(spaceId, newEpoch, fingerprint, ids, wallTimeEpochMilli)
+        // 在首次改写设备记录前，以旧世代密钥认证本次变更。每个世代仅
+        // 允许一个提议，超时重试只能续传同一指纹、空间、世代、成员集合。
+        val key = rotationKey(newEpoch)
+        val proof = SyncCrypto.encrypt(currentKey, proposal(manifest), key)
+        if (!adapter.putIfAbsent(key, proof)) verifyRotation(adapter, manifest, currentKey)
         for (device in activeDevices) {
-            writeWrappedKey(
-                adapter,
-                wrapDataKeyForDevice(
-                    spaceId, device.deviceId, newEpoch,
-                    decodePublicKey(device.publicKeyBase64), newDataKey
-                )
-            )
+            val prior = adapter.get(registryKey(device.deviceId))
+                ?: throw SyncException.Integrity("轮换期间登记缺失")
+            val verified = checkedRegistration(prior, spaceId, device.deviceId, currentKey, newDataKey)
+            if (verified.revoked || verified.publicKeyBase64 != device.publicKeyBase64 ||
+                verified.keyEpoch !in (newEpoch - 1)..newEpoch
+            ) throw SyncException.Integrity("轮换期间设备身份或状态变化")
+            // 先对已核对的登记做 CAS，绝不能用临写前重新读取的未知版本作为条件。
             writeRegistration(
-                adapter,
-                device.copy(
-                    revoked = false,
-                    keyEpoch = newEpoch,
-                    wallTimeEpochMilli = wallTimeEpochMilli
-                ),
-                newDataKey
+                adapter, verified.copy(keyEpoch = newEpoch, wallTimeEpochMilli = wallTimeEpochMilli),
+                newDataKey, prior
+            )
+            writeWrappedKey(
+                adapter, wrapDataKeyForDevice(
+                    spaceId, device.deviceId, newEpoch,
+                    decodePublicKey(verified.publicKeyBase64), newDataKey
+                )
             )
         }
         for (deviceId in revokedDeviceIds) {
-            runCatching { adapter.delete(wrappedKeyKey(deviceId)) }
+            val prior = adapter.get(registryKey(deviceId))
+                ?: throw SyncException.Integrity("撤销登记缺失")
+            val revoked = checkedRegistration(prior, spaceId, deviceId, currentKey, newDataKey)
+            if (!revoked.revoked) throw SyncException.Integrity("尚未撤销该设备")
+            writeRegistration(adapter, revoked.copy(keyEpoch = newEpoch), newDataKey, prior)
+            adapter.delete(wrappedKeyKey(deviceId))
         }
-        val manifest = KeyManifest(
-            spaceId = spaceId,
-            epoch = newEpoch,
-            fingerprint = fingerprint,
-            deviceIds = activeDevices.map { it.deviceId }.sorted(),
-            wallTimeEpochMilli = wallTimeEpochMilli
-        )
         val bytes = encodeManifest(manifest).toByteArray(StandardCharsets.UTF_8)
-        val existing = adapter.get(MANIFEST_KEY)
         val result = adapter.putConditional(
             MANIFEST_KEY, bytes, existing?.let { sha256Hex(it.bytes) }
         )
         if (result == null) {
             val latest = readManifest(adapter, spaceId)
             if (latest != null && latest.epoch == newEpoch &&
-                latest.fingerprint == fingerprint
+                latest.fingerprint == fingerprint && latest.deviceIds == ids
             ) {
                 return latest
             }
             throw SyncException.Transient("轮换清单条件写竞争，请重跑轮换发布")
         }
         return manifest
+    }
+
+    private fun rotationKey(epoch: Long) = "keys/rotation/$epoch.sync"
+    private fun proposal(manifest: KeyManifest) =
+        encodeManifest(manifest.copy(wallTimeEpochMilli = 0L)).toByteArray(StandardCharsets.UTF_8)
+
+    /** 明文清单只作路由。自动采纳须先核验旧世代授权，不信任存储方声明。 */
+    fun verifyRotation(adapter: SyncAdapter, manifest: KeyManifest, currentKey: ByteArray) {
+        val key = rotationKey(manifest.epoch)
+        val record = adapter.get(key) ?: throw SyncException.Permanent("缺少上一世代轮换授权")
+        val approved = decryptWithFallback(key, record.bytes, currentKey, null)
+        if (approved == null || !approved.contentEquals(proposal(manifest)))
+            throw SyncException.Integrity("世代授权不一致，已停止切换")
     }
 
     // ---- 重加密路径 ----
