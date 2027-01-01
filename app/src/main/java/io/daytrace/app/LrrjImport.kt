@@ -11,7 +11,7 @@ import java.util.UUID
 import java.util.zip.ZipFile
 
 /**
- * 旅人日记备份包（lrrj v2）导入：manifest.json + diaries/*.md
+ * 旅人日记备份包（lrrj v2）导入：manifest.json + diaries 目录下 .md
  * （frontmatter 仅 id/date/images）+ images/。
  * 该格式无邮票/心情/天气/标签字段，如实不映射、不猜测。
  * 条目与照片 ID 由源 ID 确定性派生，重复导入幂等（重复跳过）。
