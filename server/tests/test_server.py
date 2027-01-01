@@ -445,6 +445,33 @@ class TestRestartAndBackup(ServerTestBase):
         self.assertEqual(1, len(asides))
         self.assertEqual([], srv.check_data_dir(restored_dir))
 
+    def test_large_backup_restore_1102_objects(self):
+        # CI server-docker 规模：1000 条变更 + 100 个 256KiB 附件
+        # + 2 个协议对象 = 1102。备份档写在数据目录内（容器 /data），
+        # 恢复到已存在的空目录（新卷挂载点），全量校验须通过。
+        for i in range(1000):
+            self.app.put_object(
+                self.space_id, f"changes/entry-{i:05d}.sync",
+                f"entry-{i}-".encode() * 50, None, "*")
+        for i in range(100):
+            seed = hashlib.sha256(f"att-{i}".encode()).digest()
+            self.app.put_object(
+                self.space_id, f"blobs/att-{i:03d}",
+                (seed * (262144 // len(seed) + 1))[:262144], None, "*")
+        self.app.put_object(self.space_id, "changes/a.sync",
+                            b"backup-me", None, "*")
+        self.app.put_object(self.space_id, "blobs/photo",
+                            b"\x89PNG-ciphertext", None, "*")
+        archive = self.data_dir / "backup.tar.gz"
+        manifest = srv.backup_data_dir(self.data_dir, archive)
+        self.assertEqual(1102, manifest["objectCount"])
+        restored = Path(self.tmp.name) / "restored-volume"
+        restored.mkdir()
+        restored_manifest = srv.restore_backup(archive, restored)
+        self.assertEqual(1102, restored_manifest["objectCount"])
+        self.assertTrue((restored / "daytrace.db").is_file())
+        self.assertEqual([], srv.check_data_dir(restored))
+
 
 class TestLoggingHygiene(ServerTestBase):
     def test_token_and_password_never_logged(self):

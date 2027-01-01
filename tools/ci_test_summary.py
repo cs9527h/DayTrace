@@ -108,7 +108,14 @@ def main(argv=None):
         job_results[name] = result
 
     def matches(pattern, case):
-        full = f"{case['classname']}.{case['name']}"
+        # Android 仪器测试 JUnit 报告的用例名带设备后缀，如
+        # dualDevicePhase[emulator-5554 - 8.0.0]；匹配时剥离该后缀，
+        # 否则关键计数永远匹配 0。只剥离末尾 [...]，方法名本身仍须
+        # 精确相等，dualDevicePhaseExtra[...] 不会误配。
+        name = case["name"]
+        if name.endswith("]") and "[" in name:
+            name = name[:name.index("[")]
+        full = f"{case['classname']}.{name}"
         return full == pattern or full.endswith("." + pattern)
 
     critical_problems = []

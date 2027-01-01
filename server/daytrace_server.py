@@ -2715,6 +2715,7 @@ def backup_data_dir(data_dir: Path, output: Path,
                         os.close(fd)
                     os.chmod(tmp_output, 0o600)
                     os.replace(tmp_output, output)
+                    LocalObjectStore._fsync_dir(output.parent)
                 except OSError as exc:
                     try:
                         tmp_output.unlink()
@@ -2845,70 +2846,114 @@ def restore_backup(archive: Path, data_dir: Path, force: bool = False,
                 shutil.rmtree(staging, ignore_errors=True)
 
 
-def _extract_and_verify(archive: Path, staging: Path) -> dict:
-    """流式解包到私有暂存目录：成员白名单、数量/总大小上限、
-    逐文件哈希校验，防 tar 遍历/链接/解压炸弹/重复成员。"""
+def _open_backup_tar(archive: Path):
     try:
-        tar = tarfile.open(archive, "r:gz")
-    except (tarfile.TarError, OSError, EOFError):
-        raise SystemExit("备份文件损坏或不是 tar.gz，拒绝恢复")
-    with tar:
-        members = []
+        return tarfile.open(archive, "r:gz")
+    except PermissionError:
+        # 权限问题不是损坏：容器恢复时备份档属主/模式与运行用户不一致
+        # （如 docker cp 出的 0600 文件再挂回非 root 容器）会走到这里，
+        # 误报「损坏」会把排查方向带偏。
+        raise SystemExit(
+            "备份文件不可读（权限不足），拒绝恢复："
+            "请确认恢复进程用户对备份文件有读权限")
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise SystemExit(
+            f"备份文件损坏或不是 tar.gz，拒绝恢复（{type(exc).__name__}）")
+
+
+def _extract_and_verify(archive: Path, staging: Path) -> dict:
+    """两遍顺序流式解包到私有暂存目录：成员白名单、数量/总大小上限、
+    逐文件哈希校验，防 tar 遍历/链接/解压炸弹/重复成员。
+
+    不对 gzip 流做回退 seek：先顺序扫一遍收集成员清单与 manifest，
+    校验通过后重新打开归档顺序解包。成员上千的大备份靠 gzip 回退
+    seek 重读既慢又脆弱（CI 1102 对象恢复曾在此报损坏拒绝）。"""
+    members = []  # (name, size, isfile)
+    manifest_raw = None
+    with _open_backup_tar(archive) as tar:
         while True:
-            member = tar.next()
+            try:
+                member = tar.next()
+            except (tarfile.TarError, OSError, EOFError) as exc:
+                raise SystemExit(
+                    "备份文件损坏或不是 tar.gz，拒绝恢复"
+                    f"（{type(exc).__name__}）")
             if member is None:
                 break
-            members.append(member)
+            members.append((member.name, member.size, member.isfile()))
             if len(members) > _MAX_BACKUP_MEMBERS:
                 raise SystemExit("备份成员数量异常，拒绝恢复")
-        seen: set[str] = set()
-        total = 0
-        for member in members:
-            name = member.name
-            if name in seen:
-                raise SystemExit("备份含重复成员，拒绝恢复")
-            seen.add(name)
-            if not member.isfile():
-                raise SystemExit(f"备份含非普通文件成员，拒绝恢复: {name!r}")
-            if name not in ("manifest.json", "daytrace.db") \
-                    and not _BLOB_MEMBER_RE.match(name) \
-                    and not _LEGACY_MEMBER_RE.match(name):
-                raise SystemExit(f"备份含非法成员，拒绝恢复: {name!r}")
-            if member.size < 0 or member.size > _MAX_BACKUP_TOTAL_BYTES:
-                raise SystemExit("备份成员大小异常，拒绝恢复")
-            total += member.size
-            if total > _MAX_BACKUP_TOTAL_BYTES:
-                raise SystemExit("备份解压总大小异常，拒绝恢复")
-        if "manifest.json" not in seen or "daytrace.db" not in seen:
-            raise SystemExit("备份缺少 manifest.json 或 daytrace.db，拒绝恢复")
-        manifest_member = tar.getmember("manifest.json")
-        if manifest_member.size > _MAX_MANIFEST_BYTES:
-            raise SystemExit("备份 manifest 过大，拒绝恢复")
-        manifest_raw = tar.extractfile(manifest_member).read(
-            _MAX_MANIFEST_BYTES + 1)
-        try:
-            manifest = json.loads(manifest_raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            raise SystemExit("备份 manifest 不是合法 JSON，拒绝恢复")
-        _validate_manifest(manifest)
-        expected: dict = manifest["files"]
-        actual = {m.name for m in members if m.name != "manifest.json"}
-        if set(expected) != actual:
-            raise SystemExit("备份文件集合与 manifest 不一致，拒绝恢复")
-        for member in members:
-            if member.name == "manifest.json":
-                target = staging / "manifest.json"
-                target.write_bytes(manifest_raw)
-                continue
-            info = expected[member.name]
-            if member.size != info["size"]:
+            if member.name == "manifest.json" and member.isfile():
+                if member.size > _MAX_MANIFEST_BYTES:
+                    raise SystemExit("备份 manifest 过大，拒绝恢复")
+                source = tar.extractfile(member)
+                manifest_raw = source.read(_MAX_MANIFEST_BYTES + 1) \
+                    if source is not None else None
+    seen: set[str] = set()
+    total = 0
+    for name, size, isfile in members:
+        if name in seen:
+            raise SystemExit("备份含重复成员，拒绝恢复")
+        seen.add(name)
+        if not isfile:
+            raise SystemExit(f"备份含非普通文件成员，拒绝恢复: {name!r}")
+        if name not in ("manifest.json", "daytrace.db") \
+                and not _BLOB_MEMBER_RE.match(name) \
+                and not _LEGACY_MEMBER_RE.match(name):
+            raise SystemExit(f"备份含非法成员，拒绝恢复: {name!r}")
+        if size < 0 or size > _MAX_BACKUP_TOTAL_BYTES:
+            raise SystemExit("备份成员大小异常，拒绝恢复")
+        total += size
+        if total > _MAX_BACKUP_TOTAL_BYTES:
+            raise SystemExit("备份解压总大小异常，拒绝恢复")
+    if "manifest.json" not in seen or "daytrace.db" not in seen:
+        raise SystemExit("备份缺少 manifest.json 或 daytrace.db，拒绝恢复")
+    if manifest_raw is None or len(manifest_raw) > _MAX_MANIFEST_BYTES:
+        raise SystemExit("备份 manifest 过大，拒绝恢复")
+    try:
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise SystemExit("备份 manifest 不是合法 JSON，拒绝恢复")
+    _validate_manifest(manifest)
+    expected: dict = manifest["files"]
+    actual = {name for name, _, _ in members if name != "manifest.json"}
+    if set(expected) != actual:
+        raise SystemExit("备份文件集合与 manifest 不一致，拒绝恢复")
+    sizes = {name: size for name, size, _ in members}
+    for name, info in expected.items():
+        if sizes[name] != info["size"]:
+            raise SystemExit(
+                f"备份文件大小与 manifest 不符，拒绝恢复: {name}")
+    # 第二遍：重新打开，顺序解包并逐文件校验，不做任何回退 seek。
+    extracted: set[str] = set()
+    with _open_backup_tar(archive) as tar:
+        while True:
+            try:
+                member = tar.next()
+            except (tarfile.TarError, OSError, EOFError) as exc:
                 raise SystemExit(
-                    f"备份文件大小与 manifest 不符，拒绝恢复: {member.name}")
+                    "备份文件损坏或不是 tar.gz，拒绝恢复"
+                    f"（{type(exc).__name__}）")
+            if member is None:
+                break
+            if member.name in extracted:
+                raise SystemExit("备份含重复成员，拒绝恢复")
+            extracted.add(member.name)
             target = staging / member.name
             target.parent.mkdir(parents=True, exist_ok=True)
+            if member.name == "manifest.json":
+                target.write_bytes(manifest_raw)
+                continue
+            info = expected.get(member.name)
+            if info is None:
+                raise SystemExit(
+                    f"备份含非法成员，拒绝恢复: {member.name!r}")
+            source = tar.extractfile(member)
+            if source is None:
+                raise SystemExit(
+                    f"备份文件校验失败，拒绝恢复: {member.name}")
             digest = hashlib.sha256()
             written = 0
-            source = tar.extractfile(member)
             fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as out:
                 while True:
@@ -2926,6 +2971,8 @@ def _extract_and_verify(archive: Path, staging: Path) -> dict:
                     or digest.hexdigest() != info["sha256"]:
                 raise SystemExit(
                     f"备份文件校验失败，拒绝恢复: {member.name}")
+    if extracted != seen:
+        raise SystemExit("备份文件集合与 manifest 不一致，拒绝恢复")
     return manifest
 
 
