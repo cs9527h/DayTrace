@@ -402,8 +402,8 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             schedule=true
                         }
                     }
-                    Group(tr("实验功能","實驗功能","Experimental")) {
-                        Setting(tr("实验性同步（本地目录）","實驗性同步（本機目錄）","Experimental sync (local folder)"),
+                    if (BuildConfig.SYNC_AVAILABLE) Group(tr("实验功能","實驗功能","Experimental")) {
+                        Setting(tr("实验性同步","實驗性同步","Experimental sync"),
                             tr("默认关闭。加密未经独立安全审查，请勿用真实重要日记测试。","預設關閉。加密未經獨立安全審查，請勿用真實重要日記測試。","Off by default. Encryption has not had an independent security review."),
                             mark = PreferenceMark.Schedule, divider = false) { syncOpen = true }
                     }
@@ -463,7 +463,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         TagManagement(store, job, { tagsOpen = false }, fail, active = tagsOpen)
     }
     AnimatedVisibility(
-        visible = syncOpen,
+        visible = BuildConfig.SYNC_AVAILABLE && syncOpen,
         enter = if (reducedMotion) EnterTransition.None
             else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } +
                 fadeIn(tween(Motion.Press)),

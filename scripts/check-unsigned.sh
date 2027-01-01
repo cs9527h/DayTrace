@@ -3,10 +3,7 @@
 #
 # Capability profiles (fail-closed):
 #   offline            Offline candidate gate: no INTERNET / ACCESS_NETWORK_STATE.
-#   experimental-sync  Experimental sync build only: exactly the two
-#   sync-release       Production sync gate: same permission allowlist; additionally
-#                      requires DAYTRACE_SYNC_RELEASE_APPROVED=1 (independent review +
-#                      real-device acceptance) or the check fails closed.
+#   experimental-sync  0.1.7 experimental sync build only: exactly the two
 #                      owner-authorized network permissions, nothing else new.
 # The profile comes from $2 when given, else from the committed declaration in
 # scripts/build-capability-profile, else defaults to offline. An unknown or
@@ -22,11 +19,8 @@ if [[ -z $profile && -f $script_dir/build-capability-profile ]]; then
     profile=${profile//[[:space:]]/}
 fi
 profile=${profile:-offline}
-if [[ $profile == sync-release && ${DAYTRACE_SYNC_RELEASE_APPROVED:-} != 1 ]]; then
-    echo "sync-release profile requires DAYTRACE_SYNC_RELEASE_APPROVED=1 (security review + real-device acceptance)" >&2; exit 1
-fi
 case $profile in
-    offline|experimental-sync|sync-release) ;;
+    offline|experimental-sync) ;;
     *)
         echo "Unknown capability profile: $profile" >&2
         exit 1
@@ -52,7 +46,7 @@ case $profile in
             exit 1
         fi
         ;;
-    experimental-sync|sync-release)
+    experimental-sync)
         # Allowlist, not a blanket exemption: both authorized permissions must
         # be present exactly once, so a dropped or duplicated declaration is
         # caught instead of passing unnoticed.
@@ -65,5 +59,11 @@ case $profile in
         done
         ;;
 esac
+manifest=$("$tool" dump xmltree "$apk" AndroidManifest.xml)
+grep -Eq 'android:usesCleartextTraffic.*0x0$' <<<"$manifest"
+if grep -q 'android:networkSecurityConfig' <<<"$manifest"; then
+    echo "Unexpected network override" >&2
+    exit 1
+fi
 unzip -tq "$apk"
 echo "Capability profile: $profile"

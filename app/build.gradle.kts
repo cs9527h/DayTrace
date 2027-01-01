@@ -3,6 +3,12 @@ plugins {
     alias(libs.plugins.kotlin)
     alias(libs.plugins.compose)
 }
+val profile = providers.gradleProperty("daytraceProfile")
+    .orElse(rootProject.file("scripts/build-capability-profile").readText().trim()).get()
+require(profile in setOf("offline", "experimental-sync")) {
+    "Unsupported profile. sync-release is locked pending independent security and deployment approval."
+}
+val network = profile == "experimental-sync"
 android {
     namespace = "io.daytrace.app"
     compileSdk = 36
@@ -12,10 +18,13 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 8
+        buildConfigField("boolean", "SYNC_AVAILABLE", network.toString())
         versionName = "0.1.7"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    sourceSets["release"].manifest.srcFile("src/$profile/AndroidManifest.xml")
+    if (!network) sourceSets["debug"].manifest.srcFile("src/offline/AndroidManifest.xml")
     buildFeatures { compose = true; buildConfig = true }
     buildTypes {
         debug { applicationIdSuffix = ".debug" }
@@ -30,18 +39,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     sourceSets["test"].java.srcDir("src/androidTest/java")
+    if (providers.gradleProperty("paired").orNull == "true") {
+        require(network)
+        sourceSets["androidTest"].java.srcDir("src/paired/java")
+    }
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        // 桌面 JVM 上 WebDAV PROPFIND 等非标准 HTTP 方法经反射设置
-        // HttpURLConnection.method，需要打开 java.net 包。
-        unitTests.all {
-            it.jvmArgs("--add-opens", "java.base/java.net=ALL-UNNAMED")
-        }
     }
     lint { abortOnError = true }
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 dependencies {
+    implementation(libs.okhttp)
     implementation(platform(libs.bom))
     listOf(libs.material, libs.activity, libs.fragment, libs.biometric,
         libs.viewmodel, libs.coil, libs.exif, libs.document, libs.work, libs.coroutines).forEach { implementation(it) }

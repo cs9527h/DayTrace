@@ -17,6 +17,8 @@ import io.daytrace.app.sync.SyncException
 import io.daytrace.app.sync.SyncReport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
@@ -35,20 +37,23 @@ import java.util.concurrent.TimeUnit
  *
  * 会话原则（第六阶段统一渠道）：按配置渠道构造适配器 → 会话前
  * 能力探测（S3/WebDAV probeCapabilities、自建服务器兼容/会话核对）
- * → 能力不足且未确认单写者降级则拒绝推送 → 轮换世代已推进时凭
+ * → 能力不足则拒绝推送 → 轮换世代已推进时凭
  * 设备私钥取新密钥 → 本机未登记则登记、已被撤销则停机 → 引擎同步
  * （持当前+上一世代密钥）。凭据只从 Keystore 包装存储读取。
  */
 internal object SyncRunner {
+    private val sessionLock = Mutex()
 
     /**
      * 执行一轮同步。未启用/未配置时直接返回 null 且不做任何 IO。
      * 密钥错误时记录 pausedForKey 并抛 [SyncException.Permanent]。
      */
-    suspend fun runOnce(context: Context): SyncReport? = withContext(Dispatchers.IO) {
+    suspend fun runOnce(context: Context): SyncReport? = sessionLock.withLock { runLocked(context) }
+
+    private suspend fun runLocked(context: Context): SyncReport? = withContext(Dispatchers.IO) {
         val config = SyncExperimentConfig(context)
         val spaceId = config.spaceId
-        if (!config.enabled || spaceId == null) return@withContext null
+        if (!config.enabled || config.pausedForKey || spaceId == null) return@withContext null
         val channel = SyncChannel.fromId(config.channelId)
         val params = SyncChannelParams.fromConfig(config)
         val store = Store.get(context)
@@ -63,7 +68,7 @@ internal object SyncRunner {
             keys.loadDataKey(spaceId)
         } catch (e: SyncException.Permanent) {
             config.pausedForKey = true
-            config.lastError = e.message
+            config.lastError = "同步已暂停，请检查授权、网络与同步空间"
             throw e
         }
         var previousKey: ByteArray? = null
@@ -73,11 +78,7 @@ internal object SyncRunner {
                 context, channel, params, credentials, spaceId, config.treeUri
             )
             val caps = SyncChannels.probe(channel, adapter)
-            SyncChannels.requireWritable(
-                caps,
-                SyncChannels.isSingleWriterAcknowledged(config, channel, params),
-                channel
-            )
+            SyncChannels.requireWritable(caps)
             // 轮换已发布：凭设备私钥取新世代密钥并切换（旧钥降为上一世代）。
             val adopted = SyncDeviceOperations.adoptRotationIfNeeded(
                 adapter, spaceId, deviceId, keys
@@ -94,9 +95,8 @@ internal object SyncRunner {
             val replica = store.openSyncReplica()
             val engine = SyncEngine(
                 replica = replica,
-                // 能力门禁已在上方按探测结果+单写者确认执行；
-                // 引擎侧不再重复拒绝已确认的降级渠道。
-                requireMultiDeviceSafety = false,
+                // 引擎同样校验能力，避免自动任务绕过前置检查。
+                requireMultiDeviceSafety = true,
                 expectedSpaceId = spaceId,
                 dataKey = dataKey,
                 previousDataKey = previousKey,
@@ -108,11 +108,11 @@ internal object SyncRunner {
                 config.lastError = null
                 config.pausedForKey = false
             } else {
-                config.lastError = report.errors.firstOrNull() ?: "同步未完成"
+                config.lastError = "同步未完成，请核对同步空间和网络"
             }
             report
         } catch (e: SyncException) {
-            config.lastError = e.message
+            config.lastError = "同步已暂停，请检查授权、网络与同步空间"
             if (e is SyncException.Permanent &&
                 (e.message?.contains("密钥") == true ||
                     e.message?.contains("撤销") == true)

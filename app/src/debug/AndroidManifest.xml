@@ -1,7 +1,8 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
-    <!-- 仅 debug 构建：双实例 CI 经 10.0.2.2 明文 HTTP 访问本机自建
-         服务端；release 保持 usesCleartextTraffic=false 不变。 -->
-    <application android:usesCleartextTraffic="true"
-        tools:replace="android:usesCleartextTraffic"/>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 实验联网同步（默认关闭）：未开启同步时应用不发起任何网络请求，
+         无默认服务器、无遥测。ACCESS_NETWORK_STATE 仅供 WorkManager
+         的网络约束判断。 -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <application android:networkSecurityConfig="@xml/test_network"/>
 </manifest>

@@ -1,6 +1,7 @@
 package io.daytrace.app.sync
 
 import java.io.IOException
+import io.daytrace.app.BuildConfig
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -17,7 +18,7 @@ import java.net.URLEncoder
  * - 凭据脱敏：令牌只进 Authorization 头，永不写入日志（本类不打日志）、
  *   异常信息与 toString；异常只含状态码与服务端错误代码。
  * - 地址安全：默认只接受 HTTPS；明文 HTTP 仅限本机回环/模拟器宿主地址，
- *   局域网自测须显式 [allowInsecureHttp]=true（令牌会明文传输）。
+ *   仅调试包允许明文回环，保留旧参数仅为配置兼容。
  * - 撤销处理：令牌被撤销/过期时服务端返回 401，映射为
  *   [SyncException.Permanent]，引擎应暂停并提示重新登录登记设备，
  *   不做无意义重试；本地数据不受影响。
@@ -298,7 +299,7 @@ class ServerSyncAdapter(
         private const val LIST_PAGE_SIZE = 500
         private val SPACE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9\\-]{0,63}$")
         private val ETAG_REGEX = Regex("^[0-9a-f]{64}$")
-        private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "::1", "10.0.2.2")
+        private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "[::1]")
 
         /**
          * 登录并登记本设备，返回设备令牌会话。密码只用于本次请求，
@@ -447,9 +448,8 @@ class ServerSyncAdapter(
             }
             when (url.protocol.lowercase()) {
                 "https" -> Unit
-                "http" -> require(allowInsecureHttp || url.host in LOOPBACK_HOSTS) {
-                    "明文 HTTP 仅限本机地址；公网/局域网请用 HTTPS 反代，" +
-                        "或显式 allowInsecureHttp（令牌将明文传输）"
+                "http" -> require(BuildConfig.DEBUG && url.host in LOOPBACK_HOSTS) {
+                    "仅调试包可访问回环 HTTP，其他地址请使用 HTTPS"
                 }
                 else -> throw IllegalArgumentException("服务地址协议仅支持 https/http")
             }
@@ -578,7 +578,30 @@ private fun execute(
         val responseBody = if (method == "HEAD" || stream == null) {
             ByteArray(0)
         } else {
-            stream.use { it.readBytes() }
+            stream.use { input ->
+                val limit = if (status !in 200..299) 64 * 1024
+                    else if (method == "GET" && "/objects/" in path) 64 * 1024 * 1024
+                    else 2 * 1024 * 1024
+                fun oversized(): Nothing = throw SyncException.Permanent("服务端响应超过安全限制")
+                val length = connection.contentLengthLong
+                if (length > limit) oversized()
+                if (length >= 0) {
+                    val bytes = ByteArray(length.toInt())
+                    java.io.DataInputStream(input).readFully(bytes)
+                    if (input.read() != -1) oversized()
+                    bytes
+                } else {
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n == -1) break
+                        if (n > limit - output.size()) oversized()
+                        output.write(buffer, 0, n)
+                    }
+                    output.toByteArray()
+                }
+            }
         }
         return Response(
             status = status,

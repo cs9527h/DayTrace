@@ -181,11 +181,13 @@ class ServerSyncAdapterTest {
         // HTTPS 与本机回环 HTTP 可构造（不发请求）。
         ServerSyncAdapter("https://sync.example.com/", "token", "a".repeat(32))
         ServerSyncAdapter("http://127.0.0.1:8787", "token", "a".repeat(32))
-        // 显式允许后局域网 HTTP 可构造。
-        ServerSyncAdapter(
-            "http://192.168.1.10:8787", "token", "a".repeat(32),
-            allowInsecureHttp = true
-        )
+        // 旧版人工覆盖也不能对局域网发送明文凭据。
+        assertThrows(IllegalArgumentException::class.java) {
+            ServerSyncAdapter(
+                "http://192.168.1.10:8787", "token", "a".repeat(32),
+                allowInsecureHttp = true
+            )
+        }
         // 地址内嵌凭据拒绝。
         assertThrows(IllegalArgumentException::class.java) {
             ServerSyncAdapter("https://user:pass@sync.example.com", "token", "a".repeat(32))

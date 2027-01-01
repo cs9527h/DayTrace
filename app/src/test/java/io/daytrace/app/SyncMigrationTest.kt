@@ -87,6 +87,18 @@ class SyncMigrationTest {
     }
 
     @Test
+    fun writingWithoutCrossDeviceFreezeFailsBeforeFirstObject() {
+        val source = seeded()
+        val target = MemoryAdapter()
+        val live = object : io.daytrace.app.sync.SyncAdapter by source {}
+        org.junit.Assert.assertThrows(SyncException.Capability::class.java) {
+            SyncChannelMigration.migrate(live, target, "space-test")
+        }
+        assertTrue(target.list("").isEmpty())
+        assertTrue(source.list("").isNotEmpty())
+    }
+
+    @Test
     fun migrateEmptySourceIsNoOp() {
         val report = SyncChannelMigration.migrate(
             MemoryAdapter(), MemoryAdapter(), "space-test"

@@ -43,6 +43,11 @@ object SyncChannelMigration {
         expectedSpaceId: String,
         onProgress: ((done: Int, total: Int) -> Unit)? = null
     ): Report {
+        // A final list comparison cannot freeze other writers, including
+        // during cutover. Keep object-copy tests for isolated memory stores.
+        if (source !is MemoryAdapter || target !is MemoryAdapter) {
+            throw SyncException.Capability("当前渠道无法跨设备冻结写入，已阻止迁移，原渠道保留")
+        }
         require(expectedSpaceId.isNotBlank()) { "expectedSpaceId 不得为空" }
         verifyMetaSpace(source, expectedSpaceId, "源渠道")
         verifyMetaSpace(target, expectedSpaceId, "目标渠道")
@@ -96,8 +101,8 @@ object SyncChannelMigration {
         // 由上层提示；缺失即失败不切换）。
         // 冻结校验：复制期间源清单变化说明其他设备仍在写旧渠道，
         // 中止切换（已复制对象保留，重跑幂等续传）。
-        val sourceKeysAfter = source.list("").map { it.key }.toSet()
-        if (sourceKeysAfter != metas.map { it.key }.toSet()) {
+        val sourceKeysAfter = source.list("").sortedBy { it.key }
+        if (sourceKeysAfter != metas) {
             throw SyncException.Transient(
                 "迁移期间源渠道仍有写入，已中止切换；请暂停所有设备同步后重跑迁移"
             )
