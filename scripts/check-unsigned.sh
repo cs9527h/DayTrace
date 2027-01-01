@@ -3,7 +3,10 @@
 #
 # Capability profiles (fail-closed):
 #   offline            Offline candidate gate: no INTERNET / ACCESS_NETWORK_STATE.
-#   experimental-sync  0.1.6 experimental sync build only: exactly the two
+#   experimental-sync  Experimental sync build only: exactly the two
+#   sync-release       Production sync gate: same permission allowlist; additionally
+#                      requires DAYTRACE_SYNC_RELEASE_APPROVED=1 (independent review +
+#                      real-device acceptance) or the check fails closed.
 #                      owner-authorized network permissions, nothing else new.
 # The profile comes from $2 when given, else from the committed declaration in
 # scripts/build-capability-profile, else defaults to offline. An unknown or
@@ -19,8 +22,11 @@ if [[ -z $profile && -f $script_dir/build-capability-profile ]]; then
     profile=${profile//[[:space:]]/}
 fi
 profile=${profile:-offline}
+if [[ $profile == sync-release && ${DAYTRACE_SYNC_RELEASE_APPROVED:-} != 1 ]]; then
+    echo "sync-release profile requires DAYTRACE_SYNC_RELEASE_APPROVED=1 (security review + real-device acceptance)" >&2; exit 1
+fi
 case $profile in
-    offline|experimental-sync) ;;
+    offline|experimental-sync|sync-release) ;;
     *)
         echo "Unknown capability profile: $profile" >&2
         exit 1
@@ -30,7 +36,7 @@ tool="${ANDROID_HOME:?}/build-tools/36.0.0/aapt"
 bytes=$(stat -c %s "$apk")
 (( bytes > 0 && bytes <= 25000000 ))
 meta=$("$tool" dump badging "$apk")
-grep -F "package: name='io.daytrace.app' versionCode='7' versionName='0.1.6'" <<< "$meta"
+grep -F "package: name='io.daytrace.app' versionCode='8' versionName='0.1.7'" <<< "$meta"
 grep -Fx "sdkVersion:'26'" <<< "$meta"
 grep -Fx "targetSdkVersion:'36'" <<< "$meta"
 grep -Fx "native-code: 'arm64-v8a' 'x86_64'" <<< "$meta"
@@ -46,7 +52,7 @@ case $profile in
             exit 1
         fi
         ;;
-    experimental-sync)
+    experimental-sync|sync-release)
         # Allowlist, not a blanket exemption: both authorized permissions must
         # be present exactly once, so a dropped or duplicated declaration is
         # caught instead of passing unnoticed.

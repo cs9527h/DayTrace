@@ -249,7 +249,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 spaceId, targetTreeUri
             )
             val caps = SyncChannels.probe(target, targetAdapter)
-            SyncChannels.requireWritable(caps, ackChecked)
+            SyncChannels.requireWritable(caps, ackChecked, target)
             val report = SyncChannelMigration.migrate(
                 source, targetAdapter, spaceId
             )
@@ -353,7 +353,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             withContext(Dispatchers.Main) {
                 testMessage = "连接测试：" + SyncChannels.describe(caps)
             }
-            SyncChannels.requireWritable(caps, ackChecked)
+            SyncChannels.requireWritable(caps, ackChecked, target)
             val keys = SyncSpaceKeys(context)
             val spaceId: String
             var recovery: String? = null
@@ -587,7 +587,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             caps,
             SyncChannels.isSingleWriterAcknowledged(
                 config, currentChannel, params
-            )
+            ),
+            currentChannel
         )
         val keys = SyncSpaceKeys(context)
         return Triple(

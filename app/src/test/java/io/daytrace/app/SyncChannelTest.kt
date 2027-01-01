@@ -2,6 +2,9 @@ package io.daytrace.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import io.daytrace.app.sync.Capabilities
+import io.daytrace.app.sync.SyncException
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /** 渠道凭据编解码与单写者确认指纹（纯逻辑，不触 Keystore）。 */
@@ -64,6 +67,24 @@ class SyncChannelTest {
                     it.contains("password", ignoreCase = true) ||
                     it.contains("token", ignoreCase = true)
             }
+        )
+    }
+
+    @Test
+    fun networkChannelCannotBypassProbeWithSingleWriterAck() {
+        val weak = Capabilities(
+            conditionalWrite = false, consistentList = true, atomicWrite = true
+        )
+        assertThrows(SyncException.Capability::class.java) {
+            SyncChannels.requireWritable(weak, true, SyncChannel.S3)
+        }
+        assertThrows(SyncException.Capability::class.java) {
+            SyncChannels.requireWritable(weak, true, SyncChannel.WEBDAV)
+        }
+        // 本地目录保留指纹绑定单写者降级；能力完整网络渠道放行。
+        SyncChannels.requireWritable(weak, true, SyncChannel.LOCAL)
+        SyncChannels.requireWritable(
+            weak.copy(conditionalWrite = true), false, SyncChannel.S3
         )
     }
 }

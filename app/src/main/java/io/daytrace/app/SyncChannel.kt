@@ -132,10 +132,10 @@ internal data class SyncChannelParams(
                 serverUsername = str("serverUsername", defaults.serverUsername),
                 serverDeviceName = str("serverDeviceName", defaults.serverDeviceName),
                 serverAllowInsecureHttp = bool("serverAllowInsecureHttp"),
-                assumeConditionalWrite = bool("assumeConditionalWrite"),
-                assumeConsistentList = bool("assumeConsistentList"),
-                assumeAtomicWrite = bool("assumeAtomicWrite"),
-                assumeRangeRead = bool("assumeRangeRead"),
+                assumeConditionalWrite = false, // 第七阶段：已存人工声明一律忽略
+                assumeConsistentList = false, // 第七阶段：已存人工声明一律忽略
+                assumeAtomicWrite = false, // 第七阶段：已存人工声明一律忽略
+                assumeRangeRead = false, // 第七阶段：已存人工声明一律忽略
                 allowInsecureLocalhost = bool("allowInsecureLocalhost"),
                 connectTimeoutMs = int("connectTimeoutMs", defaults.connectTimeoutMs),
                 readTimeoutMs = int("readTimeoutMs", defaults.readTimeoutMs),
@@ -304,9 +304,9 @@ internal object SyncChannels {
                 prefix = params.s3Prefix.trim(),
                 pathStyle = params.s3PathStyle,
                 allowInsecureLocalhost = params.allowInsecureLocalhost,
-                assumeConditionalWrite = params.assumeConditionalWrite,
-                assumeConsistentList = params.assumeConsistentList,
-                assumeRangeRead = params.assumeRangeRead,
+                assumeConditionalWrite = false,
+                assumeConsistentList = false,
+                assumeRangeRead = false,
                 // S3 单对象原子可见为协议语义；用户显式声明更保守时
                 // 以界面高级参数为准（默认未勾选时仍按 S3 语义 true，
                 // 探测不证明原子性，见 S3SyncAdapter 文件头）。
@@ -325,10 +325,10 @@ internal object SyncChannels {
                     ?: throw SyncException.Permanent("尚未保存 WebDAV 密码/应用密码"),
                 prefix = params.davPrefix.trim(),
                 allowInsecureLocalhost = params.allowInsecureLocalhost,
-                assumeConditionalWrite = params.assumeConditionalWrite,
-                assumeConsistentList = params.assumeConsistentList,
-                assumeAtomicWrite = params.assumeAtomicWrite,
-                assumeRangeRead = params.assumeRangeRead,
+                assumeConditionalWrite = false,
+                assumeConsistentList = false,
+                assumeAtomicWrite = false,
+                assumeRangeRead = false,
                 connectTimeoutMs = params.connectTimeoutMs,
                 readTimeoutMs = params.readTimeoutMs,
                 maxAttempts = params.maxAttempts
@@ -369,8 +369,26 @@ internal object SyncChannels {
         }
 
     /** 能力不足且未确认单写者降级时抛 Capability，明确说明缺什么。 */
-    fun requireWritable(caps: Capabilities, singleWriterAcknowledged: Boolean) {
-        if (caps.supportsMultiDeviceWrite() || singleWriterAcknowledged) return
+    fun requireWritable(caps: Capabilities, singleWriterAcknowledged: Boolean) =
+        requireWritable(caps, singleWriterAcknowledged, SyncChannel.LOCAL)
+
+    /**
+     * 第七阶段门禁：网络渠道（S3/WebDAV/自建）能力不足时单写者确认
+     * 无法约束其他设备，一律拒绝推送（只读拉取/恢复）；仅本地目录
+     * 保留指纹绑定的单写者降级。每次会话重新探测，能力退化即暂停。
+     */
+    fun requireWritable(
+        caps: Capabilities,
+        singleWriterAcknowledged: Boolean,
+        channel: SyncChannel
+    ) {
+        if (caps.supportsMultiDeviceWrite()) return
+        if (channel == SyncChannel.LOCAL && singleWriterAcknowledged) return
+        if (channel != SyncChannel.LOCAL) throw SyncException.Capability(
+            "当前渠道能力不足（" + describeMissing(caps) +
+                "），且无法约束其他设备写入，已暂停推送（仅可只读恢复）。" +
+                "请更换支持条件写的存储或改用自建服务器"
+        )
         throw SyncException.Capability(
             "当前渠道能力不足以支撑多设备同时写入（" +
                 describeMissing(caps) +

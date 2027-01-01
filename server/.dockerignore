@@ -1,6 +1,10 @@
 tests/
 data/
+secrets/
 *.tar.gz
+*.db
+*.db-wal
+*.db-shm
 __pycache__/
 README.md
 docker-compose.yml

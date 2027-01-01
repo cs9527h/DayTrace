@@ -120,10 +120,10 @@ class WebDavSyncAdapter(
      */
     @Volatile
     override var capabilities: Capabilities = Capabilities(
-        conditionalWrite = config.assumeConditionalWrite,
-        consistentList = config.assumeConsistentList,
-        atomicWrite = config.assumeAtomicWrite,
-        rangeRead = config.assumeRangeRead,
+        conditionalWrite = false, // assume* 已废弃：能力只能实测
+        consistentList = false,
+        atomicWrite = false, // WebDAV 原子写不可探测证明，不声明
+        rangeRead = false,
         maxObjectBytes = Int.MAX_VALUE.toLong()
     )
         private set
@@ -165,7 +165,7 @@ class WebDavSyncAdapter(
             if (!capabilities.rangeRead) capabilities = capabilities.copy(rangeRead = true)
             return result.body
         }
-        if (capabilities.rangeRead && !config.assumeRangeRead) {
+        if (capabilities.rangeRead) {
             capabilities = capabilities.copy(rangeRead = false)
         }
         if (offset >= result.body.size) return ByteArray(0)
@@ -337,11 +337,13 @@ class WebDavSyncAdapter(
             else -> DavCreateStrategy.HEAD_CHECK
         }
         capabilities = capabilities.copy(
-            conditionalWrite = config.assumeConditionalWrite ||
+            conditionalWrite =
                 ((ifNoneMatchOk || moveOk) && ifMatchOk),
-            consistentList = config.assumeConsistentList || listVisible,
-            rangeRead = config.assumeRangeRead || rangeOk
-            // atomicWrite 探测无法证明，保持配置声明不变。
+            consistentList = listVisible,
+            rangeRead = rangeOk,
+            // 原子写以 MOVE 不覆盖重命名实测为准（临时对象+rename 路径），
+            // 不再接受人工声明；PUT 直写撕裂由索引校验链检测并重试。
+            atomicWrite = moveOk
         )
         return capabilities
     }

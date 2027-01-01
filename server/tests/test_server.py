@@ -376,8 +376,8 @@ class TestRateLimit(ServerTestBase):
     config_overrides = {"login_rate_limit_per_minute": 3}
 
     def test_login_rate_limited(self):
-        # setUp 已成功登录 1 次；再失败 2 次后触发限流。
-        for _ in range(2):
+        # 登录限流只计失败（成功登录不占额度）：失败满 3 次后触发限流。
+        for _ in range(3):
             status, _, _, _ = self.client.request(
                 "POST", "/v1/auth/login",
                 {"username": "admin", "password": "wrong-password"})
@@ -421,7 +421,7 @@ class TestRestartAndBackup(ServerTestBase):
                 tarfile.open(tampered, "w:gz") as dst:
             for member in src.getmembers():
                 data = src.extractfile(member).read()
-                if member.name.startswith("objects/"):
+                if member.name.startswith("blobs/"):
                     data = b"tampered!"
                     member.size = len(data)
                 dst.addfile(member, io.BytesIO(data))
@@ -456,10 +456,10 @@ class TestLoggingHygiene(ServerTestBase):
 class TestConfigGuards(unittest.TestCase):
     def test_s3_store_not_silently_downgraded(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = srv.Config(data_dir=Path(tmp), attachment_store="s3",
-                             pbkdf2_iterations=1_000)
-            with self.assertRaises(SystemExit):
-                srv.DayTraceServer(cfg)
+            # S3 配置不全在配置阶段即明确报错，绝不静默降级本地盘。
+            with self.assertRaises(ValueError):
+                srv.Config(data_dir=Path(tmp), attachment_store="s3",
+                           pbkdf2_iterations=1_000)
 
     def test_no_default_admin(self):
         with tempfile.TemporaryDirectory() as tmp:

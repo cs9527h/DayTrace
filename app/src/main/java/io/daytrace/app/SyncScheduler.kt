@@ -75,7 +75,8 @@ internal object SyncRunner {
             val caps = SyncChannels.probe(channel, adapter)
             SyncChannels.requireWritable(
                 caps,
-                SyncChannels.isSingleWriterAcknowledged(config, channel, params)
+                SyncChannels.isSingleWriterAcknowledged(config, channel, params),
+                channel
             )
             // 轮换已发布：凭设备私钥取新世代密钥并切换（旧钥降为上一世代）。
             val adopted = SyncDeviceOperations.adoptRotationIfNeeded(

@@ -193,10 +193,10 @@ class S3SyncAdapter(
      */
     @Volatile
     override var capabilities: Capabilities = Capabilities(
-        conditionalWrite = config.assumeConditionalWrite,
-        consistentList = config.assumeConsistentList,
+        conditionalWrite = false, // assume* 已废弃：能力只能实测
+        consistentList = false,
         atomicWrite = config.assumeAtomicWrite,
-        rangeRead = config.assumeRangeRead,
+        rangeRead = false,
         // 接口以 ByteArray 传本体，单对象实际上限受内存约束。
         maxObjectBytes = Int.MAX_VALUE.toLong()
     )
@@ -252,7 +252,7 @@ class S3SyncAdapter(
             return result.body
         }
         // 200：服务端忽略 Range。切片返回正确内容，但如实降级能力声明。
-        if (capabilities.rangeRead && !config.assumeRangeRead) {
+        if (capabilities.rangeRead) {
             capabilities = capabilities.copy(rangeRead = false)
         }
         if (offset >= result.body.size) return ByteArray(0)
@@ -435,10 +435,9 @@ class S3SyncAdapter(
             }
         }
         capabilities = capabilities.copy(
-            conditionalWrite = config.assumeConditionalWrite ||
-                (conditionalCreate && conditionalUpdate),
-            consistentList = config.assumeConsistentList || listVisible,
-            rangeRead = config.assumeRangeRead || rangeOk
+            conditionalWrite = conditionalCreate && conditionalUpdate,
+            consistentList = listVisible,
+            rangeRead = rangeOk
         )
         return capabilities
     }

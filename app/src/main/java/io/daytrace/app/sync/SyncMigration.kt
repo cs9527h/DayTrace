@@ -94,6 +94,14 @@ object SyncChannelMigration {
         }
         // 收尾全量核对：目标清单必须覆盖源全部键（多余对象只报告不删除，
         // 由上层提示；缺失即失败不切换）。
+        // 冻结校验：复制期间源清单变化说明其他设备仍在写旧渠道，
+        // 中止切换（已复制对象保留，重跑幂等续传）。
+        val sourceKeysAfter = source.list("").map { it.key }.toSet()
+        if (sourceKeysAfter != metas.map { it.key }.toSet()) {
+            throw SyncException.Transient(
+                "迁移期间源渠道仍有写入，已中止切换；请暂停所有设备同步后重跑迁移"
+            )
+        }
         val targetKeys = target.list("").map { it.key }.toSet()
         val missing = metas.map { it.key }.filter { it !in targetKeys }
         if (missing.isNotEmpty()) {

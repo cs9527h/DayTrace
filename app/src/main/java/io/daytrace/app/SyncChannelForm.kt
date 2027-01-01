@@ -277,34 +277,12 @@ internal fun ChannelForm(
                 if (channel == SyncChannel.S3 || channel == SyncChannel.WEBDAV) {
                     Text(
                         tr(
-                            "能力声明：默认靠连接测试实测；仅在你确认服务支持时才勾选，勾选后探测不会降级该项，你为此担责。WebDAV 原子写无法探测证明，不勾选则只能单写者降级。",
-                            "能力聲明：預設靠連線測試實測；僅在你確認服務支援時才勾選，勾選後探測不會降級該項，你為此擔責。WebDAV 原子寫無法探測證明，不勾選則只能單寫者降級。",
-                            "Capability claims: probed by default; tick only what you have confirmed. WebDAV atomic write cannot be probed."
+                            "渠道能力只能由连接测试实测，无法人工声明绕过；能力不足时网络渠道暂停推送。",
+                            "渠道能力只能由連線測試實測，無法人工聲明繞過；能力不足時網路渠道暫停推送。",
+                            "Capabilities are probed only and cannot be claimed manually; insufficient channels pause pushing."
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
-                    )
-                    FormSwitch(
-                        tr("声明支持条件写", "聲明支援條件寫", "Claim conditional write"),
-                        state.assumeConditionalWrite,
-                        { state.assumeConditionalWrite = it }, enabled
-                    )
-                    FormSwitch(
-                        tr("声明列举强一致", "聲明列舉強一致", "Claim consistent listing"),
-                        state.assumeConsistentList,
-                        { state.assumeConsistentList = it }, enabled
-                    )
-                    if (channel == SyncChannel.WEBDAV) {
-                        FormSwitch(
-                            tr("声明单对象原子写", "聲明單物件原子寫", "Claim atomic write"),
-                            state.assumeAtomicWrite,
-                            { state.assumeAtomicWrite = it }, enabled
-                        )
-                    }
-                    FormSwitch(
-                        tr("声明支持 Range 读取", "聲明支援 Range 讀取", "Claim range reads"),
-                        state.assumeRangeRead,
-                        { state.assumeRangeRead = it }, enabled
                     )
                     FormSwitch(
                         tr(
