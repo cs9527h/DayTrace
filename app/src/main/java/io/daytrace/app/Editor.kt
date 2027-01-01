@@ -150,8 +150,13 @@ fun Editor(
             return@LaunchedEffect
         }
         keyboard?.hide()
+        // Closing must never wait on the animation clock: if a frame stall
+        // (or a test clock) holds the tween, the saved entry would stay
+        // trapped behind the sheet. Bound the fade, then close regardless.
         if (reducedMotion) reveal.snapTo(0f)
-        else reveal.animateTo(0f, tween(Motion.State, easing = Motion.Ease))
+        else kotlinx.coroutines.withTimeoutOrNull(1_000) {
+            reveal.animateTo(0f, tween(Motion.State, easing = Motion.Ease))
+        }
         holder.release(session)
         when {
             action == Finish.SAVE -> onSaved()

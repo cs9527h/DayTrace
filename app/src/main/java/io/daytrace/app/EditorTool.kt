@@ -80,7 +80,10 @@ internal fun EditorTool(
             Modifier.size(if (kind == Tool.Undo || kind == Tool.Redo) 20.dp else 22.dp)
         }
         // Keep a stable send target. Fast writes go straight to the checkmark;
-        // an unusually slow write also shows a ring in the same slot.
+        // an unusually slow write shows a ring in the same slot. The ring is
+        // determinate on purpose: an indeterminate indicator animates forever,
+        // so the composition never idles while a save is in flight (this timed
+        // out ScreenTest.journalAndEditor waiting for the sheet to close).
         if (sending && !saved && !reducedMotion) {
             var slow by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
@@ -88,7 +91,10 @@ internal fun EditorTool(
                 slow = true
             }
             if (slow) {
-                CircularProgressIndicator(Modifier.size(27.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(
+                    progress = { .75f },
+                    modifier = Modifier.size(27.dp), strokeWidth = 2.dp
+                )
                 return@IconButton
             }
         }

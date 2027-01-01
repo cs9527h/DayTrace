@@ -116,9 +116,11 @@ class ScreenTest {
             await(hasTestTag("editor.body"))
             ui.onNodeWithTag("editor.body").assertIsFocused().performTextInput("傍晚，沿着河岸走了一段。")
             capture("editor")
-            ui.onNodeWithTag("editor.save").performClick()
-            await(hasText("傍晚，沿着河岸走了一段。"))
+            ui.onNodeWithTag("editor.save").assertIsEnabled().performClick()
+            // Sheet first: the typed text also matches inside the editor, so
+            // awaiting it first would mask a save that never closed.
             ui.waitUntil(20_000) { ui.onAllNodesWithTag("editor.sheet").fetchSemanticsNodes().isEmpty() }
+            await(hasText("傍晚，沿着河岸走了一段。"))
             await(hasContentDescription("返回"))
             capture("day")
             ui.onNodeWithContentDescription("返回").performClick()
