@@ -64,22 +64,22 @@ class DualDeviceSyncInstrumentedTest {
                     StampPayload("2027-01-01", "study")
                 )
                 val report = engine.sync(adapter)
-                assertEquals(0, report.failures)
+                assertEquals("sync errors: ${report.errors}", 0, report.failures)
                 assertTrue(replica.pendingChanges().isEmpty())
             }
             "pull-edit" -> {
                 var report = engine.sync(adapter)
-                assertEquals(0, report.failures)
+                assertEquals("sync errors: ${report.errors}", 0, report.failures)
                 assertEquals("合成日记一", text("dual-entry-1"))
                 assertEquals("合成日记二", text("dual-entry-2"))
                 replica.upsertEntry("dual-entry-1", entry("合成日记一·B编辑"))
                 replica.upsertEntry("dual-entry-3", entry("合成日记三·B新增"))
                 report = engine.sync(adapter)
-                assertEquals(0, report.failures)
+                assertEquals("sync errors: ${report.errors}", 0, report.failures)
             }
             "verify" -> {
                 val report = engine.sync(adapter)
-                assertEquals(0, report.failures)
+                assertEquals("sync errors: ${report.errors}", 0, report.failures)
                 assertEquals("合成日记一·B编辑", text("dual-entry-1"))
                 assertEquals("合成日记二", text("dual-entry-2"))
                 assertEquals("合成日记三·B新增", text("dual-entry-3"))

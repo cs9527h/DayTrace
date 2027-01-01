@@ -428,11 +428,20 @@ class TestRestartAndBackup(ServerTestBase):
         with self.assertRaises(SystemExit):
             srv.restore_backup(tampered, Path(self.tmp.name) / "restored2")
 
+        # 目标为已存在的空目录（CI 新卷挂载点）也须恢复可见，
+        # 不得把暂存目录嵌进目标子目录。
+        empty_dir = Path(self.tmp.name) / "empty-volume"
+        empty_dir.mkdir()
+        srv.restore_backup(archive, empty_dir)
+        self.assertTrue((empty_dir / "daytrace.db").is_file())
+        self.assertEqual([], srv.check_data_dir(empty_dir))
+        self.assertEqual([], list(empty_dir.glob(".daytrace-restore-*")))
+
         # 目标已有数据默认拒绝，--force 保留旧数据旁路目录。
         with self.assertRaises(SystemExit):
             srv.restore_backup(archive, restored_dir)
         srv.restore_backup(archive, restored_dir, force=True)
-        asides = list(Path(self.tmp.name).glob("restored.pre-restore-*"))
+        asides = list(restored_dir.glob(".pre-restore-*"))
         self.assertEqual(1, len(asides))
         self.assertEqual([], srv.check_data_dir(restored_dir))
 

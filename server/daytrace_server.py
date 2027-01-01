@@ -2768,8 +2768,10 @@ def restore_backup(archive: Path, data_dir: Path, force: bool = False,
     if cfg is None:
         cfg = Config(data_dir=data_dir)
     # 父目录不可写（容器卷挂 /data）时暂存与换入都在 data_dir 内原地完成，
-    # 挂载点本身不可 move；父目录可写时保持原原子换入语义。
-    in_place = not _parent_writable(data_dir)
+    # 挂载点本身不可 move；目标目录已存在（空卷/空目录）同样原地换入，
+    # 否则 shutil.move(staging, existing_dir) 会把暂存嵌进目标子目录，
+    # 恢复数据对服务不可见（CI 新卷恢复实测）。
+    in_place = not _parent_writable(data_dir) or data_dir.exists()
     if in_place:
         data_dir.mkdir(parents=True, exist_ok=True)
     with _file_lock(_ops_lock_path(data_dir), exclusive=True, what="恢复"):
