@@ -298,6 +298,13 @@ jobs:
           docker exec daytrace-server-ci \
             python3 /app/daytrace_server.py backup --output /data/backup.tar.gz
           docker cp daytrace-server-ci:/data/backup.tar.gz ./backup.tar.gz
+          ls -l ./backup.tar.gz
+          sha256sum ./backup.tar.gz
+          python3 -c "import tarfile; ms=tarfile.open('./backup.tar.gz','r:gz').getmembers(); print(f'backup members: {len(ms)}'); assert len(ms) > 1000"
+          # 备份档在容器内为 0600/uid 10001，docker cp 出后属主可能变
+          # runner，再挂回非 root 恢复容器会不可读并被误报损坏；
+          # CI 合成数据档放宽读权限，恢复进程仍以非 root 运行。
+          chmod a+r ./backup.tar.gz
           docker stop daytrace-server-ci
           docker volume create daytrace-ci-data-restored
           docker run --rm -v daytrace-ci-data-restored:/data \
