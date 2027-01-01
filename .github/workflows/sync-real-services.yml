@@ -1,0 +1,433 @@
+# 同步真实服务验证（第七阶段 C）。
+#
+# 目的：用真实服务（非 mock）验证 S3 / WebDAV / 自建服务端协议子集、
+# Docker 构建运行与备份恢复、双 Android 实例对自建服务器同步，
+# 并汇总测试总数/通过/失败/跳过及原因；关键测试跳过或缺失判失败。
+#
+# 镜像选型说明（如实标注）：
+# - S3：上游 MinIO 社区版镜像已下架（Docker Hub minio/minio 于 2026-09
+#   被删除，quay.io 匿名拉取返回 401，仓库已归档）。因此默认用维护中的
+#   MinIO 分叉 Silo 固定版 pgsty/silo:RELEASE.2026-12-26T00-00-00Z
+#   （S3 API、MINIO_* 变量、/minio/health/* 路径与磁盘格式兼容）。
+#   这验证的是「MinIO 系 S3 协议实现」，不等于上游 MinIO 本体；
+#   上游本体验证走 workflow_dispatch 的 upstream_minio_build 选项
+#   （从固定 tag 源码构建，耗时长，默认关）。
+# - WebDAV：bytemark/webdav:2.4（Apache mod_dav，固定 tag；镜像多年
+#   未更新，仅作 CI 协议靶机，不建议生产部署）。Nextcloud、坚果云等
+#   真实服务商仍未验证，见 docs/COMPATIBILITY_MATRIX.md。
+# - 自建服务端：本仓库 server/Dockerfile 现场构建。
+#
+# 双 Android 实例：API 26 模拟器 push → API 36 模拟器 pull+edit →
+# API 26 模拟器 verify，共享同一自建服务端容器。需要 app 侧仪器测试类
+# io.daytrace.app.DualDeviceSyncInstrumentedTest（契约见
+# docs/COMPATIBILITY_MATRIX.md「双实例仪器测试契约」）。该类不存在时
+# 本 workflow 如实记关键跳过并判失败，不假装通过。
+#
+# 凭据全部为 CI 一次性测试值，不是真实凭据。
+name: Sync real services
+on:
+  workflow_dispatch:
+    inputs:
+      run_android_dual:
+        description: 运行双 Android 实例（API 26/36）对自建服务器
+        type: boolean
+        default: true
+      upstream_minio_build:
+        description: 额外从上游 MinIO 固定 tag 源码构建并跑 S3 协议测试（慢）
+        type: boolean
+        default: false
+  schedule:
+    # 每周一 03:17 UTC 跑一遍，防镜像/协议悄悄漂移。
+    - cron: "17 3 * * 1"
+  pull_request:
+    paths:
+      - ".github/workflows/sync-real-services.yml"
+      - "tools/ci_*.py"
+      - "tools/perf_sync.py"
+      - "server/**"
+      - "app/src/main/java/io/daytrace/app/sync/**"
+  push:
+    branches: [sync/v1]
+    paths:
+      - ".github/workflows/sync-real-services.yml"
+      - "tools/ci_*.py"
+      - "tools/perf_sync.py"
+      - "server/**"
+permissions:
+  contents: read
+concurrency:
+  group: sync-real-services-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  CI_S3_ACCESS_KEY: daytrace-ci-access
+  CI_S3_SECRET_KEY: daytrace-ci-secret-0123456789
+  CI_DAV_USER: daytrace-ci
+  CI_DAV_PASSWORD: daytrace-ci-dav-password
+  CI_SERVER_USER: admin
+  CI_SERVER_PASSWORD: daytrace-ci-admin-password
+jobs:
+  s3-real:
+    name: S3 真实服务容器（MinIO 系 Silo）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 启动 S3 服务容器（固定版本）
+        run: |
+          docker run -d --name daytrace-s3 \
+            -p 127.0.0.1:9000:9000 -p 127.0.0.1:9001:9001 \
+            -e MINIO_ROOT_USER="$CI_S3_ACCESS_KEY" \
+            -e MINIO_ROOT_PASSWORD="$CI_S3_SECRET_KEY" \
+            docker.io/pgsty/silo:RELEASE.2026-12-26T00-00-00Z \
+            server /data --console-address ":9001"
+          docker ps --filter name=daytrace-s3
+      - name: S3 协议测试（条件写/CAS/分页/multipart/Range/metadata）
+        run: |
+          mkdir -p reports
+          python3 tools/ci_protocol_tests.py s3 \
+            --endpoint http://127.0.0.1:9000 \
+            --access-key "$CI_S3_ACCESS_KEY" \
+            --secret-key "$CI_S3_SECRET_KEY" \
+            --bucket daytrace-ci \
+            --junit reports/s3-real.xml \
+            --capabilities reports/s3-capabilities.json \
+            --wait-seconds 90
+      - name: 容器日志（失败时）
+        if: failure()
+        run: docker logs daytrace-s3 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: reports-s3
+          path: reports/
+          if-no-files-found: warn
+
+  s3-upstream-minio:
+    name: S3 上游 MinIO 源码构建（手动可选）
+    if: github.event_name == 'workflow_dispatch' && inputs.upstream_minio_build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 从固定 tag 构建上游 MinIO 并启动
+        run: |
+          go version
+          git clone --depth 1 --branch RELEASE.2025-10-15T17-29-55Z \
+            https://github.com/minio/minio /tmp/minio-src
+          cd /tmp/minio-src && go build -o /tmp/minio .
+          mkdir -p /tmp/minio-data
+          MINIO_ROOT_USER="$CI_S3_ACCESS_KEY" \
+          MINIO_ROOT_PASSWORD="$CI_S3_SECRET_KEY" \
+            /tmp/minio server /tmp/minio-data --address 127.0.0.1:9000 \
+            > /tmp/minio.log 2>&1 &
+          echo $! > /tmp/minio.pid
+      - name: S3 协议测试（上游 MinIO 本体）
+        run: |
+          mkdir -p reports
+          python3 tools/ci_protocol_tests.py s3 \
+            --endpoint http://127.0.0.1:9000 \
+            --access-key "$CI_S3_ACCESS_KEY" \
+            --secret-key "$CI_S3_SECRET_KEY" \
+            --bucket daytrace-ci \
+            --junit reports/s3-upstream-minio.xml \
+            --capabilities reports/s3-upstream-capabilities.json \
+            --wait-seconds 90
+      - name: 日志（失败时）
+        if: failure()
+        run: cat /tmp/minio.log || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: reports-s3-upstream
+          path: reports/
+          if-no-files-found: warn
+
+  webdav-real:
+    name: WebDAV 真实服务容器（Apache mod_dav）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      webdav:
+        image: bytemark/webdav:2.4
+        env:
+          AUTH_TYPE: Basic
+          USERNAME: daytrace-ci
+          PASSWORD: daytrace-ci-dav-password
+        ports:
+          - 8080:80
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: WebDAV 协议测试（条件写/CAS/MOVE/PROPFIND/Range/死属性能力）
+        run: |
+          mkdir -p reports
+          python3 tools/ci_protocol_tests.py webdav \
+            --base-url http://127.0.0.1:8080 \
+            --username "$CI_DAV_USER" \
+            --password "$CI_DAV_PASSWORD" \
+            --junit reports/webdav-real.xml \
+            --capabilities reports/webdav-capabilities.json \
+            --wait-seconds 60
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: reports-webdav
+          path: reports/
+          if-no-files-found: warn
+
+  server-docker:
+    name: 自建服务端 Docker 构建/运行/备份恢复 + Python 测试
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 服务端 Python 单元测试（JUnit 汇总）
+        run: |
+          mkdir -p reports
+          python3 tools/ci_unittest_junit.py \
+            --start-dir server/tests --top-level-dir server \
+            --junit reports/server-unittest.xml \
+            --suite-name server-unittest
+      - name: Docker 构建自建服务端镜像
+        run: docker build -t daytrace-server:ci server/
+      - name: 运行容器并等健康检查
+        run: |
+          docker volume create daytrace-ci-data
+          docker run -d --name daytrace-server-ci \
+            -p 127.0.0.1:8787:8787 \
+            -v daytrace-ci-data:/data \
+            -e DAYTRACE_ADMIN_USERNAME="$CI_SERVER_USER" \
+            -e DAYTRACE_ADMIN_PASSWORD="$CI_SERVER_PASSWORD" \
+            -e DAYTRACE_RATE_LIMIT_PER_MINUTE=100000 \
+            --read-only --tmpfs /tmp:size=16m \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 256m --cpus 0.5 \
+            daytrace-server:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8787/healthz; then echo; break; fi
+            sleep 2
+            if [ "$i" = 30 ]; then docker logs daytrace-server-ci; exit 1; fi
+          done
+          docker inspect --format '{{.State.Health.Status}}' daytrace-server-ci || true
+          docker exec daytrace-server-ci id
+      - name: 服务端协议测试（真实容器）
+        run: |
+          python3 tools/ci_protocol_tests.py server \
+            --base-url http://127.0.0.1:8787 \
+            --username "$CI_SERVER_USER" \
+            --password "$CI_SERVER_PASSWORD" \
+            --junit reports/server-real.xml \
+            --capabilities reports/server-capabilities.json \
+            --wait-seconds 30
+      - name: 性能小规模实跑（1000 条 + 100 附件，对真实容器）
+        run: |
+          python3 tools/perf_sync.py server \
+            --base-url http://127.0.0.1:8787 \
+            --username "$CI_SERVER_USER" \
+            --password "$CI_SERVER_PASSWORD" \
+            --entries 1000 --attachments 100 --attachment-bytes 262144 \
+            --json reports/perf-server-1000.json
+          docker stats --no-stream daytrace-server-ci || true
+      - name: 备份 → 新卷恢复 → 健康与登录验证
+        run: |
+          docker exec daytrace-server-ci \
+            python3 /app/daytrace_server.py backup --output /data/backup.tar.gz
+          docker cp daytrace-server-ci:/data/backup.tar.gz ./backup.tar.gz
+          docker stop daytrace-server-ci
+          docker volume create daytrace-ci-data-restored
+          docker run --rm -v daytrace-ci-data-restored:/data \
+            -v "$PWD/backup.tar.gz:/backup.tar.gz:ro" \
+            daytrace-server:ci restore --input /backup.tar.gz
+          docker run --rm -v daytrace-ci-data-restored:/data \
+            daytrace-server:ci check
+          docker run -d --name daytrace-server-restored \
+            -p 127.0.0.1:8788:8787 \
+            -v daytrace-ci-data-restored:/data \
+            --read-only --tmpfs /tmp:size=16m \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            daytrace-server:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8788/healthz; then echo; break; fi
+            sleep 2
+            if [ "$i" = 30 ]; then docker logs daytrace-server-restored; exit 1; fi
+          done
+          python3 tools/ci_protocol_tests.py server \
+            --base-url http://127.0.0.1:8788 \
+            --username "$CI_SERVER_USER" \
+            --password "$CI_SERVER_PASSWORD" \
+            --junit reports/server-restored.xml \
+            --wait-seconds 30
+      - name: 容器日志（失败时）
+        if: failure()
+        run: |
+          docker logs daytrace-server-ci || true
+          docker logs daytrace-server-restored || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: reports-server
+          path: reports/
+          if-no-files-found: warn
+
+  android-dual:
+    name: 双 Android 实例（API 26/36）对自建服务器
+    # schedule / push / PR 默认跑；手动触发时可关。
+    if: github.event_name != 'workflow_dispatch' || inputs.run_android_dual
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: 检查双实例仪器测试入口（缺失则关键跳过判失败）
+        id: entry
+        run: |
+          mkdir -p reports
+          if [ -f app/src/androidTest/java/io/daytrace/app/DualDeviceSyncInstrumentedTest.kt ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            cat > reports/android-dual.xml <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <testsuite name="android-dual" tests="1" failures="0" errors="0" skipped="1" time="0">
+          <testcase classname="android.dual" name="dual_device_sync_api26_api36" time="0"><skipped message="app 侧仪器测试类 io.daytrace.app.DualDeviceSyncInstrumentedTest 不存在，双实例端到端未验证（契约见 docs/COMPATIBILITY_MATRIX.md）"/></testcase>
+          </testsuite>
+          XML
+            echo "::error::缺 DualDeviceSyncInstrumentedTest，双实例同步未验证，关键跳过判失败"
+          fi
+      - name: 构建并启动自建服务端容器（模拟器经 10.0.2.2 访问）
+        if: steps.entry.outputs.present == 'true'
+        run: |
+          docker build -t daytrace-server:ci server/
+          docker run -d --name daytrace-server-dual \
+            -p 8787:8787 \
+            -e DAYTRACE_ADMIN_USERNAME="$CI_SERVER_USER" \
+            -e DAYTRACE_ADMIN_PASSWORD="$CI_SERVER_PASSWORD" \
+            -e DAYTRACE_RATE_LIMIT_PER_MINUTE=100000 \
+            daytrace-server:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8787/healthz; then echo; break; fi
+            sleep 2
+            if [ "$i" = 30 ]; then docker logs daytrace-server-dual; exit 1; fi
+          done
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        if: steps.entry.outputs.present == 'true'
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        if: steps.entry.outputs.present == 'true'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        if: steps.entry.outputs.present == 'true'
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 emulator'
+      - name: Configure emulation
+        if: steps.entry.outputs.present == 'true'
+        run: sudo chmod 666 /dev/kvm
+      # 三阶段共享同一服务端状态：A(API26) push，B(API36) pull+edit，
+      # A(API26) verify。阶段与凭据经 instrumentation 参数传入，
+      # 契约见 docs/COMPATIBILITY_MATRIX.md。
+      - name: 实例 A（API 26）push
+        if: steps.entry.outputs.present == 'true'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: >
+            ./gradlew :app:connectedDebugAndroidTest
+            -Pandroid.testInstrumentationRunnerArguments.class=io.daytrace.app.DualDeviceSyncInstrumentedTest
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.phase=push
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://10.0.2.2:8787
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.username=admin
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.password=daytrace-ci-admin-password
+      - name: 实例 B（API 36）pull 并编辑
+        if: steps.entry.outputs.present == 'true'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: >
+            ./gradlew :app:connectedDebugAndroidTest
+            -Pandroid.testInstrumentationRunnerArguments.class=io.daytrace.app.DualDeviceSyncInstrumentedTest
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.phase=pull-edit
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://10.0.2.2:8787
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.username=admin
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.password=daytrace-ci-admin-password
+      - name: 实例 A（API 26）verify 收敛
+        if: steps.entry.outputs.present == 'true'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: >
+            ./gradlew :app:connectedDebugAndroidTest
+            -Pandroid.testInstrumentationRunnerArguments.class=io.daytrace.app.DualDeviceSyncInstrumentedTest
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.phase=verify
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.serverUrl=http://10.0.2.2:8787
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.username=admin
+            -Pandroid.testInstrumentationRunnerArguments.daytrace.password=daytrace-ci-admin-password
+      - name: 收集仪器测试 JUnit 报告
+        if: always() && steps.entry.outputs.present == 'true'
+        run: |
+          mkdir -p reports
+          find app/build -path '*androidTest*' -name '*.xml' \
+            -exec cp {} reports/ \; || true
+          ls -la reports/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: reports-android-dual
+          path: reports/
+          if-no-files-found: warn
+      - name: 入口缺失判失败
+        if: steps.entry.outputs.present != 'true'
+        run: exit 1
+
+  summary:
+    name: 测试汇总与关键门禁
+    needs: [s3-real, webdav-real, server-docker, android-dual]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: reports-*
+          path: all-reports
+          merge-multiple: true
+      - name: 汇总总数/通过/失败/跳过及原因，关键跳过判失败
+        run: |
+          python3 tools/ci_test_summary.py \
+            --xml 'all-reports/**/*.xml' \
+            --critical s3.put_if_absent_no_overwrite \
+            --critical s3.conditional_cas \
+            --critical s3.list_pagination \
+            --critical s3.multipart_conditional_create \
+            --critical webdav.put_if_absent_no_overwrite \
+            --critical webdav.conditional_cas \
+            --critical server.conditional_write \
+            --critical server.login_and_space \
+            --summary-md all-reports/summary.md \
+            --json all-reports/summary.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: reports-summary
+          path: all-reports/
+          if-no-files-found: warn
