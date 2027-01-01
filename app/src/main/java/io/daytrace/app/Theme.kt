@@ -24,8 +24,8 @@ internal object JournalStyle {
     val pageInset = 16.dp
     val readingInset = 22.dp
     val photoGap = 4.dp
-    val photoCorner = 10.dp
-    val rail = 56.dp
+    val photoCorner = 12.dp
+    val rail = 68.dp
     val monthRow = 56.dp
     val panel = RoundedCornerShape(20.dp)
     val group = RoundedCornerShape(18.dp)
@@ -78,9 +78,9 @@ private val journalType = Typography(
     titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
     titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
     labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, letterSpacing = .15.sp),
-    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, letterSpacing = .2.sp),
     labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 26.sp),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 25.sp, letterSpacing = .15.sp),
     bodyMedium = TextStyle(fontSize = 15.sp, lineHeight = 23.sp),
     bodySmall = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
 )

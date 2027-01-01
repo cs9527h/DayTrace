@@ -34,7 +34,7 @@ internal data class Place(val page: Section, val date: LocalDate?, val detail: B
 
 internal enum class Arrival(val x: Int, val y: Int, val scale: Float, val duration: Int) {
     Still(0,0,1f,0),
-    NextTab(18,0,1f,Motion.State), PreviousTab(-18,0,1f,Motion.State),
+    NextTab(14,0,1f,Motion.State), PreviousTab(-14,0,1f,Motion.State),
     OpenDay(0,10,.978f,Motion.Page), OpenDetail(0,15,.986f,Motion.Page),
     Filter(0,-8,1f,Motion.State), Forward(24,0,1f,Motion.Page),
     Back(-12,0,1.008f,Motion.State), NextDay(13,0,1f,Motion.State), PreviousDay(-13,0,1f,Motion.State)
@@ -98,6 +98,6 @@ internal fun Modifier.pageMotion(place: Place): Modifier {
         translationY = spec.y.dp.toPx() * left
         scaleX = 1f + (spec.scale - 1f) * left
         scaleY = scaleX
-        alpha = 1f - .28f * left
+        alpha = 1f - .18f * left
     }
 }

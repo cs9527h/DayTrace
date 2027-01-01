@@ -7,6 +7,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,8 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -329,13 +331,11 @@ fun Journal(
                     DayList(selected, today, browsing, dayState, store, onView,
                         { detailId = it.id }, { add(selected) })
                 } else key(state) {
-                    val listSurface = if (page == Section.Home && days.isNotEmpty()) {
-                        Modifier.fillMaxSize().background(paper.surface).drawBehind {
-                            drawRect(paper.background, size = Size(JournalStyle.rail.toPx(), size.height))
-                        }
+                    val listSurface = if (page == Section.Home) {
+                        Modifier.fillMaxSize().background(paper.background)
                     } else Modifier.fillMaxWidth()
                     LazyColumn(listSurface, state,
-                        contentPadding = PaddingValues(bottom = if (page == Section.Calendar) 0.dp else 24.dp)) {
+                        contentPadding = PaddingValues(bottom = if (page == Section.Calendar) 0.dp else 32.dp)) {
                         // Index zero is the collapsible month. All date offsets retain the same mapping.
                         if (main) item("month") {
                             val height = if (stackedTitle) JournalStyle.monthRow else 1.dp
@@ -386,25 +386,26 @@ fun Journal(
                             when (row) {
                                 is JournalRow.Heading -> {
                                     if (page != Section.Home) DayHeading(row.day, today)
-                                    else if (row !== rows.firstOrNull()) {
-                                        if (row.newMonth) MonthHeading(YearMonth.from(row.day), today.year)
-                                        else HorizontalDivider(Modifier.padding(start = JournalStyle.rail + 15.dp, end = 17.dp),
-                                            thickness = JournalStyle.rule, color = paper.outlineVariant)
-                                    } else Spacer(Modifier.height(1.dp))
+                                    else if (row.newMonth && row !== rows.firstOrNull()) {
+                                        MonthHeading(YearMonth.from(row.day), today.year)
+                                    } else Spacer(Modifier.height(if (row === rows.firstOrNull()) 8.dp else 16.dp))
                                 }
                                 is JournalRow.Record -> {
                                     val entry = row.entry
                                     if (page == Section.Home) {
+                                        val nextRow = rows.getOrNull(rowIndex + 1)
                                         RailEntry(entry, store, row.day, today,
                                             if (row.first) days[row.day].orEmpty() else emptyList(), onView,
-                                            { detailId = entry.id }, { openDay(row.day) })
+                                            { detailId = entry.id }, { openDay(row.day) },
+                                            cardFirst = row.first,
+                                            cardLast = nextRow !is JournalRow.Record || nextRow.day != row.day)
                                     } else EntryRow(entry, store, onView, { detailId = entry.id },
                                         { runAction { withContext(NonCancellable) { store.favorite(entry.id, !entry.favorite) } } },
                                         { move(setOf(entry.id), !entry.deleted) }, { purge = listOf(entry.id) })
                                 }
                             }
                             val next = rows.getOrNull(rowIndex + 1)
-                            if (row is JournalRow.Record && next is JournalRow.Record && next.day == row.day) {
+                            if (page != Section.Home && row is JournalRow.Record && next is JournalRow.Record && next.day == row.day) {
                                 HorizontalDivider(Modifier.padding(start = 22.dp, end = 22.dp),
                                     thickness = JournalStyle.rule,
                                     color = paper.outlineVariant.copy(alpha = .5f))
@@ -550,7 +551,8 @@ private fun EntryRow(
 @Composable
 private fun RailEntry(
     entry: Entry, store: Store, date: LocalDate, today: LocalDate, day: List<Entry>?,
-    onView: (List<String>, Int) -> Unit, read: () -> Unit, openDate: () -> Unit
+    onView: (List<String>, Int) -> Unit, read: () -> Unit, openDate: () -> Unit,
+    cardFirst: Boolean = false, cardLast: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     val time = remember(entry.time, entry.zone) {
@@ -559,7 +561,26 @@ private fun RailEntry(
     val readLabel = tr("查看日记", "檢視日記", "Read entry")
     val type = MaterialTheme.typography
     val dayView = day == null
-    Row(Modifier.fillMaxWidth()) {
+    val card = !dayView
+    val pressSource = remember { MutableInteractionSource() }
+    val pressed by pressSource.collectIsPressedAsState()
+    val reducedMotion = rememberReducedMotion()
+    val pressScale by animateFloatAsState(
+        if (pressed && !reducedMotion) .992f else 1f,
+        tween(Motion.Press, easing = Motion.Ease), label = "entry press")
+    val cardShape = RoundedCornerShape(
+        topStart = if (cardFirst) 20.dp else 0.dp, topEnd = if (cardFirst) 20.dp else 0.dp,
+        bottomStart = if (cardLast) 20.dp else 0.dp, bottomEnd = if (cardLast) 20.dp else 0.dp)
+    Column(Modifier.fillMaxWidth()
+        .then(if (card) Modifier.padding(horizontal = 16.dp)
+            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+            .shadow(if (cardFirst) 2.dp else .5.dp, cardShape,
+                spotColor = Color.Black.copy(alpha = .10f),
+                ambientColor = Color.Black.copy(alpha = .05f))
+            .clip(cardShape).background(colors.surface)
+            .border(JournalStyle.rule, colors.outlineVariant.copy(alpha = .55f), cardShape)
+        else Modifier)) {
+        Row(Modifier.fillMaxWidth()) {
         if (dayView) {
             Text(time, modifier = Modifier.padding(start = 16.dp, top = 19.dp).widthIn(min = 36.dp),
                 color = colors.onSurfaceVariant, style = type.labelMedium)
@@ -567,19 +588,21 @@ private fun RailEntry(
             val showDay = tr("查看当天", "檢視當天", "Show day")
             val week = date.dayOfWeek.getDisplayName(TextStyle.SHORT, uiLocale())
             Column(Modifier.width(JournalStyle.rail).clickable(onClickLabel = showDay, onClick = openDate)
-                .padding(top = 11.dp, bottom = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Postage(date, day, store, Modifier.width(31.dp))
-                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    DateNumber(date, today)
-                    if (LocalDensity.current.fontScale <= 1.15f) {
-                        Text(week, maxLines = 1, style = type.labelSmall, color = colors.onSurfaceVariant)
-                    }
+                .padding(top = 16.dp, bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Postage(date, day, store, Modifier.width(38.dp))
+                Spacer(Modifier.height(7.dp))
+                DateNumber(date, today)
+                if (LocalDensity.current.fontScale <= 1.3f) {
+                    Text(week, Modifier.padding(top = 3.dp), maxLines = 1,
+                        style = type.labelSmall, color = colors.onSurfaceVariant)
                 }
             }
         } else Spacer(Modifier.width(JournalStyle.rail))
-        Column(Modifier.weight(1f).clickable(onClickLabel = readLabel, onClick = read)
-            .padding(start = if (dayView) 12.dp else 15.dp, top = if (dayView) 15.dp else 12.dp,
-                end = 17.dp, bottom = 12.dp)) {
+        Column(Modifier.weight(1f).clickable(
+                interactionSource = pressSource, indication = ripple(),
+                onClickLabel = readLabel, onClick = read)
+            .padding(start = if (dayView) 12.dp else 4.dp, top = if (dayView) 15.dp else 17.dp,
+                end = 18.dp, bottom = if (card && !cardLast) 10.dp else 16.dp)) {
             EntryBody(entry, store, onView, footer = false)
             if (!dayView || entry.favorite || entry.tags.isNotBlank() || entry.weather.isNotBlank() || entry.mood.isNotBlank()) {
                 Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -596,6 +619,11 @@ private fun RailEntry(
                 }
             }
         }
+        }
+        if (card && !cardLast) HorizontalDivider(
+            Modifier.padding(start = JournalStyle.rail + 4.dp, end = 18.dp),
+            thickness = JournalStyle.rule,
+            color = colors.outlineVariant.copy(alpha = .5f))
     }
 }
 
@@ -635,6 +663,9 @@ internal fun EntryBody(entry: Entry, store: Store, onView: (List<String>, Int) -
                 // No reflow on decode. The image may adjust its width but the next line stays put.
                 Box(Modifier.fillMaxWidth().height(height)) {
                     Photo(store, id, Modifier.clip(RoundedCornerShape(JournalStyle.photoCorner))
+                        .border(JournalStyle.rule,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f),
+                            RoundedCornerShape(JournalStyle.photoCorner))
                         .clickable { onView(entry.photos, 0) }, keepAspect = true)
                 }
             } else {
@@ -647,7 +678,11 @@ internal fun EntryBody(entry: Entry, store: Store, onView: (List<String>, Int) -
                         images.forEachIndexed { col, id ->
                             val index = row * columns + col
                             Box(Modifier.weight(1f).aspectRatio(1f)
-                                .clip(RoundedCornerShape(JournalStyle.photoCorner)).clickable { onView(entry.photos, index) }) {
+                                .clip(RoundedCornerShape(JournalStyle.photoCorner))
+                                .border(JournalStyle.rule,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f),
+                                    RoundedCornerShape(JournalStyle.photoCorner))
+                                .clickable { onView(entry.photos, index) }) {
                                 Photo(store, id, Modifier.fillMaxSize())
                                 if (index == 5 && total > 6) {
                                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .45f)),

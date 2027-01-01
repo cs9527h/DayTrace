@@ -126,8 +126,8 @@ internal fun MonthLabel(month: YearMonth, onClick: () -> Unit) {
 internal fun MonthHeading(month: YearMonth, currentYear: Int) {
     val cn = arrayOf("一月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","十二月")
     val name = cn[month.monthValue - 1]
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
-        .padding(start = 17.dp, top = 16.dp, bottom = 10.dp)) {
+    Column(Modifier.fillMaxWidth()
+        .padding(start = 20.dp, top = 22.dp, bottom = 12.dp)) {
         // A timeline spanning years must not show bare month names.
         Text(tr(if (month.year == currentYear) name else "${month.year}年$name",
                 if (month.year == currentYear) name else "${month.year}年$name",

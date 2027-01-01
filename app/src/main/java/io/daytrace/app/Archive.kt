@@ -81,7 +81,7 @@ private fun Snapshot.json(): ByteArray {
 private fun ByteArray.digest() = MessageDigest.getInstance("SHA-256").digest(this)
     .joinToString("") { "%02x".format(it) }
 
-private fun Store.zip(data: Snapshot, stream: OutputStream, progress: (Int) -> Unit) {
+internal fun Store.zip(data: Snapshot, stream: OutputStream, progress: (Int) -> Unit) {
     val bytes = data.json()
     val rows = data.entries + listOfNotNull(data.draft)
     val nodes = 11 + rows.sumOf { 11 + it.photos.size } + data.hashes.size + data.stamps.size

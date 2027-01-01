@@ -169,7 +169,7 @@ class SyncEngine(
                 }
             }
         } catch (e: Exception) {
-            counters.recordFailure(SyncException.Integrity("同步中断: ${e.javaClass.simpleName}"))
+            counters.recordFailure(SyncException.Integrity("同步中断: ${e.javaClass.simpleName}: ${e.message}"))
         }
         return finish(counters)
     }
@@ -192,7 +192,7 @@ class SyncEngine(
                 }
             }
         } catch (e: Exception) {
-            counters.recordFailure(SyncException.Integrity("推送中断: ${e.javaClass.simpleName}"))
+            counters.recordFailure(SyncException.Integrity("推送中断: ${e.javaClass.simpleName}: ${e.message}"))
         }
         return finish(counters)
     }
@@ -206,7 +206,7 @@ class SyncEngine(
             setState(SyncState.PULLING)
             pullPhase(adapter, counters)
         } catch (e: Exception) {
-            counters.recordFailure(SyncException.Integrity("拉取中断: ${e.javaClass.simpleName}"))
+            counters.recordFailure(SyncException.Integrity("拉取中断: ${e.javaClass.simpleName}: ${e.message}"))
         }
         return finish(counters)
     }

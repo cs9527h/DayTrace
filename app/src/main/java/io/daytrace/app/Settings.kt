@@ -230,6 +230,7 @@ private fun ThemeSample(kind: Int, chosen: Boolean) {
 class Transfer : ViewModel() {
     var progress by mutableIntStateOf(-1)
     var preview by mutableStateOf<Pair<Uri,Preview>?>(null)
+    var lrrjPreview by mutableStateOf<Pair<Uri,Preview>?>(null)
     var result by mutableStateOf<String?>(null)
     var error by mutableStateOf<Throwable?>(null)
     val busy get() = progress >= 0
@@ -295,6 +296,9 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     }
     val source = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if(uri!=null) job.submit { tick -> job.preview = uri to store.preview(uri,tick); null }
+    }
+    val lrrjSource = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if(uri!=null) job.submit { tick -> job.lrrjPreview = uri to store.previewLrrj(uri,tick); null }
     }
     val tree = rememberLauncherForActivityResult(OpenDocumentTree()) { uri ->
         if(uri!=null) job.submit { store.schedule(uri,days,keep); applied }
@@ -376,6 +380,11 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         }
                         Setting(tr("预览与合并备份","預覽與合併備份","Preview & merge ZIP"), mark = PreferenceMark.Restore,
                             enabled = !job.busy) { launchSafely { source.launch(arrayOf("*/*")) } }
+                        Setting(tr("导入旅人日记备份","匯入旅人日記備份","Import LRRJ backup"),
+                            tr("lrrj v2 备份包；无邮票/心情字段","lrrj v2 備份包；無郵票/心情欄位","lrrj v2 package; no stamp/mood fields"),
+                            mark = PreferenceMark.Restore, enabled = !job.busy) {
+                            launchSafely { lrrjSource.launch(arrayOf("*/*")) }
+                        }
                         Setting(tr("导出日记","匯出日記","Export entries"),"JSON · Markdown · HTML · CSV", mark = PreferenceMark.Export,
                             enabled = !job.busy) { formats=true }
                         val intact = tr("照片校验通过","相片驗證通過","All photo checks passed")
@@ -523,6 +532,21 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                 if (job.submit { tick -> "$restored · ${store.restore(uri,p,tick)}" })
                     job.preview=null
             }){Text(tr("合并","合併","Merge"))}},dismissButton={TextButton({job.preview=null}){Text(cancel)}})
+    }
+    job.lrrjPreview?.let { (uri,p) ->
+        PaperDialog(onDismissRequest={job.lrrjPreview=null},title={Text(tr("导入旅人日记？","匯入旅人日記？","Import LRRJ backup?"))},
+            text={Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(tr("日记 ${p.entries} · 照片 ${p.photos}\n重复 ${p.duplicates} · 冲突 ${p.conflicts}",
+                    "日記 ${p.entries} · 相片 ${p.photos}\n重複 ${p.duplicates} · 衝突 ${p.conflicts}",
+                    "${p.entries} entries · ${p.photos} photos\n${p.duplicates} duplicates · ${p.conflicts} conflicts"))
+                Spacer(Modifier.height(12.dp))
+                Text(tr("该格式无邮票/心情/天气/标签字段，不会映射。重复导入自动跳过；导入前自动备份当前库。",
+                    "該格式無郵票/心情/天氣/標籤欄位，不會映射。重複匯入自動略過；匯入前自動備份目前資料庫。",
+                    "This format has no stamp/mood/weather/tag fields; none will be mapped. Re-imports are skipped; the current library is backed up first."))
+            }},confirmButton={TextButton({
+                if (job.submit { tick -> "$restored · ${store.importLrrj(uri,p,tick)}" })
+                    job.lrrjPreview=null
+            }){Text(tr("导入","匯入","Import"))}},dismissButton={TextButton({job.lrrjPreview=null}){Text(cancel)}})
     }
     if(job.busy) PaperDialog(onDismissRequest={},confirmButton=null,text={
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
