@@ -230,7 +230,7 @@ private fun ThemeSample(kind: Int, chosen: Boolean) {
 class Transfer : ViewModel() {
     var progress by mutableIntStateOf(-1)
     var preview by mutableStateOf<Pair<Uri,Preview>?>(null)
-    var lrrjPreview by mutableStateOf<Pair<Uri,Preview>?>(null)
+    var importPreview by mutableStateOf<Pair<Uri,ImportPreview>?>(null)
     var result by mutableStateOf<String?>(null)
     var error by mutableStateOf<Throwable?>(null)
     val busy get() = progress >= 0
@@ -276,9 +276,9 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     var keep by rememberSaveable { mutableIntStateOf(backups.getInt("keep",7)) }
     var schedule by rememberSaveable { mutableStateOf(false) }
     val saved = tr("导出完成","匯出完成","Export complete")
-    val verified = tr("备份已写入并校验","備份已寫入並驗證","Backup written and verified")
-    val applied = tr("备份计划已更新","備份計畫已更新","Backup schedule updated")
-    val restored = tr("已合并日记","已合併日記","Entries added")
+    val verified = tr("备份完成","備份完成","Backup complete")
+    val applied = tr("自动备份已更新","自動備份已更新","Scheduled backup updated")
+    val addedFormat = tr("已添加 %d 条日记","已新增 %d 篇日記","Added %d entries")
     val close = tr("关闭","關閉","Off")
     val cancel = tr("取消","取消","Cancel")
     val ok = tr("确定","確定","OK")
@@ -297,8 +297,8 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     val source = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if(uri!=null) job.submit { tick -> job.preview = uri to store.preview(uri,tick); null }
     }
-    val lrrjSource = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if(uri!=null) job.submit { tick -> job.lrrjPreview = uri to store.previewLrrj(uri,tick); null }
+    val importSource = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if(uri!=null) job.submit { tick -> job.importPreview = uri to store.previewDiaryImport(uri,tick); null }
     }
     val tree = rememberLauncherForActivityResult(OpenDocumentTree()) { uri ->
         if(uri!=null) job.submit { store.schedule(uri,days,keep); applied }
@@ -310,8 +310,6 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     }
     BackHandler(enabled = !tagsOpen && !syncOpen) { if (!job.busy) back() }
     LaunchedEffect(job.error) { job.error?.let { job.error=null; fail(it) } }
-    var license by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
     val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     Surface(Modifier.fillMaxSize().then(if (tagsOpen) Modifier.clearAndSetSemantics { } else Modifier),
         color = MaterialTheme.colorScheme.background) {
@@ -343,12 +341,12 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             change(config.copy(calendar=!config.calendar))
                         }
                         Setting(tr("节省照片空间","節省相片空間","Compact photos"),
-                            tr("有损压缩新增照片","有損壓縮新增相片","Lossy-compresses new photos"),config.compact, mark = PreferenceMark.Photo) {
+                            tr("新照片会压缩保存","新相片會壓縮儲存","New photos are compressed"),config.compact, mark = PreferenceMark.Photo) {
                             change(config.copy(compact=!config.compact))
                         }
                         Setting(tr("管理标签","管理標籤","Manage tags"), mark = PreferenceMark.Tag, divider = false) { tagsOpen = true }
                     }
-                    Group(tr("隐私保护","隱私保護","Privacy")) {
+                    Group(tr("隐私","隱私","Privacy")) {
                         val lockEnabled = remember(guard, revision) { guard.enabled }
                         val secure = remember(guard, revision) { guard.secure }
                         val hide = remember(guard, revision) { guard.hide }
@@ -367,33 +365,15 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             }
                         }
                         Setting(tr("禁止截图","禁止截圖","Block screenshots"),checked=secure, mark = PreferenceMark.Screen) { protect("secure",!guard.secure) }
-                        Setting(tr("隐藏最近任务预览","隱藏最近任務預覽","Hide in recent apps"),
-                            if(Build.VERSION.SDK_INT<33) tr("此系统也会禁止截图","此系統也會禁止截圖","Also blocks screenshots here") else null,
+                        Setting(tr("最近任务中隐藏","最近任務中隱藏","Hide in recent apps"),
+                            if(Build.VERSION.SDK_INT<33) tr("同时禁止截图","同時禁止截圖","Also blocks screenshots") else null,
                             hide, mark = PreferenceMark.Recent, divider = false) { protect("hide",!guard.hide) }
                     }
-                    Group(tr("数据与备份","資料與備份","Data & backup")) {
-                        Text(tr("未加密，请存可信位置。ZIP 含回收站与草稿。","未加密，請存可信位置。ZIP 含回收筒與草稿。","Unencrypted — store somewhere trusted. ZIP includes trash and draft."),
-                            style=MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp))
-                        Setting(tr("完整备份","完整備份","Full backup"),value = "ZIP", mark = PreferenceMark.Archive,
-                            enabled = !job.busy) {
+                    Group(tr("备份","備份","Backup")) {
+                        Setting(tr("现在备份","現在備份","Back up now"),
+                            tr("未加密 · 含回收站与草稿","未加密 · 含回收筒與草稿","Unencrypted · Includes trash & draft"),
+                            mark = PreferenceMark.Archive, enabled = !job.busy) {
                             launchSafely { destination.launch("DayTrace-${System.currentTimeMillis()}.zip") }
-                        }
-                        Setting(tr("预览与合并备份","預覽與合併備份","Preview & merge ZIP"), mark = PreferenceMark.Restore,
-                            enabled = !job.busy) { launchSafely { source.launch(arrayOf("*/*")) } }
-                        Setting(tr("导入旅人日记备份","匯入旅人日記備份","Import LRRJ backup"),
-                            tr("lrrj v2 · 无邮票/心情","lrrj v2 · 無郵票/心情","lrrj v2 · No stamps/mood"),
-                            mark = PreferenceMark.Restore, enabled = !job.busy) {
-                            launchSafely { lrrjSource.launch(arrayOf("*/*")) }
-                        }
-                        Setting(tr("导出日记","匯出日記","Export entries"),"JSON · Markdown · HTML · CSV", mark = PreferenceMark.Export,
-                            enabled = !job.busy) { formats=true }
-                        val intact = tr("照片校验通过","相片驗證通過","All photo checks passed")
-                        val broken = tr("缺失或损坏的照片","遺失或損壞的相片","Missing or damaged photos")
-                        Setting(tr("检查照片完整性","檢查相片完整性","Check photo integrity"), mark = PreferenceMark.Verify,
-                            enabled = !job.busy) {
-                            job.submit { store.verify().let {
-                                if(it.isEmpty()) intact else "$broken (${it.size})\n"+it.take(20).joinToString("\n")
-                            } }
                         }
                         val active = backups.getInt("days",0)
                         val last = backups.getLong("last",0)
@@ -405,18 +385,44 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         val status = if (backups.getBoolean("failed",false)) failedLabel
                             else lastLabel ?: noRunsLabel
                         Setting(tr("自动备份","自動備份","Scheduled backup"),
-                            (when(active){1->daily;7->weekly;else->close})+" · "+status, mark = PreferenceMark.Schedule, divider = false,
+                            (when(active){1->daily;7->weekly;else->close})+" · "+status, mark = PreferenceMark.Schedule,
                             enabled = !job.busy) {
                             days=if(active==7) 7 else 1
                             schedule=true
                         }
+                        val intact = tr("照片齐全","相片齊全","All photos present")
+                        val broken = tr("缺失或损坏的照片","遺失或損壞的相片","Missing or damaged photos")
+                        Setting(tr("检查照片","檢查相片","Check photos"), mark = PreferenceMark.Verify,
+                            divider = false, enabled = !job.busy) {
+                            job.submit { store.verify().let {
+                                if(it.isEmpty()) intact else "$broken (${it.size})\n"+it.take(20).joinToString("\n")
+                            } }
+                        }
+                    }
+                    Group(tr("导入","匯入","Import")) {
+                        Setting(tr("拾光日记备份","拾光日記備份","DayTrace backup"),
+                            tr("合并到现有日记","合併到現有日記","Merged into your journal"),
+                            mark = PreferenceMark.Restore, enabled = !job.busy) {
+                            launchSafely { source.launch(arrayOf("*/*")) }
+                        }
+                        Setting(tr("导入日记","匯入日記","Import journal"),
+                            "Markdown · JSON · CSV · Day One · Journey · " +
+                                tr("旅人日记","旅人日記","LRRJ"),
+                            mark = PreferenceMark.Restore, divider = false, enabled = !job.busy) {
+                            launchSafely { importSource.launch(arrayOf("*/*")) }
+                        }
+                    }
+                    Group(tr("导出","匯出","Export")) {
+                        Setting(tr("导出日记","匯出日記","Export entries"),
+                            "JSON · Markdown · HTML · CSV", mark = PreferenceMark.Export,
+                            divider = false, enabled = !job.busy) { formats=true }
                     }
                     if (BuildConfig.SYNC_AVAILABLE) Group(tr("实验功能","實驗功能","Experimental")) {
                         Setting(tr("实验性同步","實驗性同步","Experimental sync"),
                             tr("默认关闭 · 未经独立安全审查","預設關閉 · 未經獨立安全審查","Off by default · Not independently reviewed"),
                             mark = PreferenceMark.Schedule, divider = false) { syncOpen = true }
                     }
-                    Group(tr("关于拾光日记","關於拾光日記","About DayTrace")) {
+                    Group(tr("关于","關於","About")) {
                         Row(Modifier.fillMaxWidth().padding(start=14.dp, end=14.dp, top=17.dp, bottom=8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             DayStamp(Modifier.size(30.dp))
@@ -426,7 +432,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Setting(tr("查看版本更新","檢視版本更新","View releases"), mark = PreferenceMark.Release) {
+                        Setting(tr("版本更新","版本更新","Releases"), mark = PreferenceMark.Release) {
                             try {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, RELEASES_PAGE.toUri())
                                     .addCategory(Intent.CATEGORY_BROWSABLE))
@@ -434,21 +440,6 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                                 job.result = browserError
                             } catch (_: SecurityException) {
                                 job.result = browserError
-                            }
-                        }
-                        Setting(tr("开源许可","開源許可","Open-source licenses"),value = "Apache-2.0", mark = PreferenceMark.License, divider = false) {
-                            scope.launch {
-                                try {
-                                    license = withContext(Dispatchers.IO) {
-                                        listOf("libraries.txt","LICENSE").joinToString("\n\n") { asset ->
-                                            store.context.assets.open(asset).bufferedReader().use { it.readText() }
-                                        }
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    fail(e)
-                                }
                             }
                         }
                     }
@@ -480,14 +471,9 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     ) {
         SyncSettings(store, { syncOpen = false }, fail)
     }
-    license?.let { content ->
-        PaperDialog(onDismissRequest={license=null},text={
-            Text(content,Modifier.verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)
-        },confirmButton={TextButton({license=null}){Text(ok)}})
-    }
     if(dialog) ConfigureLock(guard,{dialog=false;revision++;privacy()},fail)
     if(formats) PaperDialog(onDismissRequest={formats=false},confirmButton={TextButton({formats=false}){Text(cancel)}},
-        title={Text(tr("选择格式","選擇格式","Choose format"))},text={
+        title={Text(tr("导出格式","匯出格式","Export format"))},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(tr("JSON、CSV 不含照片。","JSON、CSV 不含相片。","JSON and CSV have no photos."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -503,10 +489,10 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         })
     if(schedule) PaperDialog(onDismissRequest={schedule=false},title={Text(tr("自动备份","自動備份","Scheduled backup"))},
         text={Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(tr("需持续访问所选目录；系统可能推迟。保留份数仅限本应用的备份。","需持續存取所選目錄；系統可能延遲。保留份數僅限本應用的備份。","Needs ongoing folder access; Android may delay runs. Retention covers only this app's backups."))
+            Text(tr("选一个文件夹，按频率自动保存；系统可能推迟。旧备份只清理本应用的。","選一個資料夾，按頻率自動儲存；系統可能延遲。舊備份只清理本應用的。","Pick a folder; backups save on schedule, though Android may delay them. Only this app's old backups are cleaned up."))
             Choice(tr("频率","頻率","Frequency"),listOf(close,daily,weekly),listOf(0,1,7).indexOf(days).coerceAtLeast(0)){days=listOf(0,1,7)[it]}
             val choices=listOf(1,3,7,14,30)
-            if(days!=0) Choice(tr("保留份数","保留份數","Copies to keep"),choices.map(Int::toString),choices.indexOf(keep).coerceAtLeast(0)){keep=choices[it]}
+            if(days!=0) Choice(tr("保留几份","保留幾份","Copies to keep"),choices.map(Int::toString),choices.indexOf(keep).coerceAtLeast(0)){keep=choices[it]}
         }},confirmButton={TextButton({
             // Keep the dialog if a transfer already owns the slot instead
             // of closing on a silently dropped action.
@@ -519,32 +505,49 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         }){ Text(if(days==0) close else tr("选择文件夹","選擇資料夾","Choose folder")) }},
         dismissButton={TextButton({schedule=false}) {Text(cancel)}})
     job.preview?.let { (uri,p) ->
-        PaperDialog(onDismissRequest={job.preview=null},title={Text(tr("合并备份？","合併備份？","Merge backup?"))},
+        PaperDialog(onDismissRequest={job.preview=null},title={Text(tr("导入这份备份？","匯入這份備份？","Import this backup?"))},
             text={Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(tr("日记 ${p.entries} · 照片 ${p.photos}\n重复 ${p.duplicates} · 冲突 ${p.conflicts}\n邮票 ${p.stamps} · 邮票冲突 ${p.stampConflicts}",
-                    "日記 ${p.entries} · 相片 ${p.photos}\n重複 ${p.duplicates} · 衝突 ${p.conflicts}\n郵票 ${p.stamps} · 郵票衝突 ${p.stampConflicts}",
-                    "${p.entries} entries · ${p.photos} photos\n${p.duplicates} duplicates · ${p.conflicts} conflicts\n${p.stamps} stamps · ${p.stampConflicts} stamp conflicts"))
+                Text(tr("日记 ${p.entries} · 照片 ${p.photos}\n已有 ${p.duplicates} · 内容不同 ${p.conflicts} · 邮票 ${p.stamps}",
+                    "日記 ${p.entries} · 相片 ${p.photos}\n已有 ${p.duplicates} · 內容不同 ${p.conflicts} · 郵票 ${p.stamps}",
+                    "${p.entries} entries · ${p.photos} photos\n${p.duplicates} already here · ${p.conflicts} differ · ${p.stamps} stamps"))
                 Spacer(Modifier.height(12.dp))
-                Text(tr("重复与冲突跳过；邮票只补缺失日期，冲突保留本地。仅空库恢复草稿与外观。","重複與衝突略過；郵票只補缺失日期，衝突保留本機。僅空資料庫還原草稿與外觀。","Duplicates and conflicts are skipped. Stamps fill missing days only; local marks win. Draft and appearance restore only to an empty library."))
+                Text(tr("已有的不会重复添加，内容不同时保留本机的；邮票只补没有的日期。草稿与外观仅在日记为空时恢复。","已有的不會重複新增，內容不同時保留本機的；郵票只補沒有的日期。草稿與外觀僅在日記為空時還原。","Nothing already here is added twice; where entries differ, yours stay. Stamps fill only days without one. Draft and appearance restore only when the journal is empty."))
             }},confirmButton={TextButton({
-                if (job.submit { tick -> "$restored · ${store.restore(uri,p,tick)}" })
+                if (job.submit { tick -> addedFormat.replace("%d", store.restore(uri,p,tick).toString()) })
                     job.preview=null
-            }){Text(tr("合并","合併","Merge"))}},dismissButton={TextButton({job.preview=null}){Text(cancel)}})
+            }){Text(tr("导入","匯入","Import"))}},dismissButton={TextButton({job.preview=null}){Text(cancel)}})
     }
-    job.lrrjPreview?.let { (uri,p) ->
-        PaperDialog(onDismissRequest={job.lrrjPreview=null},title={Text(tr("导入旅人日记？","匯入旅人日記？","Import LRRJ backup?"))},
+    job.importPreview?.let { (uri,imported) ->
+        val p = imported.preview
+        val formatName = when (imported.format) {
+            ImportFormat.LRRJ -> tr("旅人日记备份","旅人日記備份","LRRJ backup")
+            ImportFormat.MARKDOWN -> "Markdown"
+            ImportFormat.JSON -> "JSON"
+            ImportFormat.CSV -> "CSV"
+            ImportFormat.DAY_ONE -> "Day One"
+            ImportFormat.JOURNEY -> "Journey"
+        }
+        PaperDialog(onDismissRequest={job.importPreview=null},title={Text(tr("导入日记？","匯入日記？","Import journal?"))},
             text={Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(tr("日记 ${p.entries} · 照片 ${p.photos}\n重复 ${p.duplicates} · 冲突 ${p.conflicts}",
-                    "日記 ${p.entries} · 相片 ${p.photos}\n重複 ${p.duplicates} · 衝突 ${p.conflicts}",
-                    "${p.entries} entries · ${p.photos} photos\n${p.duplicates} duplicates · ${p.conflicts} conflicts"))
+                Text(formatName)
+                Spacer(Modifier.height(8.dp))
+                Text(tr("日记 ${p.entries} · 照片 ${p.photos}\n已有 ${p.duplicates} · 内容不同 ${p.conflicts}",
+                    "日記 ${p.entries} · 相片 ${p.photos}\n已有 ${p.duplicates} · 內容不同 ${p.conflicts}",
+                    "${p.entries} entries · ${p.photos} photos\n${p.duplicates} already here · ${p.conflicts} differ"))
+                if (imported.skipped > 0 || imported.missingPhotos > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr("跳过 ${imported.skipped} 条无法识别的记录 · 缺失照片 ${imported.missingPhotos} 张",
+                        "略過 ${imported.skipped} 篇無法辨識的記錄 · 缺失相片 ${imported.missingPhotos} 張",
+                        "${imported.skipped} unreadable entries skipped · ${imported.missingPhotos} photos missing"))
+                }
                 Spacer(Modifier.height(12.dp))
-                Text(tr("无邮票/心情/天气/标签，不映射。重复导入跳过；导入前自动备份。",
-                    "無郵票/心情/天氣/標籤，不映射。重複匯入略過；匯入前自動備份。",
-                    "No stamp/mood/weather/tag fields to map. Re-imports are skipped; a backup is made first."))
+                Text(tr("已导入过的不会重复添加，内容不同时保留本机的；导入前会先自动备份。",
+                    "已匯入過的不會重複新增，內容不同時保留本機的；匯入前會先自動備份。",
+                    "Entries already imported are skipped; where entries differ, yours stay. A backup is made first."))
             }},confirmButton={TextButton({
-                if (job.submit { tick -> "$restored · ${store.importLrrj(uri,p,tick)}" })
-                    job.lrrjPreview=null
-            }){Text(tr("导入","匯入","Import"))}},dismissButton={TextButton({job.lrrjPreview=null}){Text(cancel)}})
+                if (job.submit { tick -> addedFormat.replace("%d", store.importDiary(uri,imported,tick).toString()) })
+                    job.importPreview=null
+            }){Text(tr("导入","匯入","Import"))}},dismissButton={TextButton({job.importPreview=null}){Text(cancel)}})
     }
     if(job.busy) PaperDialog(onDismissRequest={},confirmButton=null,text={
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

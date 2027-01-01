@@ -26,6 +26,7 @@ import java.io.IOException
 class Session : ViewModel() {
     var editing by mutableStateOf<Entry?>(null)
     var settings by mutableStateOf(false)
+    var profile by mutableStateOf(false)
     var viewer by mutableStateOf<Pair<List<String>,Int>?>(null)
     var locked by mutableStateOf(true)
     var stopped:Long? = null
@@ -130,19 +131,29 @@ private fun Diary(
         if (entries != null) pages.SaveableStateProvider("timeline") {
             Journal(entries!!, store, appearance.calendar, draft != null,
                 { time -> drafts.read {
-                    if (!session.settings && session.editing == null && session.viewer == null)
+                    if (!session.settings && !session.profile && session.editing == null && session.viewer == null)
                         session.editing = it ?: Entry(time=time)
                 } },
                 { entry -> drafts.read {
-                    if (session.settings || session.editing != null || session.viewer != null) return@read
+                    if (session.settings || session.profile || session.editing != null || session.viewer != null) return@read
                     if (it != null && it.id != entry.id) conflict = true
                     else session.editing = it ?: entry
                 } },
-                { session.settings = true }, view, fail)
+                { session.profile = true }, view, fail)
         } else if (reducedMotion) Text(tr("加载中…", "載入中…", "Loading…"),
             Modifier.align(Alignment.Center), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         else CircularProgressIndicator(Modifier.align(Alignment.Center))
+        if (entries != null) androidx.compose.animation.AnimatedVisibility(
+            visible = session.profile,
+            enter = if (reducedMotion) EnterTransition.None
+                else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } + fadeIn(tween(Motion.State)),
+            exit = if (reducedMotion) ExitTransition.None
+                else slideOutHorizontally(tween(Motion.State)) { it / 8 } + fadeOut(tween(Motion.State))
+        ) {
+            Profile(entries!!, store, { session.profile = false },
+                { session.settings = true }, fail, active = !session.settings)
+        }
         androidx.compose.animation.AnimatedVisibility(
             visible = session.settings,
             enter = if (reducedMotion) EnterTransition.None

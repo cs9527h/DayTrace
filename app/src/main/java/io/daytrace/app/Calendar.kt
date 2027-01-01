@@ -8,7 +8,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.Layout
@@ -26,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -127,7 +131,7 @@ internal fun MonthHeading(month: YearMonth, currentYear: Int) {
     val cn = arrayOf("一月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","十二月")
     val name = cn[month.monthValue - 1]
     Column(Modifier.fillMaxWidth()
-        .padding(start = 20.dp, top = 22.dp, bottom = 12.dp)) {
+        .padding(start = 16.dp, top = 18.dp, bottom = 8.dp)) {
         // A timeline spanning years must not show bare month names.
         Text(tr(if (month.year == currentYear) name else "${month.year}年$name",
                 if (month.year == currentYear) name else "${month.year}年$name",
@@ -165,27 +169,46 @@ internal fun DateNumber(day: LocalDate, today: LocalDate, filled: Boolean = true
     }
 }
 
+// Continuous calendar: months scroll vertically in the journal list, one
+// heading item plus one item per week, so the sticky title can follow the
+// week actually on screen. Item 0 is the masthead spacer and item 1 the
+// sticky weekday row in Journal; month items start at 2.
+internal val calendarStartMonth: YearMonth = YearMonth.of(1900, 1)
+private const val calendarMonthCount = 201 * 12
+
+private fun monthWeeks(month: YearMonth): Int =
+    (month.atDay(1).dayOfWeek.value % 7 + month.lengthOfMonth() + 6) / 7
+
+private val calendarMonthOffsets: IntArray by lazy {
+    val offsets = IntArray(calendarMonthCount + 1)
+    for (i in 0 until calendarMonthCount)
+        offsets[i + 1] = offsets[i] + 1 + monthWeeks(calendarStartMonth.plusMonths(i.toLong()))
+    offsets
+}
+
+internal fun calendarScrollIndex(month: YearMonth): Int {
+    val index = ((month.year - calendarStartMonth.year) * 12 +
+        month.monthValue - calendarStartMonth.monthValue).coerceIn(0, calendarMonthCount - 1)
+    return 2 + calendarMonthOffsets[index]
+}
+
+internal fun calendarMonthAtItem(itemIndex: Int): YearMonth {
+    val at = (itemIndex - 2).coerceIn(0, calendarMonthOffsets[calendarMonthCount] - 1)
+    var low = 0
+    var high = calendarMonthCount - 1
+    while (low < high) {
+        val mid = (low + high + 1) / 2
+        if (calendarMonthOffsets[mid] <= at) low = mid else high = mid - 1
+    }
+    return calendarStartMonth.plusMonths(low.toLong())
+}
+
 @Composable
-internal fun MonthGrid(
-    selected: LocalDate, today: LocalDate, days: Map<LocalDate, List<Entry>>,
-    store: Store, weekGap: Dp, face: Dp, marked: LocalDate?, onSelect: (LocalDate) -> Unit, open: (LocalDate) -> Unit
-) {
+internal fun WeekdayRow() {
     val locale = uiLocale()
-    val start = YearMonth.of(1, 1)
-    val target = (selected.year - 1) * 12 + selected.monthValue - 1
-    val pager = rememberPagerState(target) { 9999 * 12 }
-    LaunchedEffect(target) {
-        if (target != pager.currentPage) pager.scrollToPage(target)
-    }
-    LaunchedEffect(pager.settledPage) {
-        if (pager.settledPage != target) {
-            val next = start.plusMonths(pager.settledPage.toLong())
-            onSelect(next.atDay(selected.dayOfMonth.coerceAtMost(next.lengthOfMonth())))
-        }
-    }
-    val action = tr("查看当天", "檢視當天", "Show day")
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 9.dp)) {
+    Row(Modifier.fillMaxWidth().background(colors.surface)
+        .padding(horizontal = 13.dp, vertical = 8.dp)) {
         repeat(7) { n ->
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 val name = DayOfWeek.of(if (n == 0) 7 else n).getDisplayName(TextStyle.SHORT, locale)
@@ -197,47 +220,82 @@ internal fun MonthGrid(
             }
         }
     }
-    HorizontalPager(state = pager, verticalAlignment = Alignment.Top, pageSpacing = 10.dp) { page ->
-        val month = start.plusMonths(page.toLong())
-        val shift = month.atDay(1).dayOfWeek.value % 7
-        // Spoken dates, formatted once per page instead of an ISO string
-        // TalkBack reads out digit by digit.
-        val dayPattern = tr("uuuu年M月d日 EEE", "uuuu年M月d日 EEE", "EEE, d MMM uuuu")
-        val dayLabels = remember(month, dayPattern, locale) {
-            val format = DateTimeFormatter.ofPattern(dayPattern, locale)
-            (1..month.lengthOfMonth()).map { month.atDay(it).format(format) }
+}
+
+internal fun LazyListScope.calendarMonths(
+    today: LocalDate, days: Map<LocalDate, List<Entry>>,
+    store: Store, face: Dp, marked: LocalDate?, open: (LocalDate) -> Unit,
+    quick: (LocalDate) -> Unit
+) {
+    items(calendarMonthOffsets[calendarMonthCount],
+        key = { "cal-$it" },
+        contentType = { at ->
+            val month = calendarMonthAtItem(at + 2)
+            if (at == calendarMonthOffsets[(month.year - calendarStartMonth.year) * 12 +
+                    month.monthValue - calendarStartMonth.monthValue]) "month" else "week"
+        }) { at ->
+        val month = calendarMonthAtItem(at + 2)
+        val monthIndex = (month.year - calendarStartMonth.year) * 12 +
+            month.monthValue - calendarStartMonth.monthValue
+        val within = at - calendarMonthOffsets[monthIndex]
+        if (within == 0) {
+            MonthHeading(month, today.year)
+        } else {
+            CalendarWeek(month, within - 1, today, days, store, face, marked, open, quick)
         }
-        // Keep a constant row rhythm across page boundaries, including February.
-        Column(Modifier.padding(top = 5.dp).graphicsLayer {
-            val distance = kotlin.math.abs(pager.getOffsetDistanceInPages(page)).coerceIn(0f, 1f)
-            alpha = 1f - distance * .3f
-        }) {
-            repeat((shift + month.lengthOfMonth() + 6) / 7) { week ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp)) {
-                    repeat(7) { col ->
-                        val d = week * 7 + col - shift + 1
-                        if (d !in 1..month.lengthOfMonth()) {
-                            Spacer(Modifier.weight(1f))
-                        } else {
-                            val date = month.atDay(d)
-                            val entries = days[date].orEmpty()
-                            val chosen = date == marked && date != today
-                            Column(
-                                Modifier.weight(1f).clip(MaterialTheme.shapes.small)
-                                    .clickable { open(date) }
-                                    .semantics(mergeDescendants = true) {
-                                        contentDescription = "${dayLabels[d - 1]} · $action · ${entries.size}"
-                                        this.selected = chosen
-                                    }
-                                    .padding(start = 2.dp, end = 2.dp, bottom = weekGap),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                DateNumber(date, today, entries.isNotEmpty(), chosen)
-                                Spacer(Modifier.height(2.dp))
-                                Postage(date, entries, store, Modifier.width(face))
-                            }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun CalendarWeek(
+    month: YearMonth, week: Int, today: LocalDate, days: Map<LocalDate, List<Entry>>,
+    store: Store, face: Dp, marked: LocalDate?, open: (LocalDate) -> Unit,
+    quick: (LocalDate) -> Unit
+) {
+    val locale = uiLocale()
+    val shift = month.atDay(1).dayOfWeek.value % 7
+    val action = tr("查看当天", "檢視當天", "Show day")
+    val quickLabel = tr("快速记录", "快速記錄", "Quick entry")
+    val haptics = LocalHapticFeedback.current
+    // Spoken dates, formatted once per week instead of an ISO string
+    // TalkBack reads out digit by digit.
+    val dayPattern = tr("uuuu年M月d日 EEE", "uuuu年M月d日 EEE", "EEE, d MMM uuuu")
+    val dayLabels = remember(month, week, dayPattern, locale) {
+        val format = DateTimeFormatter.ofPattern(dayPattern, locale)
+        (0..6).map { col ->
+            val d = week * 7 + col - shift + 1
+            if (d in 1..month.lengthOfMonth()) month.atDay(d).format(format) else ""
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp)) {
+        repeat(7) { col ->
+            val d = week * 7 + col - shift + 1
+            if (d !in 1..month.lengthOfMonth()) {
+                Spacer(Modifier.weight(1f))
+            } else {
+                val date = month.atDay(d)
+                val entries = days[date].orEmpty()
+                val chosen = date == marked && date != today
+                Column(
+                    Modifier.weight(1f).clip(MaterialTheme.shapes.small)
+                        .combinedClickable(onClick = { open(date) },
+                            onLongClickLabel = quickLabel,
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                quick(date)
+                            })
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "${dayLabels[col]} · $action · ${entries.size}"
+                            this.selected = chosen
+                            onLongClick(quickLabel) { quick(date); true }
                         }
-                    }
+                        .padding(start = 2.dp, end = 2.dp, bottom = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    DateNumber(date, today, entries.isNotEmpty(), chosen)
+                    Spacer(Modifier.height(2.dp))
+                    Postage(date, entries, store, Modifier.width(face))
                 }
             }
         }

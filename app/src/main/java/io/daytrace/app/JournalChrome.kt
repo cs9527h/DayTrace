@@ -4,8 +4,11 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.clip
@@ -42,12 +45,31 @@ internal fun NewEntryButton(draft: Boolean, action: () -> Unit) {
     val label = if (draft) tr("继续草稿", "繼續草稿", "Resume draft") else tr("新建日记", "新增日記", "New entry")
     val source = remember { MutableInteractionSource() }
     val down by source.collectIsPressedAsState()
-    val amount by animateFloatAsState(if (down) .92f else 1f, tween(Motion.Press), label = "write press")
+    val amount by animateFloatAsState(if (down) .96f else 1f,
+        tween(Motion.Press, easing = Motion.Ease), label = "write press")
+    // The button has two homes (centre of the bottom bar, bottom-end of a
+    // day) and only ever exists in one of them. It must never travel between
+    // them: the old copy leaves with its screen and this one fades in where
+    // it stands, with no slide and no scale. Tab switches keep the same
+    // composition, so they do not replay the fade.
+    val reducedMotion = rememberReducedMotion()
+    val entrance = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) entrance.snapTo(1f)
+        else entrance.animateTo(1f, tween(Motion.Fade, delayMillis = 30, easing = Motion.Ease))
+    }
+    // A short, dark contact shadow grounds the disc on the paper instead of
+    // the tall soft one that made it hover; pressing settles it further.
+    val lift by animateDpAsState(if (down) 2.dp else 4.dp,
+        tween(Motion.Press, easing = Motion.Ease), label = "write lift")
     Surface(onClick = action, shape = CircleShape, color = MaterialTheme.colorScheme.primary,
-        shadowElevation = 6.dp,
-        interactionSource = source, modifier = Modifier.size(56.dp).graphicsLayer {
-            scaleX = amount; scaleY = amount
-        }) {
+        shadowElevation = 0.dp,
+        interactionSource = source, modifier = Modifier.size(56.dp)
+            .shadow(lift, CircleShape, ambientColor = Color.Black.copy(alpha = .12f),
+                spotColor = Color.Black.copy(alpha = .20f))
+            .graphicsLayer {
+                scaleX = amount; scaleY = amount; alpha = entrance.value
+            }) {
         Box(contentAlignment = Alignment.Center) {
             if (draft) Ink(Glyph.Pen, label, Modifier.size(22.dp))
             else {
@@ -108,13 +130,13 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
 private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val ink by animateColorAsState(if (active) colors.primary else colors.onSurfaceVariant,
-        tween(Motion.State), label = "tab ink")
+        tween(Motion.State, easing = Motion.Ease), label = "tab ink")
     val selected by animateFloatAsState(if (active) 1f else 0f, tween(Motion.State, easing = Motion.Ease),
         label = "tab position")
     Box(Modifier.size(56.dp).clip(CircleShape).selectable(active, role = Role.Tab, onClick = choose)
         .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(26.dp).graphicsLayer {
-            scaleX = .94f + .06f * selected
+            scaleX = .97f + .03f * selected
             scaleY = scaleX
         }) {
             val unit = size.width / 26
@@ -176,8 +198,8 @@ internal fun DayHeader(day: LocalDate, records: List<Entry>, store: Store) {
 internal fun FavoriteInk(active: Boolean) {
     val colors = MaterialTheme.colorScheme
     val tint by animateColorAsState(if (active) colors.tertiary else colors.onSurfaceVariant,
-        tween(Motion.State), label = "favorite ink")
-    val amount by animateFloatAsState(if (active) 1.1f else 1f,
+        tween(Motion.State, easing = Motion.Ease), label = "favorite ink")
+    val amount by animateFloatAsState(if (active) 1.06f else 1f,
         tween(Motion.State, easing = Motion.Ease), label = "favorite size")
     Ink(Glyph.Heart,
         if (active) tr("取消收藏", "取消收藏", "Remove favorite") else tr("收藏", "收藏", "Favorite"),
@@ -187,7 +209,7 @@ internal fun FavoriteInk(active: Boolean) {
 @Composable
 internal fun DetailPage(
     entry: Entry, store: Store, back: () -> Unit, edit: () -> Unit, favorite: () -> Unit,
-    remove: () -> Unit, onView: (List<String>, Int) -> Unit
+    remove: () -> Unit, onView: (List<String>, Int) -> Unit, share: () -> Unit = {}
 ) {
     var menu by rememberSaveable(entry.id) { mutableStateOf(false) }
     val pattern = tr("uuuu年M月d日 EEE HH:mm", "uuuu年M月d日 EEE HH:mm",
@@ -210,6 +232,7 @@ internal fun DetailPage(
                 Box {
                     RoundAction({ menu = true }) { MoreInk(tr("日记操作", "日記操作", "Entry options")) }
                     PaperMenu(menu, onDismissRequest = { menu = false }) {
+                        MenuOption(tr("分享", "分享", "Share"), Glyph.Share) { menu = false; share() }
                         MenuOption(tr("移入回收站", "移至回收筒", "Move to trash"), Glyph.Bin, danger = true) { menu = false; remove() }
                     }
                 }

@@ -87,4 +87,42 @@ class SyncChannelTest {
         check(SyncChannels::class.java.declaredMethods.filter { it.name == "requireWritable" }
             .all { it.parameterTypes.contentEquals(arrayOf(io.daytrace.app.sync.Capabilities::class.java)) })
     }
+
+    @Test
+    fun oneDriveParamsAndTokenCredentials() {
+        val params = SyncChannelParams(oneDrivePrefix = "daytrace/v1")
+        val map = params.toMap()
+        assertEquals("daytrace/v1", map["oneDrivePrefix"])
+        // 非秘密参数表中不得出现令牌字段。
+        assertEquals(
+            false,
+            map.keys.any { it.contains("token", ignoreCase = true) }
+        )
+        // 指纹随子目录变化，不含位置明文。
+        assertNotEquals(
+            params.fingerprint(SyncChannel.ONEDRIVE, "space-1", null),
+            params.copy(oneDrivePrefix = "other/v1")
+                .fingerprint(SyncChannel.ONEDRIVE, "space-1", null)
+        )
+        // 令牌组与凭据 map 往返；缺 refresh 时返回 null 不猜测。
+        val tokens = io.daytrace.app.sync.OneDriveTokens(
+            "access-x", "refresh-x", 123456789L
+        )
+        val credentials = oneDriveTokensToCredentials(tokens)
+        val restored = oneDriveTokensFromCredentials(credentials)!!
+        assertEquals("access-x", restored.accessToken)
+        assertEquals("refresh-x", restored.refreshToken)
+        assertEquals(123456789L, restored.expiresAtEpochMilli)
+        assertEquals(
+            null,
+            oneDriveTokensFromCredentials(
+                credentials - SyncCredentialKeys.ONEDRIVE_REFRESH_TOKEN
+            )
+        )
+        // 凭据编解码往返保留令牌特殊字符。
+        assertEquals(
+            credentials,
+            decodeCredentialMap(encodeCredentialMap(credentials))
+        )
+    }
 }

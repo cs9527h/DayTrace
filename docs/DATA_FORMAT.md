@@ -4,7 +4,7 @@
 
 ## 完整 ZIP
 
-这是唯一支持在应用内导入的格式。使用常规 ZIP、无注释，按以下顺序写入。文件名使用 UTF-8，不使用绝对路径、目录项、ZIP64 或多卷压缩。
+完整恢复与合并走此格式（设置「导入 → 拾光日记备份」）。使用常规 ZIP、无注释，按以下顺序写入。文件名使用 UTF-8，不使用绝对路径、目录项、ZIP64 或多卷压缩。
 
 1. `manifest.json` 包含整数 `version`（1）及字符串 `journal.json`（后一个文件原始字节的 SHA-256，小写十六进制）。
 2. `journal.json` 包含整数 `version`（1），数组 `entries`、可选对象 `draft`、对象 `media` 与 `appearance`。没有草稿时省略该键。
@@ -38,6 +38,19 @@
 - CSV 使用 UTF-8 和 CRLF，列为 id、time、zone、text、tags、mood、weather、favorite、photos。时间为 ISO 8601 带时差时间，图片 UUID 以空格分隔。引号按 CSV 规则加倍，潜在公式字段前加单引号。跨表格软件打开时仍建议按文本导入。
 
 后三类阅读导出均不包含草稿与回收站，不应代替 ZIP。
+
+## 通用导入
+
+设置「导入 → 导入日记」自动识别以下格式，统一先预览计数（日记/照片/已有/内容不同/跳过/缺失照片），确认后先自动备份当前库到应用私有目录（保留最近 5 份），再同事务合并。条目 ID 由源 ID 或内容指纹确定性派生：重复导入零新增，同 ID 内容不同保留本地不覆盖。源中标记已删除的记录导入回收站。无法识别的单条记录跳过并计数，不拖垮整批；结构整体不可识别时整包拒绝。
+
+- Markdown：单文件或 ZIP 包（多篇 .md）。支持 frontmatter（id/date/title/tags/mood/weather/favorite/zone/images）、无 frontmatter 纯文本（日期取文件名中的 yyyy-MM-dd，否则取文件修改时间）、一篇多条 frontmatter 分段、拾光日记自家 Markdown 阅读副本（照片为内嵌数据，不恢复）。ZIP 包内相对路径图片引用随正文导入。
+- JSON：条目数组，或含 entries/diaries/records/items/data 数组的对象，或单条对象。字段别名：text/content/body/note、time/date/created_at/timestamp 等（ISO 时间或 epoch 秒/毫秒）、id/uuid、tags（数组或字符串）、mood、weather、favorite/starred、zone/timezone。自家 JSON 导出的 UUID 沿用，往返幂等；其照片只有摘要无本体，不恢复。
+- CSV：RFC 4180 引号规则，分隔符自动识别逗号/分号/制表符；需含日期列与正文列（中英文表头均可）。自家 CSV 导出可直接导回（公式防护前缀自动还原，照片列不恢复）。
+- Day One JSON：单文件或 ZIP 包（Journal.json + photos/）。映射 uuid/creationDate/timeZone/text（去除 dayone-moment 图片占位）/tags/starred/weather.conditionsDescription/photos.identifier。
+- Journey JSON：单文件或 ZIP 包（.json + 照片文件）。映射 id/date_journal/timezone/text（HTML 转纯文本）/tags/favourite/weather.description/photos 文件名。数字型 mood 编码映射未知，不导入。
+- 旅人日记 lrrj v2 备份包：manifest.json + diaries/*.md + images/，只导入正文与照片（该格式无邮票/心情/天气/标签）。
+
+Day One 与 Journey 的字段映射按其公开导出结构实现，尚未经脱敏真实样本验证，不宣称完全兼容；未知字段不猜测、不映射。单文件上限 128 MiB、ZIP 上限 2 GB、单次最多 50000 条；照片逐张校验可解码，包内缺失的照片计数提示、正文照常导入。
 
 ## 当前限制
 

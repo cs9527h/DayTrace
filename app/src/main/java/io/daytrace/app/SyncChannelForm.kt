@@ -36,6 +36,7 @@ internal class ChannelFormState(initial: SyncChannelParams) {
     var davBaseUrl by mutableStateOf(initial.davBaseUrl)
     var davUsername by mutableStateOf(initial.davUsername)
     var davPrefix by mutableStateOf(initial.davPrefix)
+    var oneDrivePrefix by mutableStateOf(initial.oneDrivePrefix)
     var serverBaseUrl by mutableStateOf(initial.serverBaseUrl)
     var serverUsername by mutableStateOf(initial.serverUsername)
     var serverDeviceName by mutableStateOf(initial.serverDeviceName)
@@ -51,6 +52,10 @@ internal class ChannelFormState(initial: SyncChannelParams) {
     var serverPassword by mutableStateOf("")
     var serverSpaceName by mutableStateOf("")
 
+    // OneDrive 登录状态（令牌在 Keystore 暂存/凭据存储中，
+    // 表单只持有是否已登录，不持有令牌本身）。
+    var oneDriveLoggedIn by mutableStateOf(false)
+
     fun toParams(): SyncChannelParams = SyncChannelParams(
         s3Endpoint = s3Endpoint.trim(),
         s3Region = s3Region.trim(),
@@ -60,6 +65,7 @@ internal class ChannelFormState(initial: SyncChannelParams) {
         davBaseUrl = davBaseUrl.trim(),
         davUsername = davUsername.trim(),
         davPrefix = davPrefix.trim(),
+        oneDrivePrefix = oneDrivePrefix.trim(),
         serverBaseUrl = serverBaseUrl.trim(),
         serverUsername = serverUsername.trim(),
         serverDeviceName = serverDeviceName.trim(),
@@ -91,6 +97,9 @@ internal class ChannelFormState(initial: SyncChannelParams) {
                 put(SyncCredentialKeys.S3_SESSION_TOKEN, s3SessionToken)
             }
             SyncChannel.WEBDAV -> put(SyncCredentialKeys.DAV_PASSWORD, davPassword)
+            // OneDrive 令牌由 OAuth 登录写入暂存/凭据存储，
+            // existing 即当前令牌组，表单不增删。
+            SyncChannel.ONEDRIVE -> Unit
             SyncChannel.SERVER, SyncChannel.LOCAL -> Unit
         }
         return merged
@@ -105,12 +114,60 @@ internal class ChannelFormState(initial: SyncChannelParams) {
     }
 }
 
+/** WebDAV 服务商预设：只预填公开地址，不预置任何凭据。 */
+internal object WebDavPresets {
+    const val JIANGUOYUN_URL = "https://dav.jianguoyun.com/dav/"
+
+    fun isJianguoyun(url: String): Boolean =
+        url.trim().startsWith("https://dav.jianguoyun.com/")
+}
+
+/**
+ * 向导「登录」步必填项检查，返回缺失项键（界面负责本地化文案）。
+ * 只查非空，不校验格式；真正的连通与能力结论来自连接测试/探测，
+ * 本检查通过不代表服务可用。本地目录不走登录步。
+ */
+internal fun channelLoginMissing(
+    channel: SyncChannel,
+    state: ChannelFormState
+): List<String> {
+    val missing = mutableListOf<String>()
+    fun need(key: String, value: String) {
+        if (value.isBlank()) missing += key
+    }
+    when (channel) {
+        SyncChannel.SERVER -> {
+            need("serverUrl", state.serverBaseUrl)
+            need("username", state.serverUsername)
+            need("password", state.serverPassword)
+        }
+        SyncChannel.S3 -> {
+            need("endpoint", state.s3Endpoint)
+            need("region", state.s3Region)
+            need("bucket", state.s3Bucket)
+            need("accessKeyId", state.s3AccessKeyId)
+            need("secret", state.s3Secret)
+        }
+        SyncChannel.WEBDAV -> {
+            need("davUrl", state.davBaseUrl)
+            need("username", state.davUsername)
+            need("appPassword", state.davPassword)
+        }
+        SyncChannel.ONEDRIVE -> {
+            if (!state.oneDriveLoggedIn) missing += "oneDriveLogin"
+        }
+        SyncChannel.LOCAL -> Unit
+    }
+    return missing
+}
+
 @Composable
 internal fun ChannelForm(
     channel: SyncChannel,
     state: ChannelFormState,
     enabled: Boolean,
-    secretHint: String? = null
+    secretHint: String? = null,
+    onOneDriveLogin: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
     var advanced by remember(channel) { mutableStateOf(false) }
@@ -194,11 +251,38 @@ internal fun ChannelForm(
                 )
             }
             SyncChannel.WEBDAV -> {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        tr("服务商预设", "服務商預設", "Provider preset"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    TextButton(
+                        onClick = { state.davBaseUrl = WebDavPresets.JIANGUOYUN_URL },
+                        enabled = enabled
+                    ) {
+                        Text(tr("坚果云", "堅果雲", "Jianguoyun"))
+                    }
+                }
                 FormField(
                     tr("WebDAV 地址", "WebDAV 地址", "WebDAV URL"),
                     state.davBaseUrl, { state.davBaseUrl = it }, enabled,
-                    "https://dav.example.com/remote.php/dav/files/user/DayTrace"
+                    WebDavPresets.JIANGUOYUN_URL
                 )
+                if (WebDavPresets.isJianguoyun(state.davBaseUrl)) {
+                    Text(
+                        tr(
+                            "坚果云：用户名填登录邮箱；密码不是登录密码，须在坚果云网页「账户信息 → 安全选项 → 第三方应用管理」添加应用密码后填入。",
+                            "堅果雲：使用者名稱填登入信箱；密碼不是登入密碼，須在堅果雲網頁「帳戶資訊 → 安全選項 → 第三方應用管理」新增應用密碼後填入。",
+                            "Jianguoyun: username is your login email; the password is not your login password — create an app password under Account → Security → Third-party apps on the Jianguoyun website."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
                 FormField(
                     tr("用户名", "使用者名稱", "Username"),
                     state.davUsername, { state.davUsername = it }, enabled
@@ -213,6 +297,52 @@ internal fun ChannelForm(
                         "推荐可吊销的应用密码；Keystore 加密保存。Nextcloud/坚果云未真实验证，先连接测试。",
                         "推薦可撤銷的應用密碼；Keystore 加密保存。Nextcloud/堅果雲未真實驗證，先連線測試。",
                         "App passwords recommended (revocable); Keystore-encrypted. Nextcloud/Jianguoyun unverified on real services — test first."
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            SyncChannel.ONEDRIVE -> {
+                Text(
+                    tr(
+                        "使用 Microsoft 账号登录，只申请应用专属目录权限（Files.ReadWrite.AppFolder），同步数据放在 OneDrive 的 Apps 文件夹下，应用看不到你的其他文件。令牌 Keystore 加密保存。",
+                        "使用 Microsoft 帳號登入，只申請應用專屬目錄權限（Files.ReadWrite.AppFolder），同步資料放在 OneDrive 的 Apps 資料夾下，應用看不到你的其他檔案。令牌 Keystore 加密保存。",
+                        "Sign in with a Microsoft account. Only app-folder access (Files.ReadWrite.AppFolder) is requested; sync data lives under Apps in OneDrive and the app can't see your other files. Tokens are Keystore-encrypted."
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (state.oneDriveLoggedIn) {
+                            tr("已登录 Microsoft 账号", "已登入 Microsoft 帳號", "Signed in to Microsoft")
+                        } else {
+                            tr("尚未登录", "尚未登入", "Not signed in")
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    TextButton(
+                        onClick = { onOneDriveLogin?.invoke() },
+                        enabled = enabled && onOneDriveLogin != null
+                    ) {
+                        Text(
+                            if (state.oneDriveLoggedIn) {
+                                tr("重新登录", "重新登入", "Sign in again")
+                            } else {
+                                tr("登录 Microsoft 账号", "登入 Microsoft 帳號", "Sign in with Microsoft")
+                            }
+                        )
+                    }
+                }
+                Text(
+                    tr(
+                        "登录在系统浏览器完成；条件写能力以连接测试实测为准，未通过则暂停写入。真实账号尚未验证，先连接测试。",
+                        "登入在系統瀏覽器完成；條件寫能力以連線測試實測為準，未通過則暫停寫入。真實帳號尚未驗證，先連線測試。",
+                        "Sign-in happens in the system browser. Conditional-write support is decided by the connection test probe; writes pause if it fails. Unverified on real accounts — test first."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
@@ -252,6 +382,10 @@ internal fun ChannelForm(
                     SyncChannel.WEBDAV -> FormField(
                         tr("子目录前缀", "子目錄前綴", "Subfolder prefix"),
                         state.davPrefix, { state.davPrefix = it }, enabled
+                    )
+                    SyncChannel.ONEDRIVE -> FormField(
+                        tr("应用目录下子目录", "應用目錄下子目錄", "Subfolder in app folder"),
+                        state.oneDrivePrefix, { state.oneDrivePrefix = it }, enabled
                     )
                     SyncChannel.SERVER, SyncChannel.LOCAL -> Unit
                 }

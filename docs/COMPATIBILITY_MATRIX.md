@@ -22,7 +22,8 @@
 | WebDAV（Apache mod_dav） | 适配器已实现 | ❌ CI 脚本就绪待首跑 | 待实测 | 待实测 | 待实测 | CI 靶机 httpd:2.4.62 + tools/ci-webdav-httpd.conf（显式 DavLockDB）；mod_dav 弱 ETag 期间立即 If-Match CAS 不可用，条件写记 false 拒绝多写；死属性存 SHA 单独探测 |
 | WebDAV（Nextcloud） | 同上 | ❌ 未验证 | 未知 | 未知 | 未知 | 需自建 Nextcloud 实例实测；应用密码流程待验 |
 | WebDAV（坚果云） | 同上 | ❌ 未验证 | 未知 | 未知 | 未知 | 需真实账号；流量配额与条件写支持待实测 |
-| OneDrive / Google Drive / Dropbox | 未实现 | ⛔ 未启动 | — | — | — | 可行性见 CLOUD_CHANNELS.md |
+| OneDrive（Graph AppFolder） | 适配器已实现（OAuth PKCE + 向导） | ❌ 未验证（仅假 Graph 传输层单测） | 待实测（探针决定，含上传会话交错） | 待实测 | 待实测 | 需真实 Microsoft 账号跑 probeCapabilities + 契约；见 CLOUD_CHANNELS.md 第 2 节 |
+| Google Drive / Dropbox | 未实现 | ⛔ 未启动 | — | — | — | 可行性见 CLOUD_CHANNELS.md |
 | 百度网盘 / 115 | 未实现 | ⛔ 仅研究 | — | — | — | 官方路径与准入见 CLOUD_CHANNELS.md；禁止逆向私人接口 |
 
 ## 2. Android 版本矩阵

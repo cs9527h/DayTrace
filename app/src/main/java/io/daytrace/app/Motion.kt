@@ -15,12 +15,17 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 
 internal object Motion {
-    const val Press = 100
-    const val State = 155
-    const val Page = 260
-    const val Sheet = 300
-    const val Photo = 260
-    val Ease = CubicBezierEasing(.22f, .75f, .22f, 1f)
+    const val Press = 110
+    const val State = 200
+    const val Fade = 240
+    const val Page = 320
+    const val Sheet = 360
+    const val Photo = 320
+    // Weighted, not floaty: a gentler attack than the old (.22, .75, .22, 1)
+    // so movement gathers instead of jumping, then a long settle with no
+    // overshoot. Paired with the longer durations and shorter travel below,
+    // peak speed drops by roughly half while the start stays responsive.
+    val Ease = CubicBezierEasing(.32f, .72f, .24f, 1f)
 }
 
 /** A single live lazy layout. Never retain or draw a detached list to animate an exit. */
@@ -34,10 +39,10 @@ internal data class Place(val page: Section, val date: LocalDate?, val detail: B
 
 internal enum class Arrival(val x: Int, val y: Int, val scale: Float, val duration: Int) {
     Still(0,0,1f,0),
-    NextTab(14,0,1f,Motion.State), PreviousTab(-14,0,1f,Motion.State),
-    OpenDay(0,10,.978f,Motion.Page), OpenDetail(0,15,.986f,Motion.Page),
-    Filter(0,-8,1f,Motion.State), Forward(24,0,1f,Motion.Page),
-    Back(-12,0,1.008f,Motion.State), NextDay(13,0,1f,Motion.State), PreviousDay(-13,0,1f,Motion.State)
+    NextTab(10,0,1f,Motion.State), PreviousTab(-10,0,1f,Motion.State),
+    OpenDay(0,8,.988f,Motion.Page), OpenDetail(0,10,.992f,Motion.Page),
+    Filter(0,-6,1f,Motion.State), Forward(16,0,1f,Motion.Page),
+    Back(-8,0,1.004f,Motion.State), NextDay(10,0,1f,Motion.State), PreviousDay(-10,0,1f,Motion.State)
 }
 
 internal fun arrival(from: Place, to: Place): Arrival = when {
@@ -98,6 +103,7 @@ internal fun Modifier.pageMotion(place: Place): Modifier {
         translationY = spec.y.dp.toPx() * left
         scaleX = 1f + (spec.scale - 1f) * left
         scaleY = scaleX
-        alpha = 1f - .18f * left
+        // More of the transition is carried by the fade, less by travel.
+        alpha = 1f - .30f * left
     }
 }

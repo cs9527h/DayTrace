@@ -4,6 +4,11 @@ import android.content.Context
 import androidx.core.net.toUri
 import io.daytrace.app.sync.Capabilities
 import io.daytrace.app.sync.DeviceRegistration
+import io.daytrace.app.sync.HttpSyncPolicy
+import io.daytrace.app.sync.OneDriveConfig
+import io.daytrace.app.sync.OneDriveSyncAdapter
+import io.daytrace.app.sync.OneDriveTokenProvider
+import io.daytrace.app.sync.OneDriveTokens
 import io.daytrace.app.sync.S3Config
 import io.daytrace.app.sync.S3SyncAdapter
 import io.daytrace.app.sync.ServerSyncAdapter
@@ -21,29 +26,57 @@ import java.util.Base64
 import java.util.UUID
 
 /**
- * 统一同步渠道层（第六阶段子任务 D）：四渠道选择与接线。
+ * 统一同步渠道层（第六阶段子任务 D）：渠道选择与接线。
  *
- * 渠道：本地目录（SAF）/ 自建服务器 / S3 / WebDAV，均为已实现渠道，
- * 界面只显示这四项。非秘密参数存 [SyncExperimentConfig] 偏好；
- * 凭据（S3 访问密钥、WebDAV 密码、服务端设备令牌）只存
+ * 渠道：本地目录（SAF）/ 自建服务器 / S3 / WebDAV / OneDrive，
+ * 均为已实现渠道；但新建/加入向导只显示 OneDrive / S3 / WebDAV
+ * （见 [syncWizardChannels]），自建服务器与本地目录只服务已加入
+ * 空间。非秘密参数存 [SyncExperimentConfig] 偏好；
+ * 凭据（S3 访问密钥、WebDAV 密码、服务端设备令牌、OneDrive
+ * OAuth 令牌）只存
  * [SyncCredentialStore] 的 Keystore 包装文件，不入普通偏好、日志、
  * 数据库与备份（应用备份整体关闭，见 AndroidManifest/extraction）。
  *
- * 每次同步会话前必须 [SyncChannels.probe]：S3/WebDAV 实测能力、
- * 自建服务器核对版本/能力/会话、本地目录如实声明无多写能力；
+ * 每次同步会话前必须 [SyncChannels.probe]：S3/WebDAV/OneDrive
+ * 实测能力、自建服务器核对版本/能力/会话、本地目录如实声明无
+ * 多写能力；
  * 能力不足直接拒绝。无独占租约的渠道无法安全降级为单写者。
  */
 internal enum class SyncChannel(val id: String) {
     LOCAL("local"),
     SERVER("server"),
     S3("s3"),
-    WEBDAV("webdav");
+    WEBDAV("webdav"),
+    ONEDRIVE("onedrive");
 
     companion object {
         fun fromId(id: String?): SyncChannel =
             entries.firstOrNull { it.id == id } ?: LOCAL
     }
 }
+
+/**
+ * 新建/加入向导可选渠道：OneDrive（Graph AppFolder，曹朔确认
+ * 应用注册）/ S3 / WebDAV，去掉自建服务器入口。本地目录写入
+ * 已暂停，同样不进向导。
+ *
+ * SERVER / LOCAL 的适配器、配置与已加入空间的状态、编辑、
+ * 设备管理、密钥轮换、退出路径全部保留，已加入用户不受影响；
+ * 只是未加入时界面不再显示、也不能新建/加入这两个渠道。
+ */
+internal val syncWizardChannels: List<SyncChannel> =
+    listOf(SyncChannel.ONEDRIVE, SyncChannel.S3, SyncChannel.WEBDAV)
+
+/**
+ * 向导渠道净化：配置或界面保存状态里的 server / local / 未知值
+ * 一律回落到默认渠道 OneDrive。避免退出 server 空间、或恢复旧
+ * 界面状态后，server
+ * 表单在向导里重新出现。已加入空间走 [SyncChannel.fromId]，
+ * 不经此净化。
+ */
+internal fun syncWizardChannel(id: String?): SyncChannel =
+    syncWizardChannels.firstOrNull { it.id == id }
+        ?: syncWizardChannels.first()
 
 /** 渠道非秘密参数（可入偏好）。凭据字段不在此类型中。 */
 internal data class SyncChannelParams(
@@ -57,6 +90,9 @@ internal data class SyncChannelParams(
     val davBaseUrl: String = "",
     val davUsername: String = "",
     val davPrefix: String = "",
+    // OneDrive（AppFolder 下子目录；账号由 OAuth 令牌决定，
+    // 非秘密参数不含账号标识）
+    val oneDrivePrefix: String = "daytrace/v1",
     // 自建服务器
     val serverBaseUrl: String = "",
     val serverUsername: String = "",
@@ -77,6 +113,7 @@ internal data class SyncChannelParams(
         "davBaseUrl" to davBaseUrl,
         "davUsername" to davUsername,
         "davPrefix" to davPrefix,
+        "oneDrivePrefix" to oneDrivePrefix,
         "serverBaseUrl" to serverBaseUrl,
         "serverUsername" to serverUsername,
         "serverDeviceName" to serverDeviceName,
@@ -97,6 +134,10 @@ internal data class SyncChannelParams(
             SyncChannel.SERVER -> "$serverBaseUrl|${spaceId.orEmpty()}"
             SyncChannel.S3 -> "$s3Endpoint|$s3Region|$s3Bucket|$s3Prefix|$s3PathStyle"
             SyncChannel.WEBDAV -> "$davBaseUrl|$davPrefix"
+            // OneDrive 位置由令牌所属账号 + AppFolder 子目录决定；
+            // 指纹不含令牌与账号标识，换账号登录后靠连接测试与
+            // 空间元数据校验拦截错位，不靠指纹。
+            SyncChannel.ONEDRIVE -> "approot|$oneDrivePrefix"
         }
         return channel.id + ":" +
             sha256Hex(location.toByteArray(Charsets.UTF_8)).take(16)
@@ -119,6 +160,7 @@ internal data class SyncChannelParams(
                 davBaseUrl = str("davBaseUrl", defaults.davBaseUrl),
                 davUsername = str("davUsername", defaults.davUsername),
                 davPrefix = str("davPrefix", defaults.davPrefix),
+                oneDrivePrefix = str("oneDrivePrefix", defaults.oneDrivePrefix),
                 serverBaseUrl = str("serverBaseUrl", defaults.serverBaseUrl),
                 serverUsername = str("serverUsername", defaults.serverUsername),
                 serverDeviceName = str("serverDeviceName", defaults.serverDeviceName),
@@ -140,6 +182,33 @@ internal object SyncCredentialKeys {
     const val DAV_PASSWORD = "davPassword"
     const val SERVER_TOKEN = "serverToken"
     const val SERVER_DEVICE_ID = "serverDeviceId"
+    const val ONEDRIVE_ACCESS_TOKEN = "oneDriveAccessToken"
+    const val ONEDRIVE_REFRESH_TOKEN = "oneDriveRefreshToken"
+    const val ONEDRIVE_EXPIRES_AT = "oneDriveExpiresAt"
+}
+
+/** OneDrive 令牌组 ↔ 凭据 map（只出现在 Keystore 包装文件内）。 */
+internal fun oneDriveTokensToCredentials(tokens: OneDriveTokens): Map<String, String> =
+    mapOf(
+        SyncCredentialKeys.ONEDRIVE_ACCESS_TOKEN to tokens.accessToken,
+        SyncCredentialKeys.ONEDRIVE_REFRESH_TOKEN to tokens.refreshToken,
+        SyncCredentialKeys.ONEDRIVE_EXPIRES_AT to tokens.expiresAtEpochMilli.toString()
+    )
+
+/**
+ * 凭据 map → OneDrive 令牌组；缺 access/refresh 返回 null。
+ * 过期时刻缺失/非法时按已过期处理（首次使用即刷新），不猜测。
+ */
+internal fun oneDriveTokensFromCredentials(
+    credentials: Map<String, String>
+): OneDriveTokens? {
+    val access = credentials[SyncCredentialKeys.ONEDRIVE_ACCESS_TOKEN]
+        ?.takeIf { it.isNotBlank() } ?: return null
+    val refresh = credentials[SyncCredentialKeys.ONEDRIVE_REFRESH_TOKEN]
+        ?.takeIf { it.isNotBlank() } ?: return null
+    val expiresAt = credentials[SyncCredentialKeys.ONEDRIVE_EXPIRES_AT]
+        ?.toLongOrNull() ?: 0L
+    return OneDriveTokens(access, refresh, expiresAt)
 }
 
 /** 凭据 map 编解码：每行 key=Base64(value)，纯函数可单测。 */
@@ -310,6 +379,43 @@ internal object SyncChannels {
                 maxAttempts = params.maxAttempts
             )
         )
+        SyncChannel.ONEDRIVE -> {
+            val tokens = oneDriveTokensFromCredentials(credentials)
+                ?: throw SyncException.Permanent(
+                    "尚未登录 OneDrive，请先在向导中登录 Microsoft 账号"
+                )
+            // 令牌刷新轮换后立即持久化：已加入空间写回每空间凭据
+            // 存储，未加入（向导测试/创建/加入中）写回暂存区，
+            // 避免新 refresh token 只存在内存中。
+            val provider = OneDriveTokenProvider(
+                initial = tokens,
+                policy = HttpSyncPolicy(
+                    connectTimeoutMs = params.connectTimeoutMs,
+                    readTimeoutMs = params.readTimeoutMs,
+                    maxAttempts = params.maxAttempts
+                ),
+                onRefreshed = { refreshed ->
+                    if (spaceId != null) {
+                        val store = SyncCredentialStore(context)
+                        val merged = store.load(spaceId, SyncChannel.ONEDRIVE)
+                            .toMutableMap()
+                        merged.putAll(oneDriveTokensToCredentials(refreshed))
+                        store.save(spaceId, SyncChannel.ONEDRIVE, merged)
+                    } else {
+                        OneDriveAuthStaging.saveStagedTokens(context, refreshed)
+                    }
+                }
+            )
+            OneDriveSyncAdapter(
+                OneDriveConfig(
+                    prefix = params.oneDrivePrefix.trim(),
+                    connectTimeoutMs = params.connectTimeoutMs,
+                    readTimeoutMs = params.readTimeoutMs,
+                    maxAttempts = params.maxAttempts
+                ),
+                provider
+            )
+        }
         SyncChannel.SERVER -> ServerSyncAdapter(
             baseUrl = params.serverBaseUrl.trim(),
             token = credentials[SyncCredentialKeys.SERVER_TOKEN]
@@ -327,14 +433,17 @@ internal object SyncChannels {
     }
 
     /**
-     * 会话前能力探测：S3/WebDAV 写探针对象实测；自建服务器核对
-     * /v1/meta 兼容与令牌会话；本地目录无可探测项，如实返回声明。
+     * 会话前能力探测：S3/WebDAV/OneDrive 写探针对象实测；自建
+     * 服务器核对 /v1/meta 兼容与令牌会话；本地目录无可探测项，
+     * 如实返回声明。
      */
     fun probe(channel: SyncChannel, adapter: SyncAdapter): Capabilities =
         when (channel) {
             SyncChannel.S3 -> (adapter as S3SyncAdapter).probeCapabilities()
             SyncChannel.WEBDAV ->
                 (adapter as WebDavSyncAdapter).probeCapabilities()
+            SyncChannel.ONEDRIVE ->
+                (adapter as OneDriveSyncAdapter).probeCapabilities()
             SyncChannel.SERVER -> {
                 val server = adapter as ServerSyncAdapter
                 server.checkServerCompatibility()

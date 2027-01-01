@@ -1,5 +1,6 @@
 package io.daytrace.app
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,6 +23,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import io.daytrace.app.sync.AppearancePayload
 import io.daytrace.app.sync.DeviceRegistration
 import io.daytrace.app.sync.EntryPayload
@@ -47,7 +50,11 @@ import java.util.Date
 /**
  * 实验性同步设置界面（sync/v1 实验分支，默认关闭）。
  *
- * 四个已实现渠道：本地目录 / 自建服务器 / S3 / WebDAV。渠道配置、
+ * 未加入空间时走三步向导：选渠道 → 登录 → 完成（创建/加入空间），
+ * 每步只显示当前步内容。向导只显示加密网盘渠道 OneDrive / S3 /
+ * WebDAV；自建服务器入口已去掉、本地目录写入暂停，两者代码与
+ * 已加入
+ * 空间的状态/编辑/设备/退出路径保留。渠道配置、
  * 连接测试（能力探测）、创建/加入空间、凭据 Keystore 加密存储、
  * 设备登记/撤销、密钥轮换在此接线；未实现渠道不出现、
  * 不做假入口。加密未经独立安全审查，界面明示实验性质，不宣称
@@ -64,8 +71,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var recoveryShown by remember { mutableStateOf<String?>(null) }
+    // 向导选中渠道经净化：旧配置/保存状态里的 server 不进向导。
     var selectedChannel by rememberSaveable {
-        mutableStateOf(config.channelId?.takeUnless { it == SyncChannel.LOCAL.id } ?: SyncChannel.SERVER.id)
+        mutableStateOf(syncWizardChannel(config.channelId).id)
     }
     val formState = remember {
         ChannelFormState(SyncChannelParams.fromConfig(config))
@@ -83,6 +91,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     var stopConfirm by remember { mutableStateOf(false) }
     var forgetConfirm by remember { mutableStateOf(false) }
     var editOpen by rememberSaveable { mutableStateOf(false) }
+    // 未加入空间时的向导步：0 选渠道 → 1 登录 → 2 完成。已加入不显示向导。
+    var wizardStep by rememberSaveable { mutableIntStateOf(0) }
     var devices by remember { mutableStateOf<List<DeviceRegistration>>(emptyList()) }
     var serverDevices by remember { mutableStateOf<List<ServerDevice>>(emptyList()) }
     var devicesLoaded by remember { mutableStateOf(false) }
@@ -104,7 +114,10 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
     LaunchedEffect(store) { refresh() }
-    BackHandler { if (!busy) close() }
+    BackHandler {
+        if (busy) return@BackHandler
+        if (config.spaceId == null && wizardStep > 0) wizardStep-- else close()
+    }
 
     fun run(action: suspend () -> String?) {
         if (busy) return
@@ -123,9 +136,64 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    val channel = SyncChannel.fromId(selectedChannel)
+    // channel 只用于未加入向导，必须净化（退出 server 空间后
+    // 同一会话内 selectedChannel 仍可能是 server）；已加入空间
+    // 用 currentChannel 原样保留，含 server / local。
+    val channel = syncWizardChannel(selectedChannel)
     val currentChannel = SyncChannel.fromId(config.channelId)
     val joined = config.spaceId != null
+
+    /**
+     * OneDrive 凭据来源：暂存令牌（刚登录/重新登录）优先于已保存
+     * 凭据；探测中令牌刷新轮换会写回暂存，保存前须经此重读，
+     * 避免把已被服务端作废的旧 refresh token 存进空间凭据。
+     */
+    fun credentialSource(
+        target: SyncChannel,
+        fallback: Map<String, String>
+    ): Map<String, String> {
+        if (target != SyncChannel.ONEDRIVE) return fallback
+        val staged = OneDriveAuthStaging.stagedTokens(context)
+        return if (staged != null) oneDriveTokensToCredentials(staged) else fallback
+    }
+
+    /** 打开系统浏览器完成 Microsoft 登录（PKCE，回调见 OneDriveAuthActivity）。 */
+    fun startOneDriveLogin() {
+        scope.launch {
+            try {
+                val url = withContext(Dispatchers.IO) {
+                    OneDriveAuthStaging.begin(context)
+                }
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "无法打开浏览器登录 OneDrive：" + (e.message ?: "请重试")
+            }
+        }
+    }
+
+    /** 同步 OneDrive 登录状态到表单，并取走回调记录的登录错误。 */
+    fun refreshOneDriveState() {
+        val staged = OneDriveAuthStaging.hasStagedTokens(context)
+        val spaceId = config.spaceId
+        val saved = spaceId != null && currentChannel == SyncChannel.ONEDRIVE &&
+            SyncCredentialStore(context).has(spaceId, SyncChannel.ONEDRIVE)
+        formState.oneDriveLoggedIn = staged || saved
+        OneDriveAuthStaging.takeLastError(context)?.let { message = it }
+    }
+    LaunchedEffect(revision) { refreshOneDriveState() }
+    // 观察者只注册一次，经 rememberUpdatedState 拿到最新闭包，
+    // 避免 currentChannel 等组合状态过期。
+    val latestRefresh by rememberUpdatedState { refreshOneDriveState() }
+    DisposableEffect(context) {
+        val activity = context as? androidx.activity.ComponentActivity
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) latestRefresh()
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
 
     fun saveChannelConfig(
         targetChannel: SyncChannel,
@@ -263,11 +331,13 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    /** S3/WebDAV 创建/加入：先探测能力，能力不足禁止写入。 */
+    /** OneDrive/S3/WebDAV 创建/加入：先探测能力，能力不足禁止写入。 */
     fun setupObjectChannel(target: SyncChannel, create: Boolean, confirmMerge: Boolean) {
         run {
             val params = formState.toParams()
-            val credentials = formState.credentials(target, emptyMap())
+            val credentials = formState.credentials(
+                target, credentialSource(target, emptyMap())
+            )
             val adapter = SyncChannels.buildAdapter(
                 context, target, params, credentials, null, null
             )
@@ -296,7 +366,15 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 keys.forgetSpace(spaceId)
                 throw e
             }
-            saveChannelConfig(target, spaceId, params, credentials, null)
+            // 保存前重读凭据来源：探测中 OneDrive 令牌可能已刷新轮换。
+            saveChannelConfig(
+                target, spaceId, params,
+                formState.credentials(target, credentialSource(target, credentials)),
+                null
+            )
+            if (target == SyncChannel.ONEDRIVE) {
+                OneDriveAuthStaging.clearStagedTokens(context)
+            }
             withContext(Dispatchers.Main) {
                 formState.clearSecrets()
                 joinRecovery = ""
@@ -414,7 +492,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         "条件写=${meta.conditionalWrite} 强一致列举=${meta.consistentList}" +
                         " 原子写=${meta.atomicWrite}。登录后还会校验令牌与空间。"
                 }
-                SyncChannel.S3, SyncChannel.WEBDAV -> {
+                SyncChannel.S3, SyncChannel.WEBDAV, SyncChannel.ONEDRIVE -> {
                     val spaceId = config.spaceId
                     val existing = if (joined && spaceId != null) {
                         SyncCredentialStore(context).load(spaceId, target)
@@ -423,7 +501,10 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     val adapter = SyncChannels.buildAdapter(
                         context, target, params,
-                        formState.credentials(target, existing), spaceId, null
+                        formState.credentials(
+                            target, credentialSource(target, existing)
+                        ),
+                        spaceId, null
                     )
                     val caps = SyncChannels.probe(target, adapter)
                     "连接测试：" + SyncChannels.describe(caps) +
@@ -444,7 +525,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             val params = formState.toParams()
             val existing = SyncCredentialStore(context)
                 .load(spaceId, currentChannel)
-            var credentials = formState.credentials(currentChannel, existing)
+            var credentials = formState.credentials(
+                currentChannel, credentialSource(currentChannel, existing)
+            )
             if (currentChannel == SyncChannel.SERVER &&
                 formState.serverPassword.isNotEmpty()
             ) {
@@ -480,9 +563,16 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 }
             }
             config.putChannelParams(params.toMap())
-            if (credentials.isNotEmpty()) {
+            // 保存前重读凭据来源：探测中 OneDrive 令牌可能已刷新轮换。
+            val latest = formState.credentials(
+                currentChannel, credentialSource(currentChannel, credentials)
+            )
+            if (latest.isNotEmpty()) {
                 SyncCredentialStore(context)
-                    .save(spaceId, currentChannel, credentials)
+                    .save(spaceId, currentChannel, latest)
+            }
+            if (currentChannel == SyncChannel.ONEDRIVE) {
+                OneDriveAuthStaging.clearStagedTokens(context)
             }
             withContext(Dispatchers.Main) {
                 formState.clearSecrets()
@@ -584,7 +674,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 21.dp, vertical = 10.dp)
                 )
-                SyncGroup(tr("状态", "狀態", "Status")) {
+                if (joined) SyncGroup(tr("状态", "狀態", "Status")) {
                     SyncRow(
                         tr("同步开关", "同步開關", "Sync"),
                         when {
@@ -658,8 +748,10 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                 }
                 if (!joined) {
+                    WizardSteps(wizardStep)
+                    if (wizardStep == 0) {
                     SyncGroup(tr("选择渠道", "選擇渠道", "Choose channel")) {
-                        listOf(SyncChannel.SERVER, SyncChannel.S3, SyncChannel.WEBDAV).forEach { option ->
+                        syncWizardChannels.forEach { option ->
                             ChannelChoiceRow(
                                 name = channelName(option),
                                 subtitle = channelSubtitle(option),
@@ -670,12 +762,35 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 testMessage = null
                             }
                         }
+                        Text(
+                            tr(
+                                "百度网盘、115 暂不支持，不提供入口；结论见 docs/CLOUD_CHANNELS.md。",
+                                "百度網盤、115 暫不支援，不提供入口；結論見 docs/CLOUD_CHANNELS.md。",
+                                "Baidu Netdisk and 115 aren't supported and have no entry here; see docs/CLOUD_CHANNELS.md."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
                     }
+                    SyncGroup(tr("下一步", "下一步", "Next")) {
+                        SyncRow(
+                            tr("下一步：登录", "下一步：登入", "Next: log in"),
+                            channelName(channel),
+                            enabled = !busy,
+                            actionLabel = tr("继续", "繼續", "Continue")
+                        ) { wizardStep = 1 }
+                    }
+                    }
+                    if (wizardStep == 1) {
                     SyncGroup(
-                        tr("渠道配置", "渠道配置", "Channel settings") +
+                        tr("登录", "登入", "Log in") +
                             " · " + channelName(channel)
                     ) {
-                        ChannelForm(channel, formState, enabled = !busy)
+                        ChannelForm(
+                            channel, formState, enabled = !busy,
+                            onOneDriveLogin = { startOneDriveLogin() }
+                        )
                         if (channel != SyncChannel.LOCAL) {
                             SyncRow(
                                 tr("连接测试", "連線測試", "Test connection"),
@@ -697,8 +812,56 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 )
                             )
                         }
+                        val missing = channelLoginMissing(channel, formState)
+                        if (missing.isNotEmpty()) {
+                            var missingText = tr("还差：", "還差：", "Still needed: ")
+                            for ((index, key) in missing.withIndex()) {
+                                if (index > 0) missingText += "、"
+                                missingText += loginMissingLabel(key)
+                            }
+                            Text(
+                                missingText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(
+                                    horizontal = 14.dp, vertical = 8.dp
+                                )
+                            )
+                        }
                     }
-                    SyncGroup(tr("同步空间", "同步空間", "Sync space")) {
+                    SyncGroup(tr("下一步", "下一步", "Next")) {
+                        SyncRow(
+                            tr("上一步：选渠道", "上一步：選渠道", "Back: choose channel"),
+                            null,
+                            enabled = !busy,
+                            actionLabel = tr("返回", "返回", "Back")
+                        ) { wizardStep = 0 }
+                        SyncRow(
+                            tr("下一步：完成", "下一步：完成", "Next: finish"),
+                            if (channel == SyncChannel.WEBDAV) {
+                                tr(
+                                    "WebDAV 目前仅连接测试",
+                                    "WebDAV 目前僅連線測試",
+                                    "WebDAV is connection-test only for now"
+                                )
+                            } else {
+                                tr(
+                                    "创建或加入同步空间",
+                                    "建立或加入同步空間",
+                                    "Create or join a sync space"
+                                )
+                            },
+                            enabled = !busy &&
+                                channelLoginMissing(channel, formState).isEmpty(),
+                            actionLabel = tr("继续", "繼續", "Continue")
+                        ) { wizardStep = 2 }
+                    }
+                    }
+                    if (wizardStep == 2) {
+                    SyncGroup(tr("完成", "完成", "Finish")) {
+                        // channel 经净化只可能是 OneDrive / S3 / WebDAV；
+                        // LOCAL / SERVER 分支保留代码但向导不可达，
+                        // 已加入用户走下方 joined 区，不受影响。
                         when (channel) {
                             SyncChannel.LOCAL -> Unit
                             SyncChannel.WEBDAV -> Text(
@@ -706,7 +869,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 modifier = Modifier.padding(14.dp),
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            SyncChannel.S3 -> {
+                            SyncChannel.S3, SyncChannel.ONEDRIVE -> {
                                 SyncRow(
                                     tr("创建同步空间", "建立同步空間", "Create sync space"),
                                     tr(
@@ -858,6 +1021,15 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             }
                         }
                     }
+                    SyncGroup(tr("上一步", "上一步", "Back")) {
+                        SyncRow(
+                            tr("上一步：登录", "上一步：登入", "Back: log in"),
+                            channelName(channel),
+                            enabled = !busy,
+                            actionLabel = tr("返回", "返回", "Back")
+                        ) { wizardStep = 1 }
+                    }
+                    }
                 }
                 if (joined) {
                     SyncGroup(tr("自动同步", "自動同步", "Automatic sync")) {
@@ -914,7 +1086,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                         "留空保留已保存值",
                                         "留空保留已儲存值",
                                         "Blank keeps saved value"
-                                    )
+                                    ),
+                                    onOneDriveLogin = { startOneDriveLogin() }
                                 )
                                 if (currentChannel == SyncChannel.SERVER) {
                                     Text(
@@ -1418,6 +1591,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             SyncSpaceKeys(context).forgetSpace(spaceId)
                             SyncCredentialStore(context).deleteAll(spaceId)
                         }
+                        // 暂存令牌一并清除，不留无主凭据。
+                        OneDriveAuthStaging.clearStagedTokens(context)
                         if (currentChannel == SyncChannel.LOCAL) {
                             SafSyncAdapter.releasePersistable(
                                 context, config.treeUri
@@ -1429,6 +1604,13 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             serverDevices = emptyList()
                             devicesLoaded = false
                             formState.clearSecrets()
+                            formState.oneDriveLoggedIn = false
+                            // 回到向导第一步；server / local 退出后
+                            // 净化为默认网盘渠道，不再显示其入口，
+                            // OneDrive / S3 / WebDAV 保留原选中方便重新加入。
+                            selectedChannel =
+                                syncWizardChannel(currentChannel.id).id
+                            wizardStep = 0
                         }
                         "已退出同步空间，本机日记保留。"
                     }
@@ -1467,11 +1649,50 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
 }
 
 @Composable
+private fun WizardSteps(step: Int) {
+    val colors = MaterialTheme.colorScheme
+    val labels = listOf(
+        tr("1 选渠道", "1 選渠道", "1 Channel"),
+        tr("2 登录", "2 登入", "2 Log in"),
+        tr("3 完成", "3 完成", "3 Finish")
+    )
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 21.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        labels.forEachIndexed { index, label ->
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (index == step) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (index == step) colors.primary else colors.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun loginMissingLabel(key: String): String = when (key) {
+    "serverUrl" -> tr("服务地址", "服務地址", "server URL")
+    "davUrl" -> tr("WebDAV 地址", "WebDAV 地址", "WebDAV URL")
+    "endpoint" -> tr("端点", "端點", "endpoint")
+    "region" -> tr("区域", "區域", "region")
+    "bucket" -> tr("存储桶", "儲存桶", "bucket")
+    "accessKeyId" -> tr("访问密钥 ID", "存取金鑰 ID", "access key ID")
+    "secret" -> tr("访问密钥 Secret", "存取金鑰 Secret", "secret key")
+    "appPassword" -> tr("应用密码", "應用密碼", "app password")
+    "password" -> tr("密码", "密碼", "password")
+    "oneDriveLogin" -> tr("登录 Microsoft 账号", "登入 Microsoft 帳號", "Microsoft sign-in")
+    else -> tr("用户名", "使用者名稱", "username")
+}
+
+@Composable
 private fun channelName(channel: SyncChannel): String = when (channel) {
     SyncChannel.LOCAL -> tr("本地目录", "本機目錄", "Local folder")
     SyncChannel.SERVER -> tr("自建服务器", "自建伺服器", "Self-hosted server")
     SyncChannel.S3 -> "S3"
     SyncChannel.WEBDAV -> "WebDAV"
+    SyncChannel.ONEDRIVE -> "OneDrive"
 }
 
 @Composable
@@ -1495,6 +1716,11 @@ private fun channelSubtitle(channel: SyncChannel): String = when (channel) {
         "仅测试 · 暂停写入",
         "僅測試 · 暫停寫入",
         "Test only · Writes paused"
+    )
+    SyncChannel.ONEDRIVE -> tr(
+        "Microsoft 账号 · 应用专属目录",
+        "Microsoft 帳號 · 應用專屬目錄",
+        "Microsoft account · App folder"
     )
 }
 

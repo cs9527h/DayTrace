@@ -56,7 +56,7 @@ internal fun EditorTool(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressedScale = animateFloatAsState(
-        if (pressed) .89f else 1f, tween(Motion.Press, easing = Motion.Ease), label = "tool press"
+        if (pressed) .94f else 1f, tween(Motion.Press, easing = Motion.Ease), label = "tool press"
     )
     val ink by animateColorAsState(
         when {

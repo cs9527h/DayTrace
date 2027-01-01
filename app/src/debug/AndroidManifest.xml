@@ -4,5 +4,19 @@
          的网络约束判断。 -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-    <application android:networkSecurityConfig="@xml/test_network"/>
+    <application android:networkSecurityConfig="@xml/test_network">
+        <!-- OneDrive OAuth 回调（msauth://io.daytrace.app/callback）。
+             与 experimental-sync 清单一致；离线 profile 的 debug
+             清单被 offline 清单替换，无此入口。 -->
+        <activity android:name=".OneDriveAuthActivity" android:exported="true"
+            android:excludeFromRecents="true" android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="msauth" android:host="io.daytrace.app"
+                    android:path="/callback"/>
+            </intent-filter>
+        </activity>
+    </application>
 </manifest>

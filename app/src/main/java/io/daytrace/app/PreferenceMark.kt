@@ -49,166 +49,166 @@ internal fun PreferenceIcon(mark: PreferenceMark, modifier: Modifier = Modifier,
     val ink = tint ?: if (mark == PreferenceMark.Next) colors.outline.copy(alpha=.75f) else colors.secondary
     val accent = ink
     Canvas(modifier.size(22.dp)) {
-        val line = Stroke(1.65f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val line = Stroke(1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         fun point(x: Int, y: Int) = Offset(x.toFloat(), y.toFloat())
         fun path(block: Path.() -> Unit) = drawPath(Path().apply(block), ink, style = line)
         fun stroke(x: Int, y: Int, u: Int, v: Int) =
             drawLine(ink, point(x, y), point(u, v), line.width, StrokeCap.Round)
         fun frame(x: Int, y: Int, w: Int, h: Int) = drawRoundRect(
-            ink, point(x, y), Size(w.toFloat(), h.toFloat()), CornerRadius(2.5f), style = line
+            ink, point(x, y), Size(w.toFloat(), h.toFloat()), CornerRadius(3f), style = line
         )
+        // Same optical grid as Ink: 1.7 stroke, round caps/joins, content
+        // inside 3.5..20.5 with round shapes a touch wider.
         scale(size.minDimension / 24f, pivot = Offset.Zero) {
             when (mark) {
                 PreferenceMark.Theme -> {
+                    // Crescent moon with a small sun dot, both in bounds.
                     path {
-                        moveTo(11f, 3f)
-                        cubicTo(8f, 9f, 15f, 16f, 21f, 13f)
-                        cubicTo(19f, 25f, 3f, 23f, 3f, 12f)
-                        cubicTo(3f, 7f, 7f, 3.5f, 11f, 3f)
+                        moveTo(19f, 14.5f)
+                        cubicTo(16.5f, 17.5f, 12.5f, 19f, 9.5f, 17.5f)
+                        cubicTo(5f, 15.3f, 3.8f, 9.5f, 6.5f, 5.8f)
+                        cubicTo(7.8f, 4f, 9.8f, 3.2f, 11.5f, 3.5f)
+                        cubicTo(9f, 6.5f, 9f, 10.5f, 11.5f, 13f)
+                        cubicTo(13.8f, 15.3f, 16.8f, 15.8f, 19f, 14.5f)
                         close()
                     }
-                    drawCircle(accent, 2.1f, point(17, 6))
+                    drawCircle(accent, 1.7f, Offset(18f, 6f))
                 }
                 PreferenceMark.Type -> {
-                    stroke(3, 18, 9, 5)
-                    stroke(9, 5, 15, 18)
-                    stroke(6, 13, 12, 13)
-                    stroke(15, 10, 22, 10)
-                    stroke(19, 10, 19, 18)
+                    path {
+                        moveTo(3.5f, 18.5f); lineTo(8f, 6f); lineTo(12.5f, 18.5f)
+                        moveTo(5.4f, 14f); lineTo(10.6f, 14f)
+                    }
+                    path {
+                        moveTo(15f, 10.5f); lineTo(20.5f, 10.5f)
+                        moveTo(17.8f, 10.5f); lineTo(17.8f, 18.5f)
+                    }
                 }
                 PreferenceMark.Globe -> {
-                    drawCircle(ink, 9f, point(12, 12), style = line)
-                    drawOval(ink, Offset(8.5f, 3f), Size(7f, 18f), style = line)
-                    stroke(3, 12, 21, 12)
+                    drawCircle(ink, 8.5f, point(12, 12), style = line)
+                    drawOval(ink, Offset(8.8f, 3.5f), Size(6.4f, 17f), style = line)
+                    path { moveTo(3.5f, 12f); lineTo(20.5f, 12f) }
                 }
                 PreferenceMark.Calendar, PreferenceMark.Schedule -> {
-                    frame(3, 5, 18, 16)
+                    frame(4, 5, 16, 16)
                     stroke(8, 3, 8, 7)
                     stroke(16, 3, 16, 7)
-                    stroke(3, 10, 21, 10)
-                    if (mark == PreferenceMark.Calendar) drawCircle(accent, 1.75f, point(8, 15))
-                    else {
-                        stroke(9, 15, 11, 17)
-                        stroke(11, 17, 15, 13)
+                    path { moveTo(4f, 10f); lineTo(20f, 10f) }
+                    if (mark == PreferenceMark.Calendar) drawCircle(accent, 1.6f, Offset(8.5f, 15.5f))
+                    else path {
+                        moveTo(9f, 15f); lineTo(11.2f, 17.2f); lineTo(15.5f, 13.2f)
                     }
                 }
                 PreferenceMark.Photo -> {
-                    frame(3, 4, 18, 16)
-                    drawCircle(accent, 1.75f, point(9, 9))
+                    frame(4, 5, 16, 14)
+                    drawCircle(accent, 1.5f, Offset(8.5f, 9.5f))
                     path {
-                        moveTo(3f, 17f)
-                        lineTo(8f, 13f)
-                        lineTo(11f, 15f)
-                        lineTo(16f, 10f)
-                        lineTo(21f, 15f)
+                        moveTo(4.5f, 16.8f); lineTo(8.5f, 12.8f); lineTo(11.3f, 15.3f)
+                        lineTo(16f, 10.8f); lineTo(19.5f, 14.3f)
                     }
                 }
                 PreferenceMark.Tag -> {
                     path {
-                        moveTo(4f, 5f)
-                        quadraticTo(4f, 3f, 6f, 3f)
-                        lineTo(12f, 3f)
-                        lineTo(21f, 12f)
-                        quadraticTo(22f, 13f, 21f, 14f)
-                        lineTo(14f, 21f)
-                        quadraticTo(13f, 22f, 12f, 21f)
-                        lineTo(4f, 13f)
-                        close()
+                        moveTo(3.5f, 5f); quadraticTo(3.5f, 3.5f, 5f, 3.5f); lineTo(12f, 3.5f)
+                        lineTo(20.3f, 11.8f); quadraticTo(21f, 12.5f, 20.3f, 13.2f)
+                        lineTo(13.2f, 20.3f); quadraticTo(12.5f, 21f, 11.8f, 20.3f)
+                        lineTo(3.5f, 12f); close()
                     }
-                    drawCircle(accent, 1.65f, point(9, 8))
+                    drawCircle(accent, 1.35f, Offset(8.3f, 8.3f), style = line)
                 }
                 PreferenceMark.Lock -> {
-                    frame(5, 10, 14, 11)
+                    frame(5, 10, 14, 10)
                     path {
-                        moveTo(8f, 10f)
-                        lineTo(8f, 7f)
-                        cubicTo(8f, 1f, 16f, 1f, 16f, 7f)
-                        lineTo(16f, 10f)
+                        moveTo(8.5f, 10f); lineTo(8.5f, 7.5f)
+                        cubicTo(8.5f, 3.8f, 15.5f, 3.8f, 15.5f, 7.5f)
+                        lineTo(15.5f, 10f)
                     }
-                    stroke(12, 14, 12, 17)
+                    drawCircle(accent, 1.5f, Offset(12f, 14.5f))
                 }
                 PreferenceMark.Timer -> {
-                    drawCircle(ink, 8f, point(12, 13), style = line)
-                    stroke(12, 9, 12, 13)
-                    stroke(12, 13, 15, 15)
-                    stroke(10, 2, 14, 2)
+                    drawCircle(ink, 7.5f, Offset(12f, 13.5f), style = line)
+                    path {
+                        moveTo(12f, 9.5f); lineTo(12f, 13.5f); lineTo(15f, 15.5f)
+                        moveTo(9.5f, 3.5f); lineTo(14.5f, 3.5f)
+                    }
                 }
                 PreferenceMark.Fingerprint -> path {
-                    moveTo(3f, 15f)
-                    cubicTo(3f, -1f, 21f, -1f, 21f, 12f)
-                    moveTo(5f, 19f)
-                    cubicTo(7f, 17f, 5f, 7f, 12f, 7f)
-                    cubicTo(20f, 7f, 15f, 16f, 20f, 18f)
-                    moveTo(9f, 21f)
-                    cubicTo(11f, 18f, 8f, 11f, 12f, 11f)
-                    cubicTo(15f, 11f, 12f, 17f, 16f, 21f)
+                    moveTo(4f, 14f)
+                    cubicTo(4f, 7f, 7.5f, 3.5f, 12f, 3.5f)
+                    cubicTo(16.5f, 3.5f, 20f, 7f, 20f, 12f)
+                    moveTo(6f, 18.5f)
+                    cubicTo(7f, 15f, 6.5f, 9f, 10f, 7.5f)
+                    cubicTo(14f, 6f, 17.5f, 9.5f, 16.5f, 14f)
+                    cubicTo(16f, 16.5f, 17f, 18.5f, 18.5f, 20f)
+                    moveTo(9.5f, 20.5f)
+                    cubicTo(10.5f, 17f, 9.5f, 12f, 12.5f, 11f)
+                    cubicTo(15f, 10.2f, 13.5f, 15f, 14.5f, 18f)
                 }
                 PreferenceMark.Screen -> {
-                    frame(6, 2, 12, 20)
-                    stroke(3, 21, 21, 3)
+                    frame(7, 4, 10, 16)
+                    path { moveTo(4f, 20f); lineTo(20f, 4f) }
                 }
                 PreferenceMark.Recent -> {
-                    frame(3, 7, 14, 14)
+                    frame(4, 8, 13, 13)
                     path {
-                        moveTo(8f, 3f)
-                        lineTo(18f, 3f)
-                        quadraticTo(21f, 3f, 21f, 6f)
-                        lineTo(21f, 16f)
+                        moveTo(8f, 4f); lineTo(17.5f, 4f)
+                        quadraticTo(20f, 4f, 20f, 6.5f); lineTo(20f, 16f)
                     }
-                    stroke(7, 14, 13, 14)
+                    path { moveTo(7.5f, 14.5f); lineTo(13.5f, 14.5f) }
                 }
                 PreferenceMark.Archive -> {
-                    frame(3, 4, 18, 5)
+                    frame(4, 4, 16, 5)
                     path {
-                        moveTo(5f, 9f)
-                        lineTo(5f, 18f)
-                        quadraticTo(5f, 20f, 7f, 20f)
-                        lineTo(17f, 20f)
-                        quadraticTo(19f, 20f, 19f, 18f)
-                        lineTo(19f, 9f)
+                        moveTo(5.5f, 9f); lineTo(5.5f, 18f)
+                        quadraticTo(5.5f, 20.5f, 8f, 20.5f); lineTo(16f, 20.5f)
+                        quadraticTo(18.5f, 20.5f, 18.5f, 18f); lineTo(18.5f, 9f)
                     }
-                    stroke(10, 13, 14, 13)
+                    path { moveTo(10f, 14f); lineTo(14f, 14f) }
                 }
                 PreferenceMark.Restore -> {
-                    drawArc(ink, -155f, 300f, false, point(4, 4), Size(16f, 16f), style = line)
-                    stroke(4, 4, 4, 10)
-                    stroke(4, 10, 9, 10)
-                    stroke(12, 9, 12, 13)
-                    stroke(12, 13, 15, 14)
+                    // Import: arrow down into the tray, mirroring Export.
+                    path {
+                        moveTo(12f, 3.5f); lineTo(12f, 14.5f)
+                        moveTo(7.5f, 10f); lineTo(12f, 14.5f); lineTo(16.5f, 10f)
+                    }
+                    path {
+                        moveTo(4.5f, 15f); lineTo(4.5f, 17.5f)
+                        quadraticTo(4.5f, 20.5f, 7.5f, 20.5f); lineTo(16.5f, 20.5f)
+                        quadraticTo(19.5f, 20.5f, 19.5f, 17.5f); lineTo(19.5f, 15f)
+                    }
                 }
                 PreferenceMark.Export -> {
                     path {
-                        moveTo(4f, 12f)
-                        lineTo(4f, 18f)
-                        quadraticTo(4f, 21f, 7f, 21f)
-                        lineTo(17f, 21f)
-                        quadraticTo(20f, 21f, 20f, 18f)
-                        lineTo(20f, 12f)
+                        moveTo(12f, 14.5f); lineTo(12f, 3.5f)
+                        moveTo(7.5f, 8f); lineTo(12f, 3.5f); lineTo(16.5f, 8f)
                     }
-                    stroke(12, 3, 12, 15)
-                    stroke(7, 8, 12, 3)
-                    stroke(12, 3, 17, 8)
+                    path {
+                        moveTo(4.5f, 15f); lineTo(4.5f, 17.5f)
+                        quadraticTo(4.5f, 20.5f, 7.5f, 20.5f); lineTo(16.5f, 20.5f)
+                        quadraticTo(19.5f, 20.5f, 19.5f, 17.5f); lineTo(19.5f, 15f)
+                    }
                 }
                 PreferenceMark.Verify -> {
-                    drawCircle(ink, 9f, point(12, 12), style = line)
-                    stroke(8, 12, 11, 15)
-                    stroke(11, 15, 16, 9)
+                    drawCircle(ink, 8.5f, point(12, 12), style = line)
+                    path { moveTo(8f, 12.3f); lineTo(11f, 15.3f); lineTo(16.3f, 8.8f) }
                 }
                 PreferenceMark.Release -> {
-                    drawCircle(ink, 9f, point(12, 12), style = line)
-                    stroke(12, 7, 12, 16)
-                    stroke(8, 11, 12, 7)
-                    stroke(12, 7, 16, 11)
+                    drawCircle(ink, 8.5f, point(12, 12), style = line)
+                    path {
+                        moveTo(12f, 16.5f); lineTo(12f, 7.5f)
+                        moveTo(8.2f, 11.2f); lineTo(12f, 7.5f); lineTo(15.8f, 11.2f)
+                    }
                 }
                 PreferenceMark.License -> {
-                    frame(5, 3, 14, 18)
-                    stroke(9, 8, 15, 8)
-                    stroke(9, 12, 15, 12)
-                    stroke(9, 16, 12, 16)
+                    frame(6, 4, 12, 16)
+                    path {
+                        moveTo(9f, 8.5f); lineTo(15f, 8.5f)
+                        moveTo(9f, 12f); lineTo(15f, 12f)
+                        moveTo(9f, 15.5f); lineTo(12.5f, 15.5f)
+                    }
                 }
-                PreferenceMark.Next -> {
-                    stroke(9, 5, 16, 12)
-                    stroke(16, 12, 9, 19)
+                PreferenceMark.Next -> path {
+                    moveTo(9.5f, 5.5f); lineTo(15.5f, 12f); lineTo(9.5f, 18.5f)
                 }
             }
         }

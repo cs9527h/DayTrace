@@ -17,6 +17,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -101,6 +108,12 @@ fun Editor(
     var options by rememberSaveable(session) { mutableStateOf(false) }
     var discard by rememberSaveable(session) { mutableStateOf(false) }
     var preparingCamera by remember(session) { mutableStateOf(false) }
+    var dragPhoto by remember(session) { mutableStateOf<String?>(null) }
+    var dragOffset by remember(session) { mutableFloatStateOf(0f) }
+    val haptics = LocalHapticFeedback.current
+    val photoLabel = tr("照片，长按拖动排序", "相片，長按拖動排序", "Photo, long-press to reorder")
+    val moveEarlier = tr("前移", "前移", "Move earlier")
+    val moveLater = tr("后移", "後移", "Move later")
     var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) {
@@ -205,8 +218,8 @@ fun Editor(
                         .graphicsLayer {
                             // Anchor the bottom edge to the system keyboard throughout the reveal.
                             transformOrigin = TransformOrigin(.5f, 1f)
-                            scaleY = .94f + .06f * reveal.value
-                            alpha = if (session.completed != null) reveal.value else .78f + .22f * reveal.value
+                            scaleY = .97f + .03f * reveal.value
+                            alpha = if (session.completed != null) reveal.value else .88f + .12f * reveal.value
                         }
                         .semantics { paneTitle = title }.testTag("editor.sheet"),
                     shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -265,11 +278,50 @@ fun Editor(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 itemsIndexed(entry.photos, key = { _, id -> id }) { index, id ->
+                                    val dragging = dragPhoto == id
                                     Box(Modifier.animateItem(
                                         fadeInSpec = if (reducedMotion) null else tween(Motion.Photo, easing = Motion.Ease),
                                         placementSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
                                         fadeOutSpec = if (reducedMotion) null else tween(Motion.Press)
-                                    )) {
+                                    ).zIndex(if (dragging) 1f else 0f)
+                                        .graphicsLayer {
+                                            translationX = if (dragging) dragOffset else 0f
+                                            val lift = if (dragging && !reducedMotion) 1.06f else 1f
+                                            scaleX = lift; scaleY = lift
+                                        }
+                                        .semantics {
+                                            contentDescription = photoLabel
+                                            customActions = listOf(
+                                                CustomAccessibilityAction(moveEarlier) {
+                                                    movePhoto(session, id, -1)
+                                                },
+                                                CustomAccessibilityAction(moveLater) {
+                                                    movePhoto(session, id, 1)
+                                                }
+                                            )
+                                        }
+                                        .pointerInput(id, short) {
+                                            val step = size.width + 8.dp.toPx()
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    dragPhoto = id; dragOffset = 0f
+                                                    haptics.performHapticFeedback(
+                                                        HapticFeedbackType.LongPress)
+                                                },
+                                                onDragEnd = { dragPhoto = null; dragOffset = 0f },
+                                                onDragCancel = { dragPhoto = null; dragOffset = 0f }
+                                            ) { change, amount ->
+                                                change.consume()
+                                                dragOffset += amount.x
+                                                // Swap once the dragged photo passes
+                                                // half its neighbour, then rebase the
+                                                // offset so it stays under the finger.
+                                                while (dragOffset > step / 2 && movePhoto(session, id, 1))
+                                                    dragOffset -= step
+                                                while (dragOffset < -step / 2 && movePhoto(session, id, -1))
+                                                    dragOffset += step
+                                            }
+                                        }) {
                                         Photo(store, id, Modifier.size(if (short) 56.dp else 74.dp).clip(RoundedCornerShape(10.dp))
                                             .clickable { keyboard?.hide(); onView(entry.photos, index) })
                                         IconButton(
@@ -647,4 +699,16 @@ private fun ColumnScope.WritingField(
             }
         }
     )
+}
+
+/** Swap a photo with its neighbour; false when already at that end. */
+private fun movePhoto(session: EditorSession, id: String, direction: Int): Boolean {
+    val photos = session.entry.photos
+    val at = photos.indexOf(id)
+    val to = at + direction
+    if (at < 0 || to !in photos.indices) return false
+    session.update(session.entry.copy(photos = photos.toMutableList().apply {
+        val held = this[at]; this[at] = this[to]; this[to] = held
+    }))
+    return true
 }
