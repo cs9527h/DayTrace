@@ -576,9 +576,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             ) {
                 Text(
                     tr(
-                        "同步默认关闭。请只使用合成数据测试，加密尚未通过独立审查。连接测试会访问所选服务，并可能写入、清理随机探针。",
-                        "同步預設關閉。請只使用合成資料測試，加密尚未通過獨立審查。連線測試會存取所選服務，並可能寫入、清理隨機探針。",
-                        "Off by default. Synthetic data only. Encryption awaits independent review. Connection tests contact your service and may write and remove random probes."
+                        "默认关闭，仅用合成数据测试；加密未经独立审查。连接测试会访问所选服务，可能写入并清理随机探针。",
+                        "預設關閉，僅用合成資料測試；加密未經獨立審查。連線測試會存取所選服務，可能寫入並清理隨機探針。",
+                        "Off by default; synthetic data only. Encryption not independently reviewed. Tests contact your service and may write/remove random probes."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -588,7 +588,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     SyncRow(
                         tr("同步开关", "同步開關", "Sync"),
                         when {
-                            !joined -> tr("尚未创建或加入同步空间", "尚未建立或加入同步空間", "No sync space yet")
+                            !joined -> tr("尚未加入同步空间", "尚未加入同步空間", "No sync space yet")
                             config.pausedForKey -> tr("已暂停：密钥问题", "已暫停：金鑰問題", "Paused: key problem")
                             config.enabled -> tr("已开启", "已開啟", "On")
                             else -> tr("已暂停", "已暫停", "Paused")
@@ -635,7 +635,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         ) {
                             SyncRow(
                                 tr("目录授权已失效", "目錄授權已失效", "Folder access revoked"),
-                                tr("请在渠道设置中重新选择同步目录", "請在渠道設定中重新選擇同步目錄", "Choose the folder again in channel settings"),
+                                tr("在渠道设置中重新选择目录", "在渠道設定中重新選擇目錄", "Re-choose the folder in channel settings"),
                                 enabled = false
                             ) {}
                         }
@@ -680,9 +680,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             SyncRow(
                                 tr("连接测试", "連線測試", "Test connection"),
                                 tr(
-                                    "实测渠道能力，不保存配置",
-                                    "實測渠道能力，不保存配置",
-                                    "Probe capabilities without saving"
+                                    "实测能力，不保存",
+                                    "實測能力，不儲存",
+                                    "Probes capabilities, saves nothing"
                                 ),
                                 enabled = !busy
                             ) { testConnection(channel) }
@@ -702,7 +702,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         when (channel) {
                             SyncChannel.LOCAL -> Unit
                             SyncChannel.WEBDAV -> Text(
-                                tr("仅支持连接测试。未确认原子写入，暂不开放同步。", "僅支援連線測試。未確認原子寫入，暫不開放同步。", "Connection test only. Atomic writes are unverified."),
+                                tr("仅连接测试：原子写入未确认，暂不开放同步。", "僅連線測試：原子寫入未確認，暫不開放同步。", "Connection test only — atomic writes unverified, sync unavailable."),
                                 modifier = Modifier.padding(14.dp),
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -710,9 +710,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 SyncRow(
                                     tr("创建同步空间", "建立同步空間", "Create sync space"),
                                     tr(
-                                        "先探测能力，再生成空间与恢复密钥",
-                                        "先探測能力，再產生空間與恢復金鑰",
-                                        "Probe first, then create space and recovery key"
+                                        "先探测，再生成空间与恢复密钥",
+                                        "先探測，再產生空間與恢復金鑰",
+                                        "Probe, then create space and recovery key"
                                     ),
                                     enabled = !busy
                                 ) {
@@ -728,9 +728,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 SyncRow(
                                     tr("加入已有空间", "加入已有空間", "Join existing space"),
                                     tr(
-                                        "空间 ID 与恢复密钥须与创建设备一致",
-                                        "空間 ID 與恢復金鑰須與建立裝置一致",
-                                        "Space ID and recovery key from the creating device"
+                                        "填创建设备的空间 ID 与恢复密钥",
+                                        "填建立裝置的空間 ID 與恢復金鑰",
+                                        "Enter the creating device's space ID and recovery key"
                                     ),
                                     enabled = !busy &&
                                         joinSpaceId.isNotBlank() &&
@@ -756,9 +756,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                         label = {
                                             Text(
                                                 tr(
-                                                    "新空间名称（创建时）",
-                                                    "新空間名稱（建立時）",
-                                                    "New space name (when creating)"
+                                                    "新空间名称",
+                                                    "新空間名稱",
+                                                    "New space name"
                                                 )
                                             )
                                         },
@@ -770,9 +770,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 SyncRow(
                                     tr("登录并创建空间", "登入並建立空間", "Log in and create space"),
                                     tr(
-                                        "生成恢复密钥，服务端只存密文对象",
-                                        "產生恢復金鑰，伺服器只存密文物件",
-                                        "Generates a recovery key; server stores ciphertext only"
+                                        "生成恢复密钥；服务端只存密文",
+                                        "產生恢復金鑰；伺服器只存密文",
+                                        "Creates a recovery key; server stores ciphertext only"
                                     ),
                                     enabled = !busy
                                 ) {
@@ -783,9 +783,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 SyncRow(
                                     tr("登录并列出我的空间", "登入並列出我的空間", "Log in and list my spaces"),
                                     tr(
-                                        "加入已有空间前先选空间",
-                                        "加入已有空間前先選空間",
-                                        "Pick a space before joining"
+                                        "先选空间，再加入",
+                                        "先選空間，再加入",
+                                        "Pick a space, then join"
                                     ),
                                     enabled = !busy
                                 ) {
@@ -843,9 +843,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 SyncRow(
                                     tr("加入所选空间", "加入所選空間", "Join selected space"),
                                     tr(
-                                        "还需该空间的恢复密钥才能解密",
-                                        "還需該空間的恢復金鑰才能解密",
-                                        "The space recovery key is also required"
+                                        "需恢复密钥才能解密",
+                                        "需恢復金鑰才能解密",
+                                        "Recovery key required to decrypt"
                                     ),
                                     enabled = !busy &&
                                         joinSpaceId.isNotBlank() &&
@@ -863,7 +863,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     SyncGroup(tr("自动同步", "自動同步", "Automatic sync")) {
                         SyncRow(
                             tr("自动同步", "自動同步", "Automatic sync"),
-                            tr("保存后合并调度，并定期检查", "儲存後合併排程，並定期檢查", "After saving, plus periodic checks"),
+                            tr("保存后触发，并定期检查", "儲存後觸發，並定期檢查", "On save and periodically"),
                             checked = config.autoSync,
                             enabled = !busy
                         ) {
@@ -874,9 +874,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         SyncRow(
                             tr("仅 Wi-Fi 同步", "僅 Wi-Fi 同步", "Wi-Fi only"),
                             if (currentChannel == SyncChannel.LOCAL) {
-                                tr("本地目录不联网；开启后也会等非计量网络", "本機目錄不聯網；開啟後也會等非計量網路", "Local folders use no network; still waits for unmetered network")
+                                tr("本地目录不联网，仍等非计量网络", "本機目錄不聯網，仍等非計量網路", "Local folder: no network, still waits for unmetered")
                             } else {
-                                tr("仅在非计量网络下自动同步", "僅在非計量網路下自動同步", "Automatic sync on unmetered networks only")
+                                tr("仅非计量网络自动同步", "僅非計量網路自動同步", "Auto-sync on unmetered networks only")
                             },
                             checked = config.wifiOnly,
                             enabled = !busy
@@ -890,9 +890,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         SyncRow(
                             tr("编辑当前渠道配置", "編輯目前渠道配置", "Edit channel settings"),
                             channelName(currentChannel) + tr(
-                                "；凭据留空保留已保存值",
-                                "；憑證留空保留已保存值",
-                                "; blank secrets keep saved values"
+                                "；凭据留空保留",
+                                "；憑證留空保留",
+                                "; blank secrets kept"
                             ),
                             enabled = !busy
                         ) { editOpen = !editOpen }
@@ -911,17 +911,17 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                     currentChannel, formState,
                                     enabled = !busy,
                                     secretHint = tr(
-                                        "留空保留已保存凭据",
-                                        "留空保留已保存憑證",
-                                        "Blank keeps saved credential"
+                                        "留空保留已保存值",
+                                        "留空保留已儲存值",
+                                        "Blank keeps saved value"
                                     )
                                 )
                                 if (currentChannel == SyncChannel.SERVER) {
                                     Text(
                                         tr(
-                                            "填写密码保存将重新登录并刷新设备令牌；留空只改地址等参数并校验现有令牌。",
-                                            "填寫密碼儲存將重新登入並刷新裝置令牌；留空只改地址等參數並驗證現有令牌。",
-                                            "Saving with a password re-logs in and refreshes the token; blank keeps it."
+                                            "填密码保存将重新登录并刷新令牌；留空只改参数并校验现有令牌。",
+                                            "填密碼儲存將重新登入並刷新令牌；留空只改參數並驗證現有令牌。",
+                                            "With a password, saving re-logs in and refreshes the token; blank keeps and verifies it."
                                         ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant,
@@ -938,9 +938,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 SyncRow(
                                     tr("保存渠道配置", "儲存渠道配置", "Save channel settings"),
                                     tr(
-                                        "保存前先探测，探测失败不保存",
-                                        "儲存前先探測，探測失敗不儲存",
-                                        "Probes first; nothing saved on failure"
+                                        "先探测，失败不保存",
+                                        "先探測，失敗不儲存",
+                                        "Probes first; failure saves nothing"
                                     ),
                                     enabled = !busy
                                 ) { saveEditedChannel() }
@@ -961,9 +961,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         SyncRow(
                             tr("加载设备列表", "載入裝置列表", "Load devices"),
                             tr(
-                                "登记本机并列出已登记设备（需联网渠道可达）",
-                                "登記本機並列出已登記裝置（需聯網渠道可達）",
-                                "Register this device and list registered devices"
+                                "登记本机并列出设备（需渠道可达）",
+                                "登記本機並列出裝置（需渠道可達）",
+                                "Register this device and list devices"
                             ),
                             enabled = !busy
                         ) { loadDevices() }
@@ -999,9 +999,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         ) {
                             Text(
                                 tr(
-                                    "服务端登记设备（令牌）：撤销后该设备令牌立即失效。",
-                                    "伺服器登記裝置（令牌）：撤銷後該裝置令牌立即失效。",
-                                    "Server devices (tokens): revoking kills the token at once."
+                                    "服务端令牌：撤销后立即失效。",
+                                    "伺服器令牌：撤銷後立即失效。",
+                                    "Server tokens: revocation takes effect at once."
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
@@ -1031,9 +1031,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         SyncRow(
                             tr("轮换数据密钥", "輪換資料金鑰", "Rotate data key"),
                             tr(
-                                "生成新世代密钥、为活跃设备重新包装并重加密远端对象；恢复密钥随之更换。撤销设备后必须轮换才对新数据生效。",
-                                "產生新世代金鑰、為活躍裝置重新包裝並重加密遠端物件；恢復金鑰隨之更換。撤銷裝置後必須輪換才對新資料生效。",
-                                "New key epoch, re-wrap for active devices, re-encrypt remote objects. Required after revoking a device."
+                                "新世代密钥，重加密远端对象，恢复密钥更换。撤销设备后必须轮换。",
+                                "新世代金鑰，重加密遠端物件，恢復金鑰更換。撤銷裝置後必須輪換。",
+                                "New key epoch; remote objects re-encrypted, recovery key changes. Required after revoking a device."
                             ),
                             enabled = !busy
                         ) { rotateConfirm = true }
@@ -1051,7 +1051,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         ) {}
                         SyncRow(
                             tr("查看恢复密钥", "檢視恢復金鑰", "View recovery key"),
-                            tr("等同密钥本身，请勿截图或发送给他人", "等同金鑰本身，請勿截圖或傳送給他人", "Equivalent to the key itself; never screenshot or share it"),
+                            tr("等同密钥，请勿截图或外发", "等同金鑰，請勿截圖或外傳", "As sensitive as the key — don't screenshot or share"),
                             enabled = !busy
                         ) {
                             run {
@@ -1068,12 +1068,12 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         }
                         SyncRow(
                             tr("停止同步", "停止同步", "Stop sync"),
-                            tr("暂停并取消后台任务，保留本机数据与密钥", "暫停並取消背景工作，保留本機資料與金鑰", "Pause and cancel background work; local data and key stay"),
+                            tr("暂停后台任务，保留数据与密钥", "暫停背景工作，保留資料與金鑰", "Pauses background work; data and key stay"),
                             enabled = !busy
                         ) { stopConfirm = true }
                         SyncRow(
                             tr("退出同步空间", "退出同步空間", "Leave sync space"),
-                            tr("删除本机密钥与渠道凭据，不删除日记", "刪除本機金鑰與渠道憑證，不刪除日記", "Delete local key and channel credentials; diaries stay"),
+                            tr("删除本机密钥与凭据，不删日记", "刪除本機金鑰與憑證，不刪日記", "Deletes local key and credentials; diaries stay"),
                             enabled = !busy
                         ) { forgetConfirm = true }
                     }
@@ -1119,9 +1119,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     )
                     Text(
                         tr(
-                            "恢复密钥只在本机校验，不会上传或写入日志。",
-                            "恢復金鑰只在本機驗證，不會上傳或寫入記錄。",
-                            "The recovery key is only checked on this device."
+                            "恢复密钥仅本机校验，不上传、不入日志。",
+                            "恢復金鑰僅本機驗證，不上傳、不入記錄。",
+                            "Checked only on this device; never uploaded or logged."
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
@@ -1157,9 +1157,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             text = {
                 Text(
                     tr(
-                        "如果本机已有日记，将把它们作为初始内容加入同步空间；空白设备直接加入。不会删除本机数据。",
-                        "如果本機已有日記，將把它們作為初始內容加入同步空間；空白裝置直接加入。不會刪除本機資料。",
-                        "Existing diaries on this device will be added to the sync space as initial content. Nothing local is deleted."
+                        "本机已有日记将作为初始内容加入；空白设备直接加入。不删本机数据。",
+                        "本機已有日記將作為初始內容加入；空白裝置直接加入。不刪本機資料。",
+                        "Existing diaries join as initial content; empty devices join directly. Nothing local is deleted."
                     )
                 )
             },
@@ -1186,9 +1186,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             text = {
                 Text(
                     tr(
-                        "设备 ${device.deviceId.take(8)}… 将被记为已撤销，其包装密钥对象被删除，诚实客户端会停止同步。但它已持有的旧密钥仍能解密旧密文：撤销后必须轮换数据密钥，并在渠道侧吊销它的凭据（如服务端令牌、应用密码），才对新数据真正生效。",
-                        "裝置 ${device.deviceId.take(8)}… 將被記為已撤銷，其包裝金鑰物件被刪除，誠實用戶端會停止同步。但它已持有的舊金鑰仍能解密舊密文：撤銷後必須輪換資料金鑰，並在渠道側吊銷它的憑證，才對新資料真正生效。",
-                        "The device is marked revoked and its wrapped key deleted. Its old key can still decrypt old ciphertext: rotate the data key and revoke its channel credentials afterwards."
+                        "设备 ${device.deviceId.take(8)}… 将被撤销，包装密钥删除。旧密钥仍可解密旧密文：须轮换数据密钥，并在渠道侧吊销其凭据（如服务端令牌、应用密码），新数据才受保护。",
+                        "裝置 ${device.deviceId.take(8)}… 將被撤銷，包裝金鑰刪除。舊金鑰仍可解密舊密文：須輪換資料金鑰，並在渠道側撤銷其憑證，新資料才受保護。",
+                        "This device will be revoked and its wrapped key deleted. Its old key still decrypts old ciphertext — rotate the data key and revoke its channel credentials to protect new data."
                     )
                 )
             },
@@ -1236,9 +1236,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             text = {
                 Text(
                     tr(
-                        "设备「${device.name}」的令牌将立即失效，无法再访问服务端。数据密钥撤销与轮换需另行在设备列表中操作。",
-                        "裝置「${device.name}」的令牌將立即失效，無法再存取伺服器。資料金鑰撤銷與輪換需另行在裝置列表中操作。",
-                        "This device token stops working immediately. Key revocation/rotation are separate steps."
+                        "「${device.name}」的令牌立即失效。密钥撤销与轮换需另行操作。",
+                        "「${device.name}」的令牌立即失效。金鑰撤銷與輪換需另行操作。",
+                        "This token stops working at once. Key revocation/rotation are separate steps."
                     )
                 )
             },
@@ -1287,9 +1287,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             text = {
                 Text(
                     tr(
-                        "将生成新世代数据密钥，为全部活跃设备重新包装，推进轮换清单，并重加密远端对象。恢复密钥随之更换，请保存新恢复密钥。其他活跃设备下次同步时凭设备私钥自动取得新密钥；已撤销设备取不到新密钥。",
-                        "將產生新世代資料金鑰，為全部活躍裝置重新包裝，推進輪換清單，並重加密遠端物件。恢復金鑰隨之更換，請保存新恢復金鑰。其他活躍裝置下次同步時憑裝置私鑰自動取得新金鑰；已撤銷裝置取不到新金鑰。",
-                        "A new key epoch is published and remote objects re-encrypted. Save the new recovery key. Active devices fetch the new key automatically; revoked ones cannot."
+                        "将生成新世代密钥并重加密远端对象，恢复密钥随之更换，请保存新密钥。活跃设备下次同步自动取得新密钥；已撤销设备取不到。",
+                        "將產生新世代金鑰並重加密遠端物件，恢復金鑰隨之更換，請保存新金鑰。活躍裝置下次同步自動取得新金鑰；已撤銷裝置取不到。",
+                        "A new key epoch re-encrypts remote objects; save the new recovery key. Active devices get the new key on next sync; revoked ones don't."
                     )
                 )
             },
@@ -1338,9 +1338,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         tr(
-                            "请抄写或离线保存。丢失恢复密钥且本机密钥失效时，同步空间数据将无法解密。",
-                            "請抄寫或離線保存。遺失恢復金鑰且本機金鑰失效時，同步空間資料將無法解密。",
-                            "Write it down or store it offline. Without it, a lost device key means the sync space cannot be decrypted."
+                            "请离线保存。恢复密钥与本机密钥都丢失时，同步数据无法解密。",
+                            "請離線保存。恢復金鑰與本機金鑰都遺失時，同步資料無法解密。",
+                            "Store it offline. If both it and the device key are lost, synced data can't be decrypted."
                         )
                     )
                     Text(recovery, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
@@ -1360,9 +1360,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             text = {
                 Text(
                     tr(
-                        "将暂停同步并取消后台任务。本机日记、同步空间与密钥保留，可随时重新开启。",
-                        "將暫停同步並取消背景工作。本機日記、同步空間與金鑰保留，可隨時重新開啟。",
-                        "Sync pauses and background work is cancelled. Diaries, space and key stay."
+                        "暂停同步并取消后台任务；日记、空间与密钥保留，可重新开启。",
+                        "暫停同步並取消背景工作；日記、空間與金鑰保留，可重新開啟。",
+                        "Sync pauses and background work is cancelled; diaries, space and key stay."
                     )
                 )
             },
@@ -1388,9 +1388,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             text = {
                 Text(
                     tr(
-                        "将删除本机同步密钥与渠道凭据并停止同步（服务端渠道会尽力撤销本机令牌）。日记不删除；没有恢复密钥将无法重新加入该空间。",
-                        "將刪除本機同步金鑰與渠道憑證並停止同步（伺服器渠道會盡力撤銷本機令牌）。日記不刪除；沒有恢復金鑰將無法重新加入該空間。",
-                        "The local sync key and channel credentials are deleted (server token revoked best-effort). Diaries stay; without the recovery key you cannot rejoin."
+                        "删除本机密钥与渠道凭据并停止同步（服务端令牌尽力撤销）。日记保留；无恢复密钥无法重新加入。",
+                        "刪除本機金鑰與渠道憑證並停止同步（伺服器令牌盡力撤銷）。日記保留；無恢復金鑰無法重新加入。",
+                        "Deletes the local key and credentials and stops sync (server token revoked best-effort). Diaries stay; without the recovery key you can't rejoin."
                     )
                 )
             },
@@ -1482,19 +1482,19 @@ private fun channelSubtitle(channel: SyncChannel): String = when (channel) {
         "Folder writes paused"
     )
     SyncChannel.SERVER -> tr(
-        "自部署同步服务；支持多设备写入",
-        "自部署同步服務；支援多裝置寫入",
-        "Self-deployed service; multi-device writes"
+        "自部署服务 · 多设备写入",
+        "自部署服務 · 多裝置寫入",
+        "Self-hosted · Multi-device writes"
     )
     SyncChannel.S3 -> tr(
-        "S3 兼容对象存储；能力靠连接测试实测",
-        "S3 相容物件儲存；能力靠連線測試實測",
-        "S3-compatible storage; capabilities probed"
+        "对象存储 · 能力实测",
+        "物件儲存 · 能力實測",
+        "Object storage · Capabilities probed"
     )
     SyncChannel.WEBDAV -> tr(
-        "仅测试连接，暂停写入",
-        "僅測試連線，暫停寫入",
-        "Connection test only, writes paused"
+        "仅测试 · 暂停写入",
+        "僅測試 · 暫停寫入",
+        "Test only · Writes paused"
     )
 }
 
@@ -1635,8 +1635,8 @@ private fun ConflictBlock(
     ) {
         Text(
             when (conflict.kind.name) {
-                "ENTRY" -> tr("一篇日记在多台设备上被修改", "一篇日記在多台裝置上被修改", "An entry changed on multiple devices")
-                "STAMP" -> tr("同一天的邮票标记不一致", "同一天的郵票標記不一致", "Stamp marks differ for one day")
+                "ENTRY" -> tr("日记多设备冲突", "日記多裝置衝突", "Entry changed on multiple devices")
+                "STAMP" -> tr("同日邮票不一致", "同日郵票不一致", "Same-day stamp mismatch")
                 else -> tr("外观设置不一致", "外觀設定不一致", "Appearance settings differ")
             },
             style = MaterialTheme.typography.bodyLarge,

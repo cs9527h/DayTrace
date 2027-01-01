@@ -397,13 +397,13 @@ fun Editor(
             text = {
                 Text(
                     if (preservedInSync) tr(
-                        "你写的时候，另一台设备也修改了这篇。两份内容都保留了，没有互相覆盖。请到设置 → 实验性同步 → 冲突记录里，选保留哪一份。",
-                        "你寫的時候，另一台裝置也修改了這篇。兩份內容都保留了，沒有互相覆蓋。請到設定 → 實驗性同步 → 衝突記錄裡，選保留哪一份。",
-                        "Another device changed this entry while you were writing. Both versions are kept; nothing was overwritten. Choose which to keep in Settings → Experimental sync → Conflicts."
+                        "另一台设备也改了这篇，两份都保留、未覆盖。请在 设置 → 实验性同步 → 冲突记录 中选择保留哪份。",
+                        "另一台裝置也改了這篇，兩份都保留、未覆蓋。請在 設定 → 實驗性同步 → 衝突記錄 中選擇保留哪份。",
+                        "Another device also changed this entry. Both versions are kept. Choose one in Settings → Experimental sync → Conflicts."
                     ) else tr(
-                        "你写的时候，这篇日记的内容被改过。你的草稿已保留，没有覆盖现有内容。你可以继续编辑、放弃草稿，或确认用草稿覆盖。",
-                        "你寫的時候，這篇日記的內容被改過。你的草稿已保留，沒有覆蓋現有內容。你可以繼續編輯、放棄草稿，或確認用草稿覆蓋。",
-                        "This entry changed while you were writing. Your draft is kept and nothing was overwritten. Keep editing, discard the draft, or overwrite with it."
+                        "这篇已被改过。草稿已保留、未覆盖现有内容；可继续编辑、放弃，或用草稿覆盖。",
+                        "這篇已被改過。草稿已保留、未覆蓋現有內容；可繼續編輯、放棄，或用草稿覆蓋。",
+                        "This entry changed elsewhere. Your draft is kept and nothing overwritten; keep editing, discard it, or overwrite."
                     )
                 )
             },
@@ -436,8 +436,8 @@ fun Editor(
             onDismissRequest = { discard = false },
             title = { Text(tr("放弃草稿？", "放棄草稿？", "Discard draft?")) },
             text = {
-                Text(tr("未保存的修改将被删除。已保存的内容保持不变。", "未儲存的修改將被刪除。已儲存的內容保持不變。",
-                    "Unsaved changes will be deleted. Previously saved entries are kept."))
+                Text(tr("未保存的修改将被删除，已保存内容不变。", "未儲存的修改將被刪除，已儲存內容不變。",
+                    "Unsaved changes will be deleted; saved content stays."))
             },
             confirmButton = {
                 TextButton(onClick = { discard = false; session.finish(Finish.DISCARD) }) {

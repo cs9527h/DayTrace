@@ -133,10 +133,10 @@ fun Unlock(guard:Guard, unlocked:()->Unit) {
             SecretInput(password,{password=it},tr("密码或 PIN","密碼或 PIN","Password or PIN"),
                 guard.prefs.getBoolean("pin",false)) { submit() }
         }
-        if(error) Text(tr("无法解锁，请核对密码和设备密钥。","無法解鎖，請核對密碼和裝置金鑰。","Check the password and device key."),
+        if(error) Text(tr("无法解锁，请核对密码与设备密钥","無法解鎖，請核對密碼與裝置金鑰","Couldn't unlock — check password and device key"),
             color=MaterialTheme.colorScheme.error, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier.padding(top = 10.dp))
-        if(biometricError) Text(tr("生物识别未通过，请重试或输入密码。","生物辨識未通過，請重試或輸入密碼。","Biometrics did not pass. Try again or enter your password."),
+        if(biometricError) Text(tr("生物识别未通过，请重试或输密码","生物辨識未通過，請重試或輸密碼","Biometrics failed. Retry or enter password."),
             color=MaterialTheme.colorScheme.error, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier.padding(top = 10.dp))
         Spacer(Modifier.height(16.dp))
@@ -165,7 +165,7 @@ fun ConfigureLock(guard:Guard, done:()->Unit, fail:(Throwable)->Unit) {
     PaperDialog(onDismissRequest={ if(!busy) done() },
         title={ Text(if(existing) tr("关闭应用锁","關閉應用鎖","Disable lock") else tr("设置应用锁","設定應用鎖","Set up lock")) },
         text={ Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            Text(tr("应用锁不加密数据库。密码或设备密钥丢失可能导致无法解锁，请先备份。","應用鎖不加密資料庫。密碼或裝置金鑰遺失可能導致無法解鎖，請先備份。","The database remains unencrypted. Back up first. Losing your password or device key can lock you out."))
+            Text(tr("应用锁不加密数据库。请先备份；密码或设备密钥丢失可能无法解锁。","應用鎖不加密資料庫。請先備份；密碼或裝置金鑰遺失可能無法解鎖。","App lock doesn't encrypt the database. Back up first; losing your password or device key may lock you out."))
             SecretInput(password,{password=it},tr("密码或 PIN，至少 6 位","密碼或 PIN，至少 6 位","Password or PIN, 6+ characters"))
             if(!existing) SecretInput(repeat,{repeat=it},tr("再输入一次","再輸入一次","Confirm"))
             if(error) Text(tr("密码不符","密碼不符","Incorrect password"),color=MaterialTheme.colorScheme.error)

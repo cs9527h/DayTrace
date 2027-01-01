@@ -363,8 +363,8 @@ fun Journal(
                         }
                         if (emptySearch) {
                             item("hint") {
-                                EmptyJournal(page, tr("输入关键词，或选择日期与标签", "輸入關鍵詞，或選擇日期與標籤",
-                                    "Enter a word or choose a filter"), Modifier.padding(top = 52.dp))
+                                EmptyJournal(page, tr("关键词、日期或标签", "關鍵詞、日期或標籤",
+                                    "Keyword, date or tag"), Modifier.padding(top = 52.dp))
                             }
                             return@LazyColumn
                         }
@@ -424,7 +424,7 @@ fun Journal(
     if (purge.isNotEmpty()) {
         PaperDialog(onDismissRequest = { purge = emptyList() },
             title = { Text(tr("永久删除 ${purge.size} 条日记？", "永久刪除 ${purge.size} 篇日記？", "Permanently delete ${purge.size} entries?")) },
-            text = { Text(tr("关联的独有照片也会删除，无法撤销。", "相關的獨有相片也會刪除，無法復原。", "Unique photos will also be removed. This cannot be undone.")) },
+            text = { Text(tr("独有照片一并删除，无法撤销。", "獨有相片一併刪除，無法復原。", "Unique photos go too. This can't be undone.")) },
             confirmButton = {
                 TextButton(onClick = {
                     val ids = purge.toSet()

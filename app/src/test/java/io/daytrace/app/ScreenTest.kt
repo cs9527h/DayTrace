@@ -123,7 +123,7 @@ class ScreenTest {
             await(hasText("傍晚，沿着河岸走了一段。"))
             capture("timeline")
             ui.onNodeWithContentDescription("搜索").performClick()
-            await(hasText("输入关键词，或选择日期与标签"))
+            await(hasText("关键词、日期或标签"))
             capture("search-empty")
             ui.onNode(hasSetTextAction()).performTextInput("河岸")
             await(hasText("傍晚，沿着河岸走了一段。"))

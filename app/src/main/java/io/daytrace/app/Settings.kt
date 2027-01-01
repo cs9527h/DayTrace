@@ -257,8 +257,8 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     val context = LocalContext.current
     var tagsOpen by rememberSaveable { mutableStateOf(false) }
     var syncOpen by rememberSaveable { mutableStateOf(false) }
-    val browserError = tr("无法打开浏览器，请检查浏览器设置。","無法開啟瀏覽器，請檢查瀏覽器設定。","Could not open a browser. Check your browser settings.")
-    val pickerError = tr("无法打开文件选择器，请检查系统文件应用。","無法開啟檔案選擇器，請檢查系統檔案應用程式。","Could not open the file picker. Check the system Files app.")
+    val browserError = tr("无法打开浏览器","無法開啟瀏覽器","Couldn't open browser")
+    val pickerError = tr("无法打开文件选择器","無法開啟檔案選擇器","Couldn't open file picker")
     // A missing documents provider must surface as a message, not a crash
     // or a row that appears to ignore the tap.
     fun launchSafely(block: () -> Unit) {
@@ -343,7 +343,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             change(config.copy(calendar=!config.calendar))
                         }
                         Setting(tr("节省照片空间","節省相片空間","Compact photos"),
-                            tr("开启后仅压缩新增照片，关闭时保留原图。","開啟後只壓縮新增相片，關閉時保留原圖。","Lossy compression for new photos. Off keeps originals."),config.compact, mark = PreferenceMark.Photo) {
+                            tr("有损压缩新增照片","有損壓縮新增相片","Lossy-compresses new photos"),config.compact, mark = PreferenceMark.Photo) {
                             change(config.copy(compact=!config.compact))
                         }
                         Setting(tr("管理标签","管理標籤","Manage tags"), mark = PreferenceMark.Tag, divider = false) { tagsOpen = true }
@@ -368,11 +368,11 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         }
                         Setting(tr("禁止截图","禁止截圖","Block screenshots"),checked=secure, mark = PreferenceMark.Screen) { protect("secure",!guard.secure) }
                         Setting(tr("隐藏最近任务预览","隱藏最近任務預覽","Hide in recent apps"),
-                            if(Build.VERSION.SDK_INT<33) tr("此系统同时禁止截图","此系統同時禁止截圖","Also blocks screenshots on this Android version") else null,
+                            if(Build.VERSION.SDK_INT<33) tr("此系统也会禁止截图","此系統也會禁止截圖","Also blocks screenshots here") else null,
                             hide, mark = PreferenceMark.Recent, divider = false) { protect("hide",!guard.hide) }
                     }
                     Group(tr("数据与备份","資料與備份","Data & backup")) {
-                        Text(tr("备份和导出均未加密。请选择可信位置，ZIP 包含回收站和草稿。","備份和匯出均未加密。請選擇可信位置，ZIP 包含回收筒和草稿。","Files are unencrypted. Choose a trusted location. ZIP includes trash and draft."),
+                        Text(tr("未加密，请存可信位置。ZIP 含回收站与草稿。","未加密，請存可信位置。ZIP 含回收筒與草稿。","Unencrypted — store somewhere trusted. ZIP includes trash and draft."),
                             style=MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp))
                         Setting(tr("完整备份","完整備份","Full backup"),value = "ZIP", mark = PreferenceMark.Archive,
                             enabled = !job.busy) {
@@ -381,7 +381,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         Setting(tr("预览与合并备份","預覽與合併備份","Preview & merge ZIP"), mark = PreferenceMark.Restore,
                             enabled = !job.busy) { launchSafely { source.launch(arrayOf("*/*")) } }
                         Setting(tr("导入旅人日记备份","匯入旅人日記備份","Import LRRJ backup"),
-                            tr("lrrj v2 备份包；无邮票/心情字段","lrrj v2 備份包；無郵票/心情欄位","lrrj v2 package; no stamp/mood fields"),
+                            tr("lrrj v2 · 无邮票/心情","lrrj v2 · 無郵票/心情","lrrj v2 · No stamps/mood"),
                             mark = PreferenceMark.Restore, enabled = !job.busy) {
                             launchSafely { lrrjSource.launch(arrayOf("*/*")) }
                         }
@@ -413,11 +413,11 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                     }
                     if (BuildConfig.SYNC_AVAILABLE) Group(tr("实验功能","實驗功能","Experimental")) {
                         Setting(tr("实验性同步","實驗性同步","Experimental sync"),
-                            tr("默认关闭。加密未经独立安全审查，请勿用真实重要日记测试。","預設關閉。加密未經獨立安全審查，請勿用真實重要日記測試。","Off by default. Encryption has not had an independent security review."),
+                            tr("默认关闭 · 未经独立安全审查","預設關閉 · 未經獨立安全審查","Off by default · Not independently reviewed"),
                             mark = PreferenceMark.Schedule, divider = false) { syncOpen = true }
                     }
                     Group(tr("关于拾光日记","關於拾光日記","About DayTrace")) {
-                        Row(Modifier.fillMaxWidth().padding(start=14.dp, end=14.dp, top=17.dp, bottom=6.dp),
+                        Row(Modifier.fillMaxWidth().padding(start=14.dp, end=14.dp, top=17.dp, bottom=8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             DayStamp(Modifier.size(30.dp))
                             Spacer(Modifier.width(12.dp))
@@ -426,9 +426,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(tr("本地离线版，无广告、无追踪、无自动联网。","本機離線版，無廣告、無追蹤、無自動連網。","Offline. No ads, tracking or automatic network requests."), Modifier.padding(horizontal=14.dp, vertical=5.dp),style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        Setting(tr("查看版本更新","檢視版本更新","View releases"),
-                            tr("在浏览器打开 GitHub，手动核对正式版本。","在瀏覽器開啟 GitHub，手動核對正式版本。","Open GitHub in your browser to check stable releases."), mark = PreferenceMark.Release) {
+                        Setting(tr("查看版本更新","檢視版本更新","View releases"), mark = PreferenceMark.Release) {
                             try {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, RELEASES_PAGE.toUri())
                                     .addCategory(Intent.CATEGORY_BROWSABLE))
@@ -491,7 +489,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     if(formats) PaperDialog(onDismissRequest={formats=false},confirmButton={TextButton({formats=false}){Text(cancel)}},
         title={Text(tr("选择格式","選擇格式","Choose format"))},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(tr("JSON 和 CSV 不含照片文件。","JSON 和 CSV 不含相片檔案。","JSON and CSV exclude photo files."),
+                Text(tr("JSON、CSV 不含照片。","JSON、CSV 不含相片。","JSON and CSV have no photos."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
                 listOf("JSON","Markdown","HTML","CSV").zip(listOf("json","md","html","csv")).forEach { (name,ext) ->
@@ -505,7 +503,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         })
     if(schedule) PaperDialog(onDismissRequest={schedule=false},title={Text(tr("自动备份","自動備份","Scheduled backup"))},
         text={Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(tr("需持续读写所选目录。系统可能推迟任务，保留数量仅控制本应用创建的历史备份。","需持續讀寫所選目錄。系統可能延遲工作，保留數量僅控制本應用建立的歷史備份。","Needs persistent folder access. Android may delay runs. Retention only applies to backups created here."))
+            Text(tr("需持续访问所选目录；系统可能推迟。保留份数仅限本应用的备份。","需持續存取所選目錄；系統可能延遲。保留份數僅限本應用的備份。","Needs ongoing folder access; Android may delay runs. Retention covers only this app's backups."))
             Choice(tr("频率","頻率","Frequency"),listOf(close,daily,weekly),listOf(0,1,7).indexOf(days).coerceAtLeast(0)){days=listOf(0,1,7)[it]}
             val choices=listOf(1,3,7,14,30)
             if(days!=0) Choice(tr("保留份数","保留份數","Copies to keep"),choices.map(Int::toString),choices.indexOf(keep).coerceAtLeast(0)){keep=choices[it]}
@@ -527,7 +525,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                     "日記 ${p.entries} · 相片 ${p.photos}\n重複 ${p.duplicates} · 衝突 ${p.conflicts}\n郵票 ${p.stamps} · 郵票衝突 ${p.stampConflicts}",
                     "${p.entries} entries · ${p.photos} photos\n${p.duplicates} duplicates · ${p.conflicts} conflicts\n${p.stamps} stamps · ${p.stampConflicts} stamp conflicts"))
                 Spacer(Modifier.height(12.dp))
-                Text(tr("重复和冲突将跳过，邮票只补本地缺失的日期、冲突保留本地。仅空库恢复草稿和外观设置。","重複和衝突將略過，郵票只補本地缺失的日期、衝突保留本地。僅空資料庫還原草稿和外觀設定。","Duplicates and conflicts are skipped; stamps only fill missing days and local marks win conflicts. Only an empty library receives the draft and appearance."))
+                Text(tr("重复与冲突跳过；邮票只补缺失日期，冲突保留本地。仅空库恢复草稿与外观。","重複與衝突略過；郵票只補缺失日期，衝突保留本機。僅空資料庫還原草稿與外觀。","Duplicates and conflicts are skipped. Stamps fill missing days only; local marks win. Draft and appearance restore only to an empty library."))
             }},confirmButton={TextButton({
                 if (job.submit { tick -> "$restored · ${store.restore(uri,p,tick)}" })
                     job.preview=null
@@ -540,9 +538,9 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                     "日記 ${p.entries} · 相片 ${p.photos}\n重複 ${p.duplicates} · 衝突 ${p.conflicts}",
                     "${p.entries} entries · ${p.photos} photos\n${p.duplicates} duplicates · ${p.conflicts} conflicts"))
                 Spacer(Modifier.height(12.dp))
-                Text(tr("该格式无邮票/心情/天气/标签字段，不会映射。重复导入自动跳过；导入前自动备份当前库。",
-                    "該格式無郵票/心情/天氣/標籤欄位，不會映射。重複匯入自動略過；匯入前自動備份目前資料庫。",
-                    "This format has no stamp/mood/weather/tag fields; none will be mapped. Re-imports are skipped; the current library is backed up first."))
+                Text(tr("无邮票/心情/天气/标签，不映射。重复导入跳过；导入前自动备份。",
+                    "無郵票/心情/天氣/標籤，不映射。重複匯入略過；匯入前自動備份。",
+                    "No stamp/mood/weather/tag fields to map. Re-imports are skipped; a backup is made first."))
             }},confirmButton={TextButton({
                 if (job.submit { tick -> "$restored · ${store.importLrrj(uri,p,tick)}" })
                     job.lrrjPreview=null

@@ -121,9 +121,9 @@ internal fun ChannelForm(
         when (channel) {
             SyncChannel.LOCAL -> Text(
                 tr(
-                    "本地目录不支持安全并发写入。请在设置中使用本地备份。",
-                    "本機目錄不支援安全並行寫入。請在設定中使用本機備份。",
-                    "Folders cannot guarantee safe concurrent writes. Use local backup in Settings."
+                    "本地目录并发写入不安全，请在设置中用本地备份。",
+                    "本機目錄並行寫入不安全，請在設定中用本機備份。",
+                    "Folders can't guarantee safe concurrent writes. Use local backup in Settings."
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
@@ -139,7 +139,7 @@ internal fun ChannelForm(
                     state.serverUsername, { state.serverUsername = it }, enabled
                 )
                 FormField(
-                    tr("密码（仅登录用，不保存）", "密碼（僅登入用，不保存）", "Password (login only, not saved)"),
+                    tr("密码（不保存）", "密碼（不保存）", "Password (not saved)"),
                     state.serverPassword, { state.serverPassword = it }, enabled,
                     password = true
                 )
@@ -150,9 +150,9 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "登录后只保存设备令牌（Keystore 加密），密码不保存。明文 HTTP 仅限本机地址，公网请用 HTTPS 反代。",
-                        "登入後只保存裝置令牌（Keystore 加密），密碼不保存。明文 HTTP 僅限本機地址，公網請用 HTTPS 反代。",
-                        "Only the device token is saved (Keystore-encrypted); the password is not. Plain HTTP is loopback-only."
+                        "只保存设备令牌（Keystore 加密），不保存密码。明文 HTTP 仅限本机，公网用 HTTPS。",
+                        "只保存裝置令牌（Keystore 加密），不保存密碼。明文 HTTP 僅限本機，公網用 HTTPS。",
+                        "Only the device token is saved (Keystore-encrypted), never the password. Plain HTTP is loopback-only; use HTTPS publicly."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
@@ -160,17 +160,17 @@ internal fun ChannelForm(
             }
             SyncChannel.S3 -> {
                 FormField(
-                    tr("端点 Endpoint", "端點 Endpoint", "Endpoint"),
+                    tr("端点", "端點", "Endpoint"),
                     state.s3Endpoint, { state.s3Endpoint = it }, enabled,
                     "https://s3.amazonaws.com"
                 )
                 FormField(
-                    tr("区域 Region", "區域 Region", "Region"),
+                    tr("区域", "區域", "Region"),
                     state.s3Region, { state.s3Region = it }, enabled,
                     tr("如 us-east-1；R2 用 auto", "如 us-east-1；R2 用 auto", "e.g. us-east-1; R2 uses auto")
                 )
                 FormField(
-                    tr("存储桶 Bucket", "儲存桶 Bucket", "Bucket"),
+                    tr("存储桶", "儲存桶", "Bucket"),
                     state.s3Bucket, { state.s3Bucket = it }, enabled
                 )
                 FormField(
@@ -185,9 +185,9 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "请使用最小权限、可单独吊销的访问密钥。密钥经 Keystore 加密保存，不进偏好与备份。MinIO/R2/OSS/AWS 尚未真实验证，请先连接测试。",
-                        "請使用最小權限、可單獨吊銷的存取金鑰。金鑰經 Keystore 加密保存，不進偏好與備份。MinIO/R2/OSS/AWS 尚未真實驗證，請先連線測試。",
-                        "Use a least-privilege, revocable key. Stored Keystore-encrypted. MinIO/R2/OSS/AWS are not yet verified against real services; test first."
+                        "请用最小权限、可吊销的密钥；Keystore 加密保存，不进偏好/备份。MinIO/R2/OSS/AWS 未真实验证，先连接测试。",
+                        "請用最小權限、可撤銷的金鑰；Keystore 加密保存，不進偏好/備份。MinIO/R2/OSS/AWS 未真實驗證，先連線測試。",
+                        "Use a least-privilege, revocable key; Keystore-encrypted, never in prefs or backups. MinIO/R2/OSS/AWS unverified on real services — test first."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
@@ -210,9 +210,9 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "推荐应用密码（Nextcloud 应用密码、坚果云第三方应用密码），可单独吊销。密码经 Keystore 加密保存。Nextcloud/坚果云尚未真实验证，请先连接测试。",
-                        "推薦應用密碼（Nextcloud 應用密碼、堅果雲第三方應用密碼），可單獨吊銷。密碼經 Keystore 加密保存。Nextcloud/堅果雲尚未真實驗證，請先連線測試。",
-                        "App passwords recommended (revocable). Stored Keystore-encrypted. Nextcloud/Jianguoyun are not yet verified against real services; test first."
+                        "推荐可吊销的应用密码；Keystore 加密保存。Nextcloud/坚果云未真实验证，先连接测试。",
+                        "推薦可撤銷的應用密碼；Keystore 加密保存。Nextcloud/堅果雲未真實驗證，先連線測試。",
+                        "App passwords recommended (revocable); Keystore-encrypted. Nextcloud/Jianguoyun unverified on real services — test first."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
@@ -236,16 +236,16 @@ internal fun ChannelForm(
                 when (channel) {
                     SyncChannel.S3 -> {
                         FormField(
-                            tr("键前缀 Prefix", "鍵前綴 Prefix", "Key prefix"),
+                            tr("键前缀", "鍵前綴", "Key prefix"),
                             state.s3Prefix, { state.s3Prefix = it }, enabled
                         )
                         FormField(
-                            tr("会话令牌（临时凭据，可空）", "工作階段令牌（暫時憑證，可空）", "Session token (optional)"),
+                            tr("会话令牌（可空）", "工作階段令牌（可空）", "Session token (optional)"),
                             state.s3SessionToken, { state.s3SessionToken = it },
                             enabled, secretHint, password = true
                         )
                         FormSwitch(
-                            tr("Path-style 地址（MinIO 等）", "Path-style 地址（MinIO 等）", "Path-style URLs (MinIO etc.)"),
+                            tr("Path-style 地址", "Path-style 地址", "Path-style URLs"),
                             state.s3PathStyle, { state.s3PathStyle = it }, enabled
                         )
                     }
