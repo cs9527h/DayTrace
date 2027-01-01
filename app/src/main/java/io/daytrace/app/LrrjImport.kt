@@ -40,7 +40,8 @@ internal fun parseLrrjMarkdown(text: String): LrrjEntry {
         Regex("\"([^\"]+)\"").findAll(raw).map { it.groupValues[1] }.toList()
     } ?: emptyList()
     images.forEach {
-        require(it.startsWith("../images/") && !it.contains("..", 3) &&
+        require(it.startsWith("../images/") &&
+            !it.removePrefix("../images/").contains("..") &&
             it.substringAfterLast('/').isNotBlank()) { "Invalid image reference" }
     }
     require(images.distinct().size == images.size && images.size <= 256) { "Invalid images" }
