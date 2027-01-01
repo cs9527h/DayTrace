@@ -3,7 +3,7 @@
 #
 # Capability profiles (fail-closed):
 #   offline            Offline candidate gate: no INTERNET / ACCESS_NETWORK_STATE.
-#   experimental-sync  0.1.8 experimental sync build only: exactly the two
+#   experimental-sync  0.1.9 experimental sync build only: exactly the two
 #                      owner-authorized network permissions, nothing else new.
 # The profile comes from $2 when given, else from the committed declaration in
 # scripts/build-capability-profile, else defaults to offline. An unknown or
@@ -30,7 +30,7 @@ tool="${ANDROID_HOME:?}/build-tools/36.0.0/aapt"
 bytes=$(stat -c %s "$apk")
 (( bytes > 0 && bytes <= 25000000 ))
 meta=$("$tool" dump badging "$apk")
-grep -F "package: name='io.daytrace.app' versionCode='9' versionName='0.1.8'" <<< "$meta"
+grep -F "package: name='io.daytrace.app' versionCode='10' versionName='0.1.9'" <<< "$meta"
 grep -Fx "sdkVersion:'26'" <<< "$meta"
 grep -Fx "targetSdkVersion:'36'" <<< "$meta"
 grep -Fx "native-code: 'arm64-v8a' 'x86_64'" <<< "$meta"
