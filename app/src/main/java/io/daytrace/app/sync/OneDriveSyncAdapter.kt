@@ -63,7 +63,14 @@ data class OneDriveConfig(
     val maxRetryDelayMs: Long = 30_000
 ) {
     init {
-        normalizeSyncPrefix(prefix)
+        val normalized = normalizeSyncPrefix(prefix)
+        if (normalized.isNotEmpty()) normalized.split('/').forEach { segment ->
+            require(segment == segment.trim() && segment.length <= 255 &&
+                !segment.endsWith('.') && !segment.startsWith("~") &&
+                segment.none { it.code < 32 || it in "\":*?<>|" }) {
+                "OneDrive 目录名不合法"
+            }
+        }
     }
 }
 
@@ -356,7 +363,7 @@ class OneDriveSyncAdapter internal constructor(
     )
 
     /** 已确认存在的远端目录（逻辑路径，含配置前缀），避免逐次建目录。 */
-    private val ensuredDirs = mutableSetOf<String>()
+    private val directoryIds = mutableMapOf<String, String>()
 
     /**
      * 当前能力声明。初始保守（全部 false），[probeCapabilities]
@@ -511,6 +518,10 @@ class OneDriveSyncAdapter internal constructor(
             URL("$GRAPH_APPROOT?\$select=id,name,folder,specialFolder")
         )
         ensureSuccess("OneDrive approot", root)
+        synchronized(directoryIds) {
+            directoryIds.clear()
+            directoryIds[""] = folderId(root, null)
+        }
 
         val probeKey = "daytrace-probe/" + UUID.randomUUID().toString()
         val sessionKey = "daytrace-probe/" + UUID.randomUUID().toString()
@@ -520,12 +531,14 @@ class OneDriveSyncAdapter internal constructor(
         var sessionUpdateOk = false
         var rangeOk = false
         var listVisible = false
+        val owned = mutableSetOf<String>()
         var primary: Throwable? = null
         try {
             val first = "daytrace-probe-v1".toByteArray(StandardCharsets.UTF_8)
             if (createObjectRaw(probeKey, first) == STATUS_CONFLICT) {
                 throw SyncException.Transient("OneDrive 探针键冲突，请重试探测")
             }
+            owned += probeKey
             val second = createObjectRaw(
                 probeKey, "daytrace-probe-overwrite".toByteArray(StandardCharsets.UTF_8)
             )
@@ -547,7 +560,11 @@ class OneDriveSyncAdapter internal constructor(
             val createHandle = createUploadSession(sessionKey, "fail", null)
             if (createHandle != null) {
                 val other = "daytrace-probe-other".toByteArray(StandardCharsets.UTF_8)
-                createObjectRaw(sessionKey, other)
+                if (createObjectRaw(sessionKey, other) == STATUS_CONFLICT) {
+                    cancelSession(createHandle)
+                    throw SyncException.Transient("OneDrive 探针会话键冲突")
+                }
+                owned += sessionKey
                 val status = uploadToSession(
                     createHandle,
                     "daytrace-probe-session".toByteArray(StandardCharsets.UTF_8)
@@ -578,7 +595,7 @@ class OneDriveSyncAdapter internal constructor(
         } catch (e: Throwable) {
             primary = e
         } finally {
-            for (key in listOf(probeKey, sessionKey)) {
+            for (key in owned) {
                 try {
                     val result = executeGraph(
                         "OneDrive DELETE(probe)", "DELETE", itemUrl(key)
@@ -784,7 +801,7 @@ class OneDriveSyncAdapter internal constructor(
                 throw SyncException.Integrity("OneDrive 列举分页过多，已中止")
             }
             val page = executeGraph("OneDrive LIST", "GET", url)
-            if (page.status == 404) return emptyList()
+            if (page.status == 404 && pages == 1 && graphErrorCode(page.body) == "itemNotFound") return emptyList()
             ensureSuccess("OneDrive LIST", page)
             val root = MiniJson.parseObject(
                 String(page.body, StandardCharsets.UTF_8), "OneDrive 列举响应"
@@ -806,7 +823,8 @@ class OneDriveSyncAdapter internal constructor(
                     throw SyncException.Integrity("OneDrive 列举 nextLink 非法", e)
                 }
                 requireHttps(parsed, "OneDrive LIST")
-                if (!parsed.host.equals("graph.microsoft.com", ignoreCase = true)) {
+                if (!parsed.host.equals("graph.microsoft.com", ignoreCase = true) ||
+                    parsed.userInfo != null || parsed.port !in setOf(-1, 443)) {
                     throw SyncException.Integrity(
                         "OneDrive 列举 nextLink 主机异常，已拒绝（防令牌外泄）"
                     )
@@ -864,68 +882,52 @@ class OneDriveSyncAdapter internal constructor(
         return result.body.copyOfRange(from, to)
     }
 
-    /**
-     * 逐级创建父目录（含配置前缀）。conflictBehavior=fail 下
-     * 409 表示已存在（并发创建或同名文件）：回读确认是目录才
-     * 视为存在，同名文件明确报错，不静默当目录用。
-     */
-    private fun ensureParentDirs(key: String) {
-        val dir = key.substringBeforeLast('/', "")
-        val remoteDir = remoteDir(dir)
-        if (remoteDir.isEmpty()) return
+    private fun folderId(response: HttpSyncResult, expected: String?): String {
+        val item = MiniJson.parseObject(String(response.body, StandardCharsets.UTF_8), "OneDrive 目录响应")
+        val id = item["id"] as? String
+        if (id.isNullOrBlank() || id == "." || id == ".." || id.any { it in "/\\" || it.code < 32 } ||
+            item["folder"] !is Map<*, *> || item["file"] != null || item["remoteItem"] != null ||
+            (expected != null && item["name"] != expected)
+        ) throw SyncException.Integrity("OneDrive 返回的目录身份不符，已暂停同步")
+        return id
+    }
+
+    /** Graph 创建子项使用实际 driveItem ID。已有目录不再 POST，冲突只回读，绝不自动改名。 */
+    private fun ensureParentDirs(key: String) = synchronized(directoryIds) {
+        val path = remoteDir(key.substringBeforeLast('/', ""))
+        if (path.isEmpty()) return@synchronized
+        var parent = directoryIds[""] ?: throw SyncException.Capability("OneDrive 尚未验证应用目录")
         var current = ""
-        for (segment in remoteDir.split("/")) {
-            val parent = current
+        for ((level, segment) in path.split('/').withIndex()) {
             current = if (current.isEmpty()) segment else "$current/$segment"
-            val already = synchronized(ensuredDirs) { current in ensuredDirs }
-            if (already) continue
-            // current 是含前缀的远端相对路径；childrenUrl 以逻辑目录
-            // 为参并自行拼前缀，故此处直接构造 URL 避免重复拼前缀。
-            val parentUrl = if (parent.isEmpty()) {
-                "$GRAPH_APPROOT/children"
-            } else {
-                "$GRAPH_APPROOT:/${percentEncode(parent, keepSlash = true)}:/children"
-            }
-            fun mkdir(conflictFail: Boolean): HttpSyncResult {
-                val body = (
-                    "{\"name\":${jsonString(segment)},\"folder\":{}" +
-                        if (conflictFail) {
-                            ",\"@microsoft.graph.conflictBehavior\":\"fail\"}"
-                        } else {
-                            "}"
-                        }
-                    ).toByteArray(StandardCharsets.UTF_8)
-                return executeGraph(
-                    "OneDrive MKDIR", "POST", URL(parentUrl),
-                    mapOf("Content-Type" to "application/json"), body
-                )
-            }
-            var result = mkdir(conflictFail = true)
-            // 真实账号实测：部分 OneDrive 对带 conflictBehavior 的
-            // 建目录请求回 400 invalidRequest。去掉该字段重试一次；
-            // 若目录其实已存在，服务端回 409 走下方回读确认。
-            if (result.status == 400) result = mkdir(conflictFail = false)
-            when {
-                result.status in 200..299 ->
-                    synchronized(ensuredDirs) { ensuredDirs += current }
-                result.status == 409 -> {
-                    val metaUrl = URL(
-                        "$GRAPH_APPROOT:/${percentEncode(current, keepSlash = true)}" +
-                            "?\$select=name,folder,file"
-                    )
-                    val meta = executeGraph("OneDrive GET(meta)", "GET", metaUrl)
-                    ensureSuccess("OneDrive GET(meta)", meta)
-                    val root = MiniJson.parseObject(
-                        String(meta.body, StandardCharsets.UTF_8), "OneDrive 元信息响应"
-                    )
-                    if (root["folder"] == null) {
-                        throw SyncException.Permanent(
-                            "OneDrive 应用目录中存在同名文件占用目录位置，已暂停同步"
-                        )
-                    }
-                    synchronized(ensuredDirs) { ensuredDirs += current }
+            parent = directoryIds.getOrPut(current) {
+                val metaUrl = URL("$GRAPH_APPROOT:/${percentEncode(current, keepSlash = true)}" +
+                    "?\$select=id,name,folder,file,remoteItem")
+                fun lookup(): String? {
+                    val meta = executeGraph("OneDrive GET(folder)", "GET", metaUrl)
+                    if (meta.status == 404 && graphErrorCode(meta.body) == "itemNotFound") return null
+                    ensureSuccess("OneDrive GET(folder)", meta)
+                    return folderId(meta, segment)
                 }
-                else -> ensureSuccess("OneDrive MKDIR", result)
+                lookup()?.let { return@getOrPut it }
+                val op = "OneDrive MKDIR #${level + 1}"
+                val url = URL("https://graph.microsoft.com/v1.0/me/drive/items/${percentEncode(parent)}/children")
+                fun post(failOnConflict: Boolean): HttpSyncResult {
+                    val option = if (failOnConflict) ",\"@microsoft.graph.conflictBehavior\":\"fail\"" else ""
+                    val body = "{\"name\":${jsonString(segment)},\"folder\":{}$option}"
+                    return executeGraph(op, "POST", url, mapOf("Content-Type" to "application/json"),
+                        body.toByteArray(StandardCharsets.UTF_8))
+                }
+                var result = post(true)
+                if (result.status == 400 && graphErrorCode(result.body) == "invalidRequest") {
+                    lookup()?.let { return@getOrPut it }
+                    result = post(false)
+                }
+                if (result.status == 409) {
+                    lookup()?.let { return@getOrPut it }
+                }
+                ensureSuccess(op, result)
+                folderId(result, segment)
             }
         }
     }
@@ -1142,7 +1144,7 @@ class OneDriveSyncAdapter internal constructor(
     }
 
     companion object {
-        /** Graph 简单上传上限（官方文档 4 MB）；超过走上传会话。 */
+        /** Graph 简单上传上限（本客户端保守限制 4 MiB）；超过走上传会话。 */
         const val SIMPLE_UPLOAD_MAX_BYTES: Long = 4L * 1024 * 1024
 
         private const val GRAPH_APPROOT =

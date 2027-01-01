@@ -56,6 +56,9 @@ class OneDriveSyncAdapterTest {
         )
 
         val files = sortedMapOf<String, Stored>()
+        val mkdirParents = mutableListOf<String>()
+        var raceOnCreate = false
+        var wrongFolder = false
         val folders = mutableSetOf<String>()
         val sessions = mutableMapOf<String, Session>()
         val tokenForms = mutableListOf<String>()
@@ -78,7 +81,7 @@ class OneDriveSyncAdapterTest {
 
         private fun entryJson(name: String, stored: Stored?): String =
             if (stored == null) {
-                "{\"name\":\"$name\",\"size\":0," +
+                "{\"id\":\"id!$name\",\"name\":\"$name\",\"size\":0," +
                     "\"lastModifiedDateTime\":\"2027-01-01T00:00:00Z\",\"folder\":{}}"
             } else {
                 "{\"name\":\"$name\",\"size\":${stored.bytes.size}," +
@@ -214,17 +217,24 @@ class OneDriveSyncAdapterTest {
             if (!valid) return error(401, "InvalidAuthenticationToken")
             val approot = "/v1.0/me/drive/special/approot"
             if (path == approot) {
-                return result(200, "{\"name\":\"DayTrace\",\"folder\":{},\"specialFolder\":{}}")
+                return result(200, "{\"id\":\"root!0\",\"name\":\"DayTrace\",\"folder\":{},\"specialFolder\":{}}")
             }
             // 子条目列举 / 建目录
-            if (path == "$approot/children" || path.endsWith(":/children")) {
-                val dir = if (path == "$approot/children") {
+            val parentId = Regex("/v1.0/me/drive/items/([^/]+)/children").matchEntire(path)?.groupValues?.get(1)
+            if (method == "POST" && path.endsWith("/children") && parentId == null) return error(400, "invalidRequest")
+            if (parentId != null || path == "$approot/children" || path.endsWith(":/children")) {
+                val dir = if (parentId != null) {
+                    mkdirParents += parentId
+                    if (parentId == "root!0") "" else folders.single { "id!" + it.substringAfterLast('/') == parentId }
+                } else if (path == "$approot/children") {
                     ""
                 } else {
                     path.removePrefix("$approot:/").removeSuffix(":/children")
                 }
                 if (method == "POST") {
                     val text = String(body ?: ByteArray(0), StandardCharsets.UTF_8)
+                    assertEquals("application/json", headers["Content-Type"])
+                    assertTrue(text.contains(""""folder":{}"""))
                     if (mkdirRejectsConflictBehavior && text.contains("conflictBehavior")) {
                         return error(400, "invalidRequest")
                     }
@@ -235,7 +245,8 @@ class OneDriveSyncAdapterTest {
                         return error(409, "nameAlreadyExists")
                     }
                     folders += child
-                    return result(201, entryJson(name, null))
+                    if (raceOnCreate) return error(409, "nameAlreadyExists")
+                    return result(201, entryJson(if (wrongFolder) "renamed" else name, null))
                 }
                 if (dir.isNotEmpty() && dir !in folders) {
                     return error(404, "itemNotFound")
@@ -578,6 +589,23 @@ class OneDriveSyncAdapterTest {
         val caps = adapter.probeCapabilities()
         assertTrue(caps.supportsMultiDeviceWrite())
         assertTrue("daytrace/v1/daytrace-probe" in fake.folders)
+    }
+
+    @Test fun usesAppRootAndVerifiedParentIdsAndSkipsExistingFolders() {
+        val fake = FakeGraph().apply { raceOnCreate = true }
+        adapter(fake).probeCapabilities()
+        assertEquals(listOf("root!0", "id!daytrace", "id!v1"), fake.mkdirParents)
+        fake.mkdirParents.clear()
+        adapter(fake).probeCapabilities()
+        assertTrue(fake.mkdirParents.isEmpty())
+    }
+
+    @Test fun cannotFollowRenamedFolderOrInvalidPrefix() {
+        val fake = FakeGraph().apply { wrongFolder = true }
+        assertThrows(SyncException.Integrity::class.java) { adapter(fake).probeCapabilities() }
+        assertTrue(fake.files.isEmpty())
+        for (name in listOf("name.", "a:b", "foo/ bad", "day?trace", "a|b"))
+            assertThrows(IllegalArgumentException::class.java) { OneDriveConfig(prefix = name) }
     }
 
     @Test
