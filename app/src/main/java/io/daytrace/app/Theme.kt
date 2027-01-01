@@ -31,23 +31,23 @@ internal object JournalStyle {
     val group = RoundedCornerShape(18.dp)
     val field = RoundedCornerShape(14.dp)
     // Deep enough to read as text on the paper ground, not just as a fill.
-    val today = Color(0xffd97706)
+    val today = Color(0xffdd8419)
     val onToday = Color.White
     val rule = .5.dp
 }
 
 // Neutral ground for browsing, untinted paper for the text itself.
 internal val light = lightColorScheme(
-    background = Color(0xfff1f4f3), surface = Color.White,
+    background = Color(0xfff4f6f3), surface = Color.White,
     onSurface = Color(0xff202628), onBackground = Color(0xff202628),
     // A deeper pine than a signal green: it carries text (tags, links,
     // buttons) at AA contrast on white and stays quiet as a large fill.
-    primary = Color(0xff2f7d46), onPrimary = Color.White,
-    secondary = Color(0xff4c7a5b), tertiary = Color(0xffe07b24),
+    primary = Color(0xff2e7d4f), onPrimary = Color.White,
+    secondary = Color(0xff527a63), tertiary = Color(0xffdd8419),
     secondaryContainer = Color(0xffe9f1ed), onSecondaryContainer = Color(0xff275b41),
-    primaryContainer = Color(0xffddf3e7), onPrimaryContainer = Color(0xff12593f),
+    primaryContainer = Color(0xffdff2e3), onPrimaryContainer = Color(0xff12593f),
     tertiaryContainer = Color(0xffffe5cd), onTertiaryContainer = Color(0xff86370f),
-    surfaceVariant = Color(0xffe9edeb), onSurfaceVariant = Color(0xff5f6b66),
+    surfaceVariant = Color(0xffedf1ed), onSurfaceVariant = Color(0xff5f6b66),
     surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
     surfaceContainer = Color(0xfff3f5f4), surfaceContainerHigh = Color(0xffecf0ee),
     surfaceContainerHighest = Color(0xffe4e8e6), surfaceTint = Color.Transparent,
@@ -58,7 +58,7 @@ internal val light = lightColorScheme(
 internal val night = darkColorScheme(
     background = Color(0xff121614), surface = Color(0xff1c211e),
     onSurface = Color(0xffebeeef), onBackground = Color(0xffebeeef),
-    primary = Color(0xff52be74), onPrimary = Color(0xff0c2b16),
+    primary = Color(0xff5cc47e), onPrimary = Color(0xff0c2b16),
     secondary = Color(0xffb7cec2), tertiary = Color(0xffffa578),
     secondaryContainer = Color(0xff2c4139), onSecondaryContainer = Color(0xffd6f1e0),
     primaryContainer = Color(0xff204b3c), onPrimaryContainer = Color(0xffbaf4d7),

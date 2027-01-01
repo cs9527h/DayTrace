@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -55,7 +56,7 @@ import java.util.Date
  * WebDAV；自建服务器入口已去掉、本地目录写入暂停，两者代码与
  * 已加入
  * 空间的状态/编辑/设备/退出路径保留。渠道配置、
- * 连接测试（能力探测）、创建/加入空间、凭据 Keystore 加密存储、
+ * 测试连接（能力探测）、创建/加入空间、凭据 Keystore 加密存储、
  * 设备登记/撤销、密钥轮换在此接线；未实现渠道不出现、
  * 不做假入口。加密未经独立安全审查，界面明示实验性质，不宣称
  * 生产级端到端加密；各联网渠道真实服务验证程度如实标注在表单中。
@@ -343,7 +344,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             )
             val caps = SyncChannels.probe(target, adapter)
             withContext(Dispatchers.Main) {
-                testMessage = "连接测试：" + SyncChannels.describe(caps)
+                testMessage = "测试连接：" + SyncChannels.describe(caps)
             }
             SyncChannels.requireWritable(caps)
             val keys = SyncSpaceKeys(context)
@@ -475,12 +476,12 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         mergeConfirm = true
     }
 
-    /** 连接测试：只探测不保存（服务端只查 /v1/meta，不登录）。 */
+    /** 测试连接：只探测不保存（服务端只查 /v1/meta，不登录）。 */
     fun testConnection(target: SyncChannel) {
         run {
             val params = formState.toParams()
             val result = when (target) {
-                SyncChannel.LOCAL -> "本地目录无需连接测试，创建/加入时选择目录。"
+                SyncChannel.LOCAL -> "本地目录无需测试连接，创建/加入时选择目录。"
                 SyncChannel.SERVER -> {
                     val meta = ServerSyncAdapter.fetchMeta(
                         params.serverBaseUrl,
@@ -507,7 +508,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         spaceId, null
                     )
                     val caps = SyncChannels.probe(target, adapter)
-                    "连接测试：" + SyncChannels.describe(caps) +
+                    "测试连接：" + SyncChannels.describe(caps) +
                         if (caps.supportsMultiDeviceWrite()) ""
                         else "。能力不足：${SyncChannels.describeMissing(caps)}，" +
                             "禁止写入。"
@@ -576,7 +577,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             }
             withContext(Dispatchers.Main) {
                 formState.clearSecrets()
-                testMessage = "已保存。连接测试：" + SyncChannels.describe(caps)
+                testMessage = "已保存。测试连接：" + SyncChannels.describe(caps)
             }
             "渠道配置已保存，同步前会再次探测。"
         }
@@ -657,7 +658,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 WindowInsets.systemBars.union(WindowInsets.displayCutout)
             ).widthIn(max = 640.dp).fillMaxSize()
         ) {
-            PreferencesHeader(tr("实验性同步", "實驗性同步", "Experimental sync")) {
+            PreferencesHeader(tr("网盘同步", "網盤同步", "Cloud sync")) {
                 if (!busy) close()
             }
             Column(
@@ -666,9 +667,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             ) {
                 Text(
                     tr(
-                        "默认关闭，仅用合成数据测试；加密未经独立审查。连接测试会访问所选服务，可能写入并清理随机探针。",
-                        "預設關閉，僅用合成資料測試；加密未經獨立審查。連線測試會存取所選服務，可能寫入並清理隨機探針。",
-                        "Off by default; synthetic data only. Encryption not independently reviewed. Tests contact your service and may write/remove random probes."
+                        "日记先加密再上传，网盘里只有密文。同步仍在测试，加密未经独立安全审查。",
+                        "日記先加密再上傳，網盤裡只有密文。同步仍在測試，加密未經獨立安全審查。",
+                        "Entries are encrypted before upload; only ciphertext reaches your cloud. Sync is still in testing and encryption is not independently reviewed."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -697,7 +698,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     if (joined) {
                         SyncRow(
-                            tr("当前渠道", "目前渠道", "Channel"),
+                            tr("同步网盘", "同步網盤", "Cloud"),
                             channelName(currentChannel),
                             enabled = false
                         ) {}
@@ -709,7 +710,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             enabled = false
                         ) {}
                         SyncRow(
-                            tr("待同步项目", "待同步項目", "Pending items"),
+                            tr("还没同步的", "還沒同步的", "Waiting to sync"),
                             (status?.pendingCount ?: 0).toString(),
                             enabled = false
                         ) {}
@@ -750,7 +751,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 if (!joined) {
                     WizardSteps(wizardStep)
                     if (wizardStep == 0) {
-                    SyncGroup(tr("选择渠道", "選擇渠道", "Choose channel")) {
+                    SyncGroup(tr("选择网盘", "選擇網盤", "Choose cloud")) {
                         syncWizardChannels.forEach { option ->
                             ChannelChoiceRow(
                                 name = channelName(option),
@@ -764,9 +765,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         }
                         Text(
                             tr(
-                                "百度网盘、115 暂不支持，不提供入口；结论见 docs/CLOUD_CHANNELS.md。",
-                                "百度網盤、115 暫不支援，不提供入口；結論見 docs/CLOUD_CHANNELS.md。",
-                                "Baidu Netdisk and 115 aren't supported and have no entry here; see docs/CLOUD_CHANNELS.md."
+                                "百度网盘、115 暂不支持。",
+                                "百度網盤、115 暫不支援。",
+                                "Baidu Netdisk and 115 aren't supported yet."
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
@@ -775,7 +776,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     SyncGroup(tr("下一步", "下一步", "Next")) {
                         SyncRow(
-                            tr("下一步：登录", "下一步：登入", "Next: log in"),
+                            tr("下一步", "下一步", "Next"),
                             channelName(channel),
                             enabled = !busy,
                             actionLabel = tr("继续", "繼續", "Continue")
@@ -793,11 +794,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         )
                         if (channel != SyncChannel.LOCAL) {
                             SyncRow(
-                                tr("连接测试", "連線測試", "Test connection"),
+                                tr("测试连接", "測試連線", "Test connection"),
                                 tr(
-                                    "实测能力，不保存",
-                                    "實測能力，不儲存",
-                                    "Probes capabilities, saves nothing"
+                                    "先确认能不能连上，不保存密码",
+                                    "先確認能不能連上，不儲存密碼",
+                                    "Checks the connection first; saves nothing"
                                 ),
                                 enabled = !busy
                             ) { testConnection(channel) }
@@ -831,24 +832,24 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     SyncGroup(tr("下一步", "下一步", "Next")) {
                         SyncRow(
-                            tr("上一步：选渠道", "上一步：選渠道", "Back: choose channel"),
+                            tr("上一步", "上一步", "Back"),
                             null,
                             enabled = !busy,
                             actionLabel = tr("返回", "返回", "Back")
                         ) { wizardStep = 0 }
                         SyncRow(
-                            tr("下一步：完成", "下一步：完成", "Next: finish"),
+                            tr("下一步", "下一步", "Next"),
                             if (channel == SyncChannel.WEBDAV) {
                                 tr(
-                                    "WebDAV 目前仅连接测试",
-                                    "WebDAV 目前僅連線測試",
-                                    "WebDAV is connection-test only for now"
+                                    "WebDAV 目前只能测试连接",
+                                    "WebDAV 目前只能測試連線",
+                                    "WebDAV can only test the connection for now"
                                 )
                             } else {
                                 tr(
-                                    "创建或加入同步空间",
-                                    "建立或加入同步空間",
-                                    "Create or join a sync space"
+                                    "第一次用就创建，换手机就加入",
+                                    "第一次用就建立，換手機就加入",
+                                    "Create the first time, join on a new phone"
                                 )
                             },
                             enabled = !busy &&
@@ -865,17 +866,17 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         when (channel) {
                             SyncChannel.LOCAL -> Unit
                             SyncChannel.WEBDAV -> Text(
-                                tr("仅连接测试：原子写入未确认，暂不开放同步。", "僅連線測試：原子寫入未確認，暫不開放同步。", "Connection test only — atomic writes unverified, sync unavailable."),
+                                tr("这个 WebDAV 服务还不能保证多台设备同时写入不出错，所以暂不开放同步，只能测试连接。", "這個 WebDAV 服務還不能保證多台裝置同時寫入不出錯，所以暫不開放同步，只能測試連線。", "This WebDAV service can't yet guarantee safe writes from several devices, so sync stays off; you can still test the connection."),
                                 modifier = Modifier.padding(14.dp),
                                 style = MaterialTheme.typography.bodySmall
                             )
                             SyncChannel.S3, SyncChannel.ONEDRIVE -> {
                                 SyncRow(
-                                    tr("创建同步空间", "建立同步空間", "Create sync space"),
+                                    tr("第一次同步", "第一次同步", "First sync"),
                                     tr(
-                                        "先探测，再生成空间与恢复密钥",
-                                        "先探測，再產生空間與恢復金鑰",
-                                        "Probe, then create space and recovery key"
+                                        "会生成恢复密钥，换手机时要用",
+                                        "會產生恢復金鑰，換手機時要用",
+                                        "Creates a recovery key for your next phone"
                                     ),
                                     enabled = !busy
                                 ) {
@@ -889,11 +890,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                     !busy
                                 )
                                 SyncRow(
-                                    tr("加入已有空间", "加入已有空間", "Join existing space"),
+                                    tr("加入已有同步", "加入已有同步", "Join existing sync"),
                                     tr(
-                                        "填创建设备的空间 ID 与恢复密钥",
-                                        "填建立裝置的空間 ID 與恢復金鑰",
-                                        "Enter the creating device's space ID and recovery key"
+                                        "填第一台手机上的同步编号和恢复密钥",
+                                        "填第一台手機上的同步編號和恢復金鑰",
+                                        "Enter the sync ID and recovery key from your first phone"
                                     ),
                                     enabled = !busy &&
                                         joinSpaceId.isNotBlank() &&
@@ -1023,7 +1024,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     SyncGroup(tr("上一步", "上一步", "Back")) {
                         SyncRow(
-                            tr("上一步：登录", "上一步：登入", "Back: log in"),
+                            tr("上一步", "上一步", "Back"),
                             channelName(channel),
                             enabled = !busy,
                             actionLabel = tr("返回", "返回", "Back")
@@ -1058,9 +1059,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             revision++
                         }
                     }
-                    SyncGroup(tr("渠道设置", "渠道設定", "Channel settings")) {
+                    SyncGroup(tr("网盘设置", "網盤設定", "Cloud settings")) {
                         SyncRow(
-                            tr("编辑当前渠道配置", "編輯目前渠道配置", "Edit channel settings"),
+                            tr("修改网盘账号", "修改網盤帳號", "Change cloud account"),
                             channelName(currentChannel) + tr(
                                 "；凭据留空保留",
                                 "；憑證留空保留",
@@ -1104,12 +1105,12 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                     )
                                 }
                                 SyncRow(
-                                    tr("连接测试", "連線測試", "Test connection"),
+                                    tr("测试连接", "測試連線", "Test connection"),
                                     null,
                                     enabled = !busy
                                 ) { testConnection(currentChannel) }
                                 SyncRow(
-                                    tr("保存渠道配置", "儲存渠道配置", "Save channel settings"),
+                                    tr("保存", "儲存", "Save"),
                                     tr(
                                         "先探测，失败不保存",
                                         "先探測，失敗不儲存",
@@ -1130,7 +1131,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             }
                         }
                     }
-                    SyncGroup(tr("设备与密钥", "裝置與金鑰", "Devices & keys")) {
+                    SyncGroup(tr("已登录设备", "已登入裝置", "Signed-in devices")) {
                         SyncRow(
                             tr("加载设备列表", "載入裝置列表", "Load devices"),
                             tr(
@@ -1211,9 +1212,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             enabled = !busy
                         ) { rotateConfirm = true }
                     }
-                    SyncGroup(tr("密钥与空间", "金鑰與空間", "Key & space")) {
+                    SyncGroup(tr("恢复密钥", "恢復金鑰", "Recovery key")) {
                         SyncRow(
-                            tr("同步空间 ID", "同步空間 ID", "Sync space ID"),
+                            tr("同步编号", "同步編號", "Sync ID"),
                             config.spaceId,
                             enabled = false
                         ) {}
@@ -1245,7 +1246,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             enabled = !busy
                         ) { stopConfirm = true }
                         SyncRow(
-                            tr("退出同步空间", "退出同步空間", "Leave sync space"),
+                            tr("断开同步", "斷開同步", "Disconnect sync"),
                             tr("删除本机密钥与凭据，不删日记", "刪除本機金鑰與憑證，不刪日記", "Deletes local key and credentials; diaries stay"),
                             enabled = !busy
                         ) { forgetConfirm = true }
@@ -1273,13 +1274,13 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     if (joinOpen) {
         PaperDialog(
             onDismissRequest = { joinOpen = false },
-            title = { Text(tr("加入已有空间", "加入已有空間", "Join existing space")) },
+            title = { Text(tr("加入已有同步", "加入已有同步", "Join existing sync")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = joinSpaceId,
                         onValueChange = { joinSpaceId = it },
-                        label = { Text(tr("同步空间 ID", "同步空間 ID", "Sync space ID")) },
+                        label = { Text(tr("同步编号", "同步編號", "Sync ID")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1557,7 +1558,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     if (forgetConfirm) {
         PaperDialog(
             onDismissRequest = { forgetConfirm = false },
-            title = { Text(tr("退出同步空间？", "退出同步空間？", "Leave sync space?")) },
+            title = { Text(tr("断开同步？", "斷開同步？", "Disconnect sync?")) },
             text = {
                 Text(
                     tr(
@@ -1652,7 +1653,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
 private fun WizardSteps(step: Int) {
     val colors = MaterialTheme.colorScheme
     val labels = listOf(
-        tr("1 选渠道", "1 選渠道", "1 Channel"),
+        tr("1 选择网盘", "1 選擇網盤", "1 Cloud"),
         tr("2 登录", "2 登入", "2 Log in"),
         tr("3 完成", "3 完成", "3 Finish")
     )
@@ -1708,19 +1709,19 @@ private fun channelSubtitle(channel: SyncChannel): String = when (channel) {
         "Self-hosted · Multi-device writes"
     )
     SyncChannel.S3 -> tr(
-        "对象存储 · 能力实测",
-        "物件儲存 · 能力實測",
-        "Object storage · Capabilities probed"
+        "适合 R2、MinIO 等对象存储",
+        "適合 R2、MinIO 等物件儲存",
+        "For R2, MinIO and similar storage"
     )
     SyncChannel.WEBDAV -> tr(
-        "仅测试 · 暂停写入",
-        "僅測試 · 暫停寫入",
-        "Test only · Writes paused"
+        "坚果云、Nextcloud、NAS · 暂只能测试",
+        "堅果雲、Nextcloud、NAS · 暫只能測試",
+        "Jianguoyun, Nextcloud, NAS · Test only for now"
     )
     SyncChannel.ONEDRIVE -> tr(
-        "Microsoft 账号 · 应用专属目录",
-        "Microsoft 帳號 · 應用專屬目錄",
-        "Microsoft account · App folder"
+        "用 Microsoft 账号登录",
+        "用 Microsoft 帳號登入",
+        "Sign in with a Microsoft account"
     )
 }
 
@@ -1776,7 +1777,7 @@ private fun JoinFields(
         OutlinedTextField(
             value = spaceId,
             onValueChange = onSpaceId,
-            label = { Text(tr("同步空间 ID", "同步空間 ID", "Sync space ID")) },
+            label = { Text(tr("同步编号", "同步編號", "Sync ID")) },
             singleLine = true,
             enabled = enabled,
             modifier = Modifier.fillMaxWidth()
@@ -1800,11 +1801,12 @@ private fun SyncGroup(name: String, content: @Composable ColumnScope.() -> Unit)
         Modifier.padding(start = 21.dp, end = 21.dp, top = 19.dp, bottom = 8.dp)
             .semantics { heading() },
         color = colors.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall
+        style = MaterialTheme.typography.titleSmall
     )
     Column(
         Modifier.fillMaxWidth().padding(horizontal = JournalStyle.pageInset)
-            .clip(JournalStyle.group).background(colors.surface),
+            .clip(JournalStyle.group).background(colors.surface)
+            .border(JournalStyle.rule, colors.outlineVariant.copy(alpha = .4f), JournalStyle.group),
         content = content
     )
 }

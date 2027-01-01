@@ -113,11 +113,8 @@ private fun Modifier.postmark(ink: Color) = drawWithCache {
     }
     val pen = Stroke(width = .77.dp.toPx(), cap = StrokeCap.Round)
     onDrawBehind {
-        drawRect(ink.copy(alpha = ink.alpha*.72f), Offset(w*.10f, h*.088f),
-            androidx.compose.ui.geometry.Size(.8f*w, .68f*h), style = pen)
-        drawCircle(ink, .095f*w, Offset(.34f*w,.32f*h), style = pen)
+        drawCircle(ink, .085f*w, Offset(.36f*w,.34f*h), style = pen)
         drawPath(etching, ink, style = pen)
-        drawLine(ink,Offset(w*.35f,h*.866f),Offset(w*.65f,h*.866f), .95.dp.toPx(),StrokeCap.Round)
     }
 }
 
@@ -137,10 +134,10 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
         return
     }
     if (entries.isEmpty()) {
-        val paper = if (dark) Color(0xBE23292E) else Color(0xCCFFFFFF)
-        val quiet = if (dark) Color(0x475E798D) else Color(0x5F91A3B6)
+        val paper = if (dark) Color(0xD62a3136) else Color(0xF2fffdf6)
+        val quiet = if (dark) Color(0x5f7d94a8) else Color(0x669db3a4)
         Spacer(shape.perforated(paper, quiet.copy(alpha = .17f))
-            .postmark(quiet))
+            .postmark(quiet.copy(alpha = .8f)))
         return
     }
     val photo = entries.firstNotNullOfOrNull { it.photos.firstOrNull() }

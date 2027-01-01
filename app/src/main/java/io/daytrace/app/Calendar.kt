@@ -89,7 +89,7 @@ internal fun MonthMasthead(
                 val ends = 14.dp.roundToPx() + arrow.width
                 val title = parts[1].measure(free.copy(maxWidth = (free.maxWidth - indent - ends).coerceAtLeast(1)))
                 val compactRoom = (toolbarSpace.value - ends - 4.dp.roundToPx()).coerceAtLeast(1)
-                val scaleTo = minOf(16f / 28f, compactRoom.toFloat() / title.width.coerceAtLeast(1))
+                val scaleTo = maxOf(.7f, minOf(21f / 28f, compactRoom.toFloat() / title.width.coerceAtLeast(1)))
                 val t = collapse()
                 val scale = 1f - (1f - scaleTo) * t
                 val x = 4.dp.roundToPx() + (indent * (1f - t)).roundToInt()
@@ -130,8 +130,8 @@ internal fun MonthLabel(month: YearMonth, onClick: () -> Unit) {
 internal fun MonthHeading(month: YearMonth, currentYear: Int) {
     val cn = arrayOf("一月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","十二月")
     val name = cn[month.monthValue - 1]
-    Column(Modifier.fillMaxWidth()
-        .padding(start = 16.dp, top = 18.dp, bottom = 8.dp)) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+        .padding(start = 16.dp, top = 16.dp, bottom = 7.dp)) {
         // A timeline spanning years must not show bare month names.
         Text(tr(if (month.year == currentYear) name else "${month.year}年$name",
                 if (month.year == currentYear) name else "${month.year}年$name",
@@ -207,8 +207,9 @@ internal fun calendarMonthAtItem(itemIndex: Int): YearMonth {
 internal fun WeekdayRow() {
     val locale = uiLocale()
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().background(colors.surface)
-        .padding(horizontal = 13.dp, vertical = 8.dp)) {
+    Column(Modifier.fillMaxWidth().background(colors.surface)) {
+    Row(Modifier.fillMaxWidth()
+        .padding(horizontal = 13.dp, vertical = 7.dp)) {
         repeat(7) { n ->
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 val name = DayOfWeek.of(if (n == 0) 7 else n).getDisplayName(TextStyle.SHORT, locale)
@@ -216,9 +217,13 @@ internal fun WeekdayRow() {
                     else "周" + "日一二三四五六"[n]
                 Text(tr(title, title, name),
                     maxLines = 1, style = MaterialTheme.typography.labelMedium,
-                    color = if (n == 0 || n == 6) JournalStyle.today else colors.onSurfaceVariant)
+                    color = if (n == 0 || n == 6) JournalStyle.today else colors.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+    HorizontalDivider(thickness = JournalStyle.rule,
+        color = colors.outlineVariant.copy(alpha = .5f))
     }
 }
 

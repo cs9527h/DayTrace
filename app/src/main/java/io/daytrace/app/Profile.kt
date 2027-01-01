@@ -241,11 +241,11 @@ internal fun Profile(
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable(role = Role.Button) { editing = true }
-                                .padding(horizontal = 20.dp, vertical = 20.dp),
+                                .padding(horizontal = 20.dp, vertical = 18.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
-                                Modifier.size(76.dp).shadow(3.dp, CircleShape,
+                                Modifier.size(68.dp).shadow(3.dp, CircleShape,
                                     ambientColor = colors.primary.copy(alpha = .18f),
                                     spotColor = colors.primary.copy(alpha = .22f))
                                     .clip(CircleShape)
@@ -287,26 +287,15 @@ internal fun Profile(
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        tr("本地", "本機", "Local"),
-                                        Modifier.clip(RoundedCornerShape(50))
-                                            .background(colors.tertiaryContainer)
-                                            .padding(horizontal = 9.dp, vertical = 3.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.onTertiaryContainer,
-                                        maxLines = 1
-                                    )
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    tr("自 $startLabel 起 · 记录 ${stats.recordDays} 天",
-                                        "自 $startLabel 起 · 記錄 ${stats.recordDays} 天",
-                                        "Since $startLabel · ${stats.recordDays} recorded days"),
+                                    tr("$startLabel 开始记录",
+                                        "$startLabel 開始記錄",
+                                        "Recording since $startLabel"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Ink(
@@ -330,17 +319,20 @@ internal fun Profile(
                             StatDivider()
                             StatCell(stats.notes.toString(),
                                 tr("笔记", "筆記", "Notes"), Modifier.weight(1f))
+                            StatDivider()
+                            StatCell(stats.photos.toString(),
+                                tr("照片", "相片", "Photos"), Modifier.weight(1f))
                         }
                     }
-                    SectionLabel(tr("存储", "儲存", "Storage"))
+                    Spacer(Modifier.height(16.dp))
                     // 存储占用：暖色横幅卡，文字/图片占比条
-                    ProfileCard(tinted = true) {
+                    ProfileCard {
                         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
                             val photo = photoBytes
                             val total = stats.textBytes + (photo ?: 0L)
                             Row(verticalAlignment = Alignment.Bottom) {
                                 Text(
-                                    tr("本地存储", "本機儲存", "On-device storage"),
+                                    tr("存储占用", "儲存佔用", "Storage used"),
                                     Modifier.weight(1f).semantics { heading() },
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
@@ -354,7 +346,7 @@ internal fun Profile(
                             Spacer(Modifier.height(14.dp))
                             // 占比条：文字 primary，图片 tertiary
                             Row(
-                                Modifier.fillMaxWidth().height(8.dp)
+                                Modifier.fillMaxWidth().height(6.dp)
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(colors.surfaceVariant)
                             ) {
@@ -386,17 +378,9 @@ internal fun Profile(
                                     "${photoIds.size} photos"),
                                 if (photo == null) "…" else formatBytes(photo)
                             )
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                tr("含回收站与缩略图，仅统计本机文件。",
-                                    "含回收筒與縮圖，僅統計本機檔案。",
-                                    "Includes trash and thumbnails, on-device only."),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant
-                            )
                         }
                     }
-                    SectionLabel(tr("功能", "功能", "Features"))
+                    Spacer(Modifier.height(16.dp))
                     // 年度邮票墙
                     ProfileCard {
                         Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
@@ -410,8 +394,8 @@ internal fun Profile(
                                     )
                                     Spacer(Modifier.height(3.dp))
                                     Text(
-                                        tr("${wall.size} 天有邮票", "${wall.size} 天有郵票",
-                                            "${wall.size} stamped days"),
+                                        tr("已收集 ${wall.size} 天", "已收集 ${wall.size} 天",
+                                            "${wall.size} days collected"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant
                                     )
@@ -429,9 +413,9 @@ internal fun Profile(
                             Spacer(Modifier.height(16.dp))
                             if (wall.isEmpty()) {
                                 Text(
-                                    tr("这一年还没有邮票，写下日记就会点亮。",
-                                        "這一年還沒有郵票，寫下日記就會點亮。",
-                                        "No stamps this year yet — write an entry to light one up."),
+                                    tr("这一年还没有邮票",
+                                        "這一年還沒有郵票",
+                                        "No stamps this year yet"),
                                     Modifier.fillMaxWidth().padding(vertical = 18.dp),
                                     textAlign = TextAlign.Center,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -474,11 +458,11 @@ internal fun Profile(
                         ) {
                             Box(
                                 Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
-                                    .background(colors.primaryContainer),
+                                    .background(androidx.compose.ui.graphics.Color(0xff4a7fb5).copy(alpha = .13f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Ink(Glyph.Settings, modifier = Modifier.size(21.dp),
-                                    color = colors.onPrimaryContainer)
+                                    color = androidx.compose.ui.graphics.Color(0xff4a7fb5))
                             }
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
@@ -573,15 +557,15 @@ internal fun Profile(
 @Composable
 private fun ProfileCard(tinted: Boolean = false, content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         Modifier.fillMaxWidth()
-            .shadow(2.dp, shape,
+            .shadow(1.5.dp, shape,
                 ambientColor = colors.onSurface.copy(alpha = .05f),
                 spotColor = colors.onSurface.copy(alpha = .08f))
             .clip(shape)
-            .background(if (tinted) colors.tertiaryContainer.copy(alpha = .55f) else colors.surface)
-            .border(JournalStyle.rule, colors.outlineVariant.copy(alpha = .45f), shape)
+            .background(colors.surface)
+            .border(JournalStyle.rule, colors.outlineVariant.copy(alpha = .38f), shape)
     ) { content() }
 }
 

@@ -70,10 +70,12 @@ internal fun PreferencesHeader(name: String, back: () -> Unit) {
 @Composable
 private fun Group(name: String, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Text(name, Modifier.padding(start = 21.dp, end = 21.dp, top = 19.dp, bottom = 8.dp).semantics { heading() },
-        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    Text(name, Modifier.padding(start = 21.dp, end = 21.dp, top = 22.dp, bottom = 9.dp).semantics { heading() },
+        color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleSmall)
     Column(Modifier.fillMaxWidth().padding(horizontal = JournalStyle.pageInset)
-        .clip(JournalStyle.group).background(colors.surface), content = content)
+        .clip(JournalStyle.group).background(colors.surface)
+        .border(JournalStyle.rule, colors.outlineVariant.copy(alpha = .4f), JournalStyle.group),
+        content = content)
 }
 
 @Composable
@@ -118,7 +120,7 @@ private fun Setting(
             Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(name, style = MaterialTheme.typography.bodyLarge, lineHeight = 23.sp)
+            Text(name, style = MaterialTheme.typography.bodyLarge, lineHeight = 23.sp, fontWeight = FontWeight.Medium)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant)
             if (stack) Text(value, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
@@ -408,7 +410,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         Setting(tr("导入日记","匯入日記","Import journal"),
                             "Markdown · JSON · CSV · Day One · Journey · " +
                                 tr("旅人日记","旅人日記","LRRJ"),
-                            mark = PreferenceMark.Restore, divider = false, enabled = !job.busy) {
+                            mark = PreferenceMark.Import, divider = false, enabled = !job.busy) {
                             launchSafely { importSource.launch(arrayOf("*/*")) }
                         }
                     }
@@ -417,10 +419,10 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             "JSON · Markdown · HTML · CSV", mark = PreferenceMark.Export,
                             divider = false, enabled = !job.busy) { formats=true }
                     }
-                    if (BuildConfig.SYNC_AVAILABLE) Group(tr("实验功能","實驗功能","Experimental")) {
-                        Setting(tr("实验性同步","實驗性同步","Experimental sync"),
-                            tr("默认关闭 · 未经独立安全审查","預設關閉 · 未經獨立安全審查","Off by default · Not independently reviewed"),
-                            mark = PreferenceMark.Schedule, divider = false) { syncOpen = true }
+                    if (BuildConfig.SYNC_AVAILABLE) Group(tr("同步","同步","Sync")) {
+                        Setting(tr("网盘同步","網盤同步","Cloud sync"),
+                            tr("加密后上传 · 默认关闭","加密後上傳 · 預設關閉","Encrypted upload · Off by default"),
+                            mark = PreferenceMark.Sync, divider = false) { syncOpen = true }
                     }
                     Group(tr("关于","關於","About")) {
                         Row(Modifier.fillMaxWidth().padding(start=14.dp, end=14.dp, top=17.dp, bottom=8.dp),

@@ -124,7 +124,7 @@ internal object WebDavPresets {
 
 /**
  * 向导「登录」步必填项检查，返回缺失项键（界面负责本地化文案）。
- * 只查非空，不校验格式；真正的连通与能力结论来自连接测试/探测，
+ * 只查非空，不校验格式；真正的连通与能力结论来自测试连接/探测，
  * 本检查通过不代表服务可用。本地目录不走登录步。
  */
 internal fun channelLoginMissing(
@@ -242,8 +242,8 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "请用最小权限、可吊销的密钥；Keystore 加密保存，不进偏好/备份。MinIO/R2/OSS/AWS 未真实验证，先连接测试。",
-                        "請用最小權限、可撤銷的金鑰；Keystore 加密保存，不進偏好/備份。MinIO/R2/OSS/AWS 未真實驗證，先連線測試。",
+                        "请用最小权限、可吊销的密钥；Keystore 加密保存，不进偏好/备份。MinIO/R2/OSS/AWS 未真实验证，先测试连接。",
+                        "請用最小權限、可撤銷的金鑰；Keystore 加密保存，不進偏好/備份。MinIO/R2/OSS/AWS 未真實驗證，先測試連線。",
                         "Use a least-privilege, revocable key; Keystore-encrypted, never in prefs or backups. MinIO/R2/OSS/AWS unverified on real services — test first."
                     ),
                     style = MaterialTheme.typography.bodySmall,
@@ -294,8 +294,8 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "推荐可吊销的应用密码；Keystore 加密保存。Nextcloud/坚果云未真实验证，先连接测试。",
-                        "推薦可撤銷的應用密碼；Keystore 加密保存。Nextcloud/堅果雲未真實驗證，先連線測試。",
+                        "推荐可吊销的应用密码；Keystore 加密保存。Nextcloud/坚果云未真实验证，先测试连接。",
+                        "推薦可撤銷的應用密碼；Keystore 加密保存。Nextcloud/堅果雲未真實驗證，先測試連線。",
                         "App passwords recommended (revocable); Keystore-encrypted. Nextcloud/Jianguoyun unverified on real services — test first."
                     ),
                     style = MaterialTheme.typography.bodySmall,
@@ -305,9 +305,9 @@ internal fun ChannelForm(
             SyncChannel.ONEDRIVE -> {
                 Text(
                     tr(
-                        "使用 Microsoft 账号登录，只申请应用专属目录权限（Files.ReadWrite.AppFolder），同步数据放在 OneDrive 的 Apps 文件夹下，应用看不到你的其他文件。令牌 Keystore 加密保存。",
-                        "使用 Microsoft 帳號登入，只申請應用專屬目錄權限（Files.ReadWrite.AppFolder），同步資料放在 OneDrive 的 Apps 資料夾下，應用看不到你的其他檔案。令牌 Keystore 加密保存。",
-                        "Sign in with a Microsoft account. Only app-folder access (Files.ReadWrite.AppFolder) is requested; sync data lives under Apps in OneDrive and the app can't see your other files. Tokens are Keystore-encrypted."
+                        "登录后，拾光日记只能读写 OneDrive 里自己的文件夹，看不到你的其他文件。",
+                        "登入後，拾光日記只能讀寫 OneDrive 裡自己的資料夾，看不到你的其他檔案。",
+                        "After sign-in, DayTrace can only use its own OneDrive folder, not your other files."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
@@ -340,9 +340,9 @@ internal fun ChannelForm(
                 }
                 Text(
                     tr(
-                        "登录在系统浏览器完成；条件写能力以连接测试实测为准，未通过则暂停写入。真实账号尚未验证，先连接测试。",
-                        "登入在系統瀏覽器完成；條件寫能力以連線測試實測為準，未通過則暫停寫入。真實帳號尚未驗證，先連線測試。",
-                        "Sign-in happens in the system browser. Conditional-write support is decided by the connection test probe; writes pause if it fails. Unverified on real accounts — test first."
+                        "会在浏览器里打开微软登录页。登录后先点「测试连接」，确认能同步再继续。",
+                        "會在瀏覽器裡打開微軟登入頁。登入後先點「測試連線」，確認能同步再繼續。",
+                        "Microsoft sign-in opens in your browser. Afterwards, tap Test connection before continuing."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
@@ -356,9 +356,9 @@ internal fun ChannelForm(
             ) {
                 Text(
                     if (advanced) {
-                        tr("收起高级参数", "收起進階參數", "Hide advanced")
+                        tr("收起高级设置", "收起進階設定", "Hide advanced")
                     } else {
-                        tr("高级参数", "進階參數", "Advanced")
+                        tr("高级设置", "進階設定", "Advanced")
                     }
                 )
             }
@@ -366,7 +366,7 @@ internal fun ChannelForm(
                 when (channel) {
                     SyncChannel.S3 -> {
                         FormField(
-                            tr("键前缀", "鍵前綴", "Key prefix"),
+                            tr("文件夹前缀", "資料夾前綴", "Folder prefix"),
                             state.s3Prefix, { state.s3Prefix = it }, enabled
                         )
                         FormField(
@@ -380,11 +380,11 @@ internal fun ChannelForm(
                         )
                     }
                     SyncChannel.WEBDAV -> FormField(
-                        tr("子目录前缀", "子目錄前綴", "Subfolder prefix"),
+                        tr("子文件夹", "子資料夾", "Subfolder"),
                         state.davPrefix, { state.davPrefix = it }, enabled
                     )
                     SyncChannel.ONEDRIVE -> FormField(
-                        tr("应用目录下子目录", "應用目錄下子目錄", "Subfolder in app folder"),
+                        tr("子文件夹", "子資料夾", "Subfolder"),
                         state.oneDrivePrefix, { state.oneDrivePrefix = it }, enabled
                     )
                     SyncChannel.SERVER, SyncChannel.LOCAL -> Unit

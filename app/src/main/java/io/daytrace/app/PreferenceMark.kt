@@ -22,23 +22,39 @@ import androidx.compose.ui.unit.dp
 
 internal enum class PreferenceMark {
     Theme, Type, Globe, Calendar, Photo, Tag, Lock, Timer, Fingerprint, Screen,
-    Recent, Archive, Restore, Export, Verify, Schedule, Release, License, Next
+    Recent, Archive, Restore, Export, Verify, Schedule, Release, License, Next, Sync, Import
 }
 
 @Composable
 internal fun PreferenceBadge(mark: PreferenceMark) {
-    // One green family for the journal, warm tertiary only for privacy marks.
-    // The old purple/brown/blue/green set read as four unrelated apps.
-    val colors = MaterialTheme.colorScheme
-    val privacy = mark in setOf(PreferenceMark.Screen, PreferenceMark.Lock,
-        PreferenceMark.Timer, PreferenceMark.Recent, PreferenceMark.Fingerprint)
-    // Secondary, not primary: a column of full-strength green badges
-    // out-shouts the setting names they sit beside.
-    val ink = if (privacy) colors.tertiary else colors.secondary
-    val ground = if (privacy) colors.tertiaryContainer else colors.primaryContainer
-    Box(Modifier.size(29.dp).background(ground.copy(alpha = .55f),
-        RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-        PreferenceIcon(mark, Modifier.size(19.dp), ink)
+    // Soft tinted badges, one quiet hue per mark, like a well-kept
+    // settings list: colour helps scanning without shouting.
+    val ink = when (mark) {
+        PreferenceMark.Theme -> Color(0xff6a6fc0)
+        PreferenceMark.Type -> Color(0xff4a7fb5)
+        PreferenceMark.Globe -> Color(0xff2f8f83)
+        PreferenceMark.Calendar -> Color(0xff3d8b57)
+        PreferenceMark.Photo -> Color(0xffd98a2b)
+        PreferenceMark.Tag -> Color(0xffc05a7a)
+        PreferenceMark.Lock -> Color(0xffb57f2a)
+        PreferenceMark.Timer -> Color(0xff7a68b8)
+        PreferenceMark.Fingerprint -> Color(0xff2f8f83)
+        PreferenceMark.Screen -> Color(0xff5d6d7e)
+        PreferenceMark.Recent -> Color(0xff4a7fb5)
+        PreferenceMark.Archive -> Color(0xffa06a3a)
+        PreferenceMark.Restore -> Color(0xff3d8b57)
+        PreferenceMark.Import -> Color(0xff2f8f83)
+        PreferenceMark.Export -> Color(0xff4a7fb5)
+        PreferenceMark.Verify -> Color(0xff3d8b57)
+        PreferenceMark.Schedule -> Color(0xffd98a2b)
+        PreferenceMark.Sync -> Color(0xff3a8fb7)
+        PreferenceMark.Release -> Color(0xff7a68b8)
+        PreferenceMark.License -> Color(0xff5d6d7e)
+        PreferenceMark.Next -> MaterialTheme.colorScheme.outline
+    }
+    Box(Modifier.size(32.dp).background(ink.copy(alpha = .13f),
+        RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+        PreferenceIcon(mark, Modifier.size(20.dp), ink)
     }
 }
 
@@ -205,6 +221,32 @@ internal fun PreferenceIcon(mark: PreferenceMark, modifier: Modifier = Modifier,
                         moveTo(9f, 8.5f); lineTo(15f, 8.5f)
                         moveTo(9f, 12f); lineTo(15f, 12f)
                         moveTo(9f, 15.5f); lineTo(12.5f, 15.5f)
+                    }
+                }
+                PreferenceMark.Sync -> {
+                    // Cloud with an up-down pair, kept inside the grid.
+                    path {
+                        moveTo(7f, 17.5f)
+                        cubicTo(4.2f, 17.5f, 3f, 15.2f, 4.2f, 13f)
+                        cubicTo(5f, 11.4f, 6.6f, 10.8f, 8f, 11.2f)
+                        cubicTo(8.8f, 8.2f, 11.4f, 6.3f, 14.2f, 6.8f)
+                        cubicTo(16.8f, 7.3f, 18.4f, 9.4f, 18.2f, 11.8f)
+                        cubicTo(19.8f, 12.6f, 20.6f, 14.2f, 20.2f, 15.8f)
+                        cubicTo(19.8f, 17.2f, 18.6f, 17.5f, 17.4f, 17.5f)
+                        close()
+                    }
+                }
+                PreferenceMark.Import -> {
+                    // Book with a down arrow: another journal coming in.
+                    path {
+                        moveTo(5f, 4f); lineTo(15f, 4f)
+                        quadraticTo(19f, 4f, 19f, 8f); lineTo(19f, 20f)
+                        lineTo(8f, 20f); quadraticTo(5f, 20f, 5f, 17f); close()
+                        moveTo(5f, 17f); quadraticTo(5f, 14f, 8f, 14f); lineTo(19f, 14f)
+                    }
+                    path {
+                        moveTo(12f, 7f); lineTo(12f, 11.5f)
+                        moveTo(9.8f, 9.6f); lineTo(12f, 11.5f); lineTo(14.2f, 9.6f)
                     }
                 }
                 PreferenceMark.Next -> path {

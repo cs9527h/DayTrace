@@ -64,7 +64,7 @@ internal fun NewEntryButton(draft: Boolean, action: () -> Unit) {
         tween(Motion.Press, easing = Motion.Ease), label = "write lift")
     Surface(onClick = action, shape = CircleShape, color = MaterialTheme.colorScheme.primary,
         shadowElevation = 0.dp,
-        interactionSource = source, modifier = Modifier.size(56.dp)
+        interactionSource = source, modifier = Modifier.size(52.dp)
             .shadow(lift, CircleShape, ambientColor = Color.Black.copy(alpha = .12f),
                 spotColor = Color.Black.copy(alpha = .20f))
             .graphicsLayer {
@@ -74,9 +74,9 @@ internal fun NewEntryButton(draft: Boolean, action: () -> Unit) {
             if (draft) Ink(Glyph.Pen, label, Modifier.size(22.dp))
             else {
                 val ink = LocalContentColor.current
-                Canvas(Modifier.size(26.dp).semantics { contentDescription = label }) {
-                    drawLine(ink, Offset(0f, center.y), Offset(size.width, center.y), 2.15.dp.toPx(), StrokeCap.Round)
-                    drawLine(ink, Offset(center.x, 0f), Offset(center.x, size.height), 2.15.dp.toPx(), StrokeCap.Round)
+                Canvas(Modifier.size(23.dp).semantics { contentDescription = label }) {
+                    drawLine(ink, Offset(0f, center.y), Offset(size.width, center.y), 2.dp.toPx(), StrokeCap.Round)
+                    drawLine(ink, Offset(center.x, 0f), Offset(center.x, size.height), 2.dp.toPx(), StrokeCap.Round)
                 }
             }
         }
@@ -92,7 +92,7 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
     // colour after switching between light and dark themes.
     Box(Modifier.fillMaxWidth().drawBehind {
         val cx = size.width / 2
-        val d = 10.dp.toPx()
+        val d = 8.dp.toPx()
         val top = Path().apply {
             moveTo(0f, d)
             lineTo(cx - 5*d, d)
@@ -117,7 +117,7 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
             style = Stroke(JournalStyle.rule.toPx()))
     }, contentAlignment = Alignment.TopCenter) {
         Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().windowInsetsPadding(insets.only(
-            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).height(72.dp),
+            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).height(68.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) { TabSymbol(true, calendar, tr("日历", "月曆", "Calendar")) { choose(Section.Calendar) } }
             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) { NewEntryButton(draft, add) }
@@ -135,7 +135,7 @@ private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose:
         label = "tab position")
     Box(Modifier.size(56.dp).clip(CircleShape).selectable(active, role = Role.Tab, onClick = choose)
         .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(26.dp).graphicsLayer {
+        Canvas(Modifier.size(25.dp).graphicsLayer {
             scaleX = .97f + .03f * selected
             scaleY = scaleX
         }) {
@@ -148,17 +148,17 @@ private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose:
                         colors.primaryContainer.copy(alpha = selected), Offset(2f, 4f),
                         Size(22f, 20f), CornerRadius(5f))
                     drawRoundRect(ink, Offset(2f, 4f), Size(22f, 20f), CornerRadius(5f),
-                        style = Stroke(1.75f))
+                        style = Stroke(1.6f))
                     listOf(8f, 18f).forEach { x ->
                         drawLine(ink, Offset(x, 2f), Offset(x, 6f), 2.2f, StrokeCap.Round)
                     }
-                    drawLine(ink, Offset(3f, 10f), Offset(23f, 10f), 1.5f)
-                    repeat(6) { i -> drawCircle(ink, 1.2f, Offset(7f + i % 3 * 6, 14f + i / 3 * 5)) }
+                    drawLine(ink, Offset(3f, 10f), Offset(23f, 10f), 1.4f)
+                    repeat(6) { i -> drawCircle(ink, 1.05f, Offset(7f + i % 3 * 6, 14f + i / 3 * 5)) }
                 } else {
                     repeat(3) { i ->
                         val y = 5f + i * 8
-                        drawCircle(ink, 2.7f, Offset(5f, y), style = if (active) Fill else Stroke(1.8f))
-                        drawLine(ink, Offset(12f, y), Offset(if (i == 1) 19f else 23f, y), 1.9f, StrokeCap.Round)
+                        drawCircle(ink, 2.5f, Offset(5f, y), style = if (active) Fill else Stroke(1.65f))
+                        drawLine(ink, Offset(12f, y), Offset(if (i == 1) 19f else 23f, y), 1.75f, StrokeCap.Round)
                     }
                 }
             }

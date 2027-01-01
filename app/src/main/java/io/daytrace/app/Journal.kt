@@ -288,22 +288,6 @@ fun Journal(
                         if (showToday) {
                             TextButton(onClick = { jump(YearMonth.from(today)) }) { Text(todayLabel) }
                         }
-                        if (page == Section.Calendar) {
-                            val wall = tr("${visibleMonth.year} 邮票墙", "${visibleMonth.year} 郵票牆",
-                                "${visibleMonth.year} stamp wall")
-                            Row(Modifier.clip(CircleShape).background(paper.primaryContainer)
-                                .clickable(onClickLabel = wall, onClick = onProfile)
-                                .heightIn(min = 40.dp).padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Text(wall, style = MaterialTheme.typography.labelLarge,
-                                    color = paper.onPrimaryContainer, maxLines = 1)
-                                Spacer(Modifier.width(4.dp))
-                                Ink(Glyph.Arrow,
-                                    modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = -90f },
-                                    color = paper.onPrimaryContainer)
-                            }
-                            Spacer(Modifier.width(4.dp))
-                        }
                         RoundAction({ returnTo = page; page = Section.Search }) {
                             SearchInk(tr("搜索", "搜尋", "Search"))
                         }
