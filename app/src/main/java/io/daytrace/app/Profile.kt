@@ -463,8 +463,8 @@ internal fun Profile(
                             }
                         }
                     }
-                    SectionLabel(tr("设置", "設定", "Settings"))
-                    // 设置入口
+                    Spacer(Modifier.height(22.dp))
+                    // 设置入口（卡片标题已写明，不再叠一层同名分组标题）
                     ProfileCard {
                         Row(
                             Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onSettings)
