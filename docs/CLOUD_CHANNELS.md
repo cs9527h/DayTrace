@@ -22,8 +22,7 @@
   且个人开发者实名门槛高；Cookie 挂载等非官方路径一律不用。
   复评条件：平台恢复且有明确配额/条款后再评估。
 - **界面无假入口**：新建/加入向导只出现加密网盘渠道
-  OneDrive / S3 / WebDAV（自建服务器入口已去掉、本地目录写入
-  暂停，两者代码与已加入空间保留），百度网盘与 115 不出现、
+  OneDrive、S3 和 WebDAV。其他渠道仅供可行性评估，
   不设「敬请期待」按钮，不让用户误以为已支持。细节见下文
   第 5、6 节。
 
@@ -43,9 +42,7 @@
   单个应用文件夹（`/me/drive/special/approot`），是最小权限形态；
   文件夹容量计入用户 OneDrive 配额。来源：
   https://learn.microsoft.com/en-us/graph/onedrive-sharepoint-appfolder
-- 注意该权限在 OneDrive 权限参考中标注为 preview 且委托权限仅
-  个人账号有效，工作/学校账号路径不同，立项时须确认目标用户群。
-  来源：https://learn.microsoft.com/en-us/onedrive/developer/rest-api/concepts/permissions_reference?view=odsp-graph-online
+- [微软应用目录文档](https://learn.microsoft.com/en-us/graph/onedrive-sharepoint-appfolder)说明委托权限机制。实际账号及组织策略须单独验证。
 - 上传：小文件直传、大文件 createUploadSession 分片续传；
   限流以 429 + Retry-After 表达，官方不承诺固定速率，
   引擎退避策略须适配。
@@ -133,5 +130,3 @@
    结果记入 COMPATIBILITY_MATRIX.md。
 3. 最小权限：只申请应用专属目录级权限；凭据只存 Keystore
    包装存储；令牌刷新与撤销流程完整。
-4. 顺序：第一梯队（自建/S3/WebDAV）真实验证与安全审查通过后，
-   才逐个启动云盘；一家被拒或政策变化不影响已开放渠道与本地数据。

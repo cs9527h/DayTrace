@@ -25,3 +25,7 @@ internal fun legacyStampId(index: Int): String? = when (index) {
     else -> null
 }
 internal fun stampIndex(id: String): Int = stampIds.indexOf(id)
+
+/** Unknown numeric plates have no local artwork. Preserve their source identity across backup and sync. */
+internal fun importedStampId(index: Int): String =
+    legacyStampId(index) ?: "legacy-index-$index"

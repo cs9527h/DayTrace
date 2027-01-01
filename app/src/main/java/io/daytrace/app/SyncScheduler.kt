@@ -164,7 +164,7 @@ internal object SyncScheduler {
     private fun constraints(config: SyncExperimentConfig): Constraints =
         Constraints.Builder()
             .setRequiredNetworkType(
-                if (config.wifiOnly) NetworkType.UNMETERED else NetworkType.NOT_REQUIRED
+                if (config.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
             )
             .setRequiresStorageNotLow(true)
             .build()

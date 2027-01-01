@@ -66,7 +66,7 @@ internal class ChannelFormState(initial: SyncChannelParams) {
             ?: 10_000,
         readTimeoutMs = readTimeoutMs.toIntOrNull()?.coerceIn(1_000, 600_000)
             ?: 60_000,
-        maxAttempts = maxAttempts.toIntOrNull()?.coerceIn(1, 10) ?: 4
+        maxAttempts = maxAttempts.toIntOrNull()?.coerceIn(1, 8) ?: 4
     )
 
     /**

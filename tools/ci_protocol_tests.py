@@ -514,9 +514,10 @@ def webdav_tests(args):
         conditional = (probe["if_none_match"] or probe["move"]) \
             and probe["if_match_cas"]
         caps["conditional_write"] = conditional
-        caps["atomic_write"] = probe["move"]
+        # MOVE 仅证明创建不覆盖，不能证明条件 PUT 更新是原子可见的。
+        caps["atomic_write"] = False
         caps["supports_multi_device_write"] = bool(
-            conditional and probe["move"]
+            conditional and caps["atomic_write"]
             and caps.get("consistent_list"))
         # 探针硬失败（服务端坏）时能力未记录，按 false 比对，
         # 失败已由探针用例本身报告，门禁不叠加误导性失败。

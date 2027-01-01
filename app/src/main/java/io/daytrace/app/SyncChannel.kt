@@ -123,7 +123,7 @@ internal data class SyncChannelParams(
                 allowInsecureLocalhost = BuildConfig.DEBUG && bool("allowInsecureLocalhost"),
                 connectTimeoutMs = int("connectTimeoutMs", defaults.connectTimeoutMs),
                 readTimeoutMs = int("readTimeoutMs", defaults.readTimeoutMs),
-                maxAttempts = int("maxAttempts", defaults.maxAttempts)
+                maxAttempts = int("maxAttempts", defaults.maxAttempts).coerceIn(1, 8)
             )
         }
     }

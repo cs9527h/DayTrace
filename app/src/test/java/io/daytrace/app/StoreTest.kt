@@ -223,16 +223,17 @@ class StoreTest {
         store.restore(legacy, legacyPreview)
         assertEquals(marks + ("2024-02-29" to "dog"), store.snapshot().stamps)
         // Legacy indices migrate: 48 (retired city plate) maps to travel,
-        // truly out-of-range indices are skipped, valid ones previewed.
+        // unrecognized numeric plates keep their identifier even without artwork.
         val outOfRange = rewritten("range.zip") {
             it.put("stamps", JSONObject(mapOf(
                 "2024-02-29" to 3, "2024-03-05" to 999, "2024-03-06" to -1,
                 "2024-03-07" to 48, "2024-03-08" to 59)))
         }
         val rangePreview = store.preview(outOfRange)
-        assertEquals(3, rangePreview.stamps)
+        assertEquals(5, rangePreview.stamps)
         store.restore(outOfRange, rangePreview)
         assertEquals(marks + mapOf("2024-02-29" to "dog",
+            "2024-03-05" to "legacy-index-999", "2024-03-06" to "legacy-index--1",
             "2024-03-07" to "travel", "2024-03-08" to "mountain"), store.snapshot().stamps)
         // Illegal date key or value type rejects the whole backup.
         for ((name, stamps) in listOf(
@@ -245,6 +246,7 @@ class StoreTest {
             assertTrue(name, runCatching { store.preview(bad) }.isFailure)
         }
         assertEquals(marks + mapOf("2024-02-29" to "dog",
+            "2024-03-05" to "legacy-index-999", "2024-03-06" to "legacy-index--1",
             "2024-03-07" to "travel", "2024-03-08" to "mountain"), store.snapshot().stamps)
     }
 
@@ -259,7 +261,7 @@ class StoreTest {
             .putInt("dark", 2).putFloat("scale", 1.15f).putString("language", "en").commit()
         val store = Store(context)
         assertEquals(mapOf("2024-04-01" to "study", "2024-04-02" to "mountain",
-            "2024-04-03" to "future-stamp"), store.snapshot().stamps)
+            "2024-04-03" to "future-stamp", "2024-04-04" to "legacy-index-999"), store.snapshot().stamps)
         assertEquals(Appearance(2, 1.15f, false, true, "en"), store.appearance())
         // 旧偏好原样保留（迁移备份），但改动旧偏好不再影响读取源。
         assertEquals(0, stampPrefs.getInt("2024-04-01", -1))

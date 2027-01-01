@@ -6,7 +6,7 @@
 
 ## 0.2.0 同步实验
 
-见 [同步架构](docs/SYNC_ARCHITECTURE.md) 与 [S3 设计草案](docs/SYNC_PROTOCOL.md)。统一同步引擎加可插拔适配器，渠道优先级为自建服务端 / S3 / WebDAV，其次 OneDrive / Google Drive / Dropbox / 本地目录，百度网盘 / 115 仅做官方路径研究。禁止整库覆盖、SQLite 文件同步、逆向私人接口与不安全凭据。仅在独立分支实现，先评审凭据、恢复密钥、墓碑、冲突和断点重试，再开放给用户；S3 实验分支只记录、不合并，远程暂无该分支。
+实验分支只验证 OneDrive、S3、WebDAV。见[架构](docs/SYNC_ARCHITECTURE.md)与[兼容矩阵](docs/COMPATIBILITY_MATRIX.md)。
 
 ## 0.3.0 迁移与回顾
 

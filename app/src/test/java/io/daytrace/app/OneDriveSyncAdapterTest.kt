@@ -600,6 +600,16 @@ class OneDriveSyncAdapterTest {
         assertTrue(fake.mkdirParents.isEmpty())
     }
 
+    @Test fun tokenCannotSubstituteAnUnrelatedScope() {
+        val transport = OneDriveTransport { _, _, _, _, _ ->
+            HttpSyncResult(200, emptyMap(),
+                """{"token_type":"Bearer","access_token":"test","refresh_token":"fixture","scope":"User.Read"}""".toByteArray())
+        }
+        assertThrows(SyncException.Permanent::class.java) {
+            OneDriveOAuth.refresh("test", transport = transport, sleeper = {})
+        }
+    }
+
     @Test fun ambiguousAndDeepGraphResponsesAreRejected() {
         for (invalid in listOf("""{"id":"A","id":"B"}""", """{"a":""" + "[".repeat(2000) + "]".repeat(2000) + "}")) {
             assertThrows(SyncException.Integrity::class.java) {

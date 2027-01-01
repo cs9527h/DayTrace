@@ -272,6 +272,13 @@ object OneDriveOAuth {
         val root = MiniJson.parseObject(
             String(result.body, StandardCharsets.UTF_8), "OneDrive token 响应"
         )
+        // Microsoft 允许省略未变化的 scope；若返回则验证 Graph 实授的委托权限。
+        if (root.containsKey("scope") && (root["scope"] as? String)?.split(' ')?.none {
+                it.equals("Files.ReadWrite.AppFolder", true) ||
+                    it.equals("https://graph.microsoft.com/Files.ReadWrite.AppFolder", true)
+            } != false) throw SyncException.Permanent("OneDrive 未授予应用文件夹权限，请重新授权")
+        if (!(root["token_type"] as? String).equals("Bearer", true))
+            throw SyncException.Integrity("OneDrive 令牌类型不符")
         val access = (root["access_token"] as? String)?.takeIf { it.isNotBlank() }
             ?: throw SyncException.Integrity("OneDrive token 响应缺少 access_token")
         val refresh = (root["refresh_token"] as? String)?.takeIf { it.isNotBlank() }

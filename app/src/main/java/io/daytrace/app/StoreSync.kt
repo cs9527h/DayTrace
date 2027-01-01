@@ -164,7 +164,7 @@ internal fun SQLiteDatabase.migrateLegacyPrefs(store: Store) {
                 if (stampDateOrNull(key) == null) continue
                 val stampId = when (value) {
                     is String -> value.takeIf { stampIdPattern.matches(it) }
-                    is Int -> legacyStampId(value)
+                    is Int -> importedStampId(value)
                     else -> null
                 } ?: continue
                 insertWithOnConflict("stamps", null, ContentValues().apply {

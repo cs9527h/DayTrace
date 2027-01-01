@@ -46,7 +46,7 @@ data class S3Config(
     val sessionToken: String? = null,
     /** 桶内键前缀，隔离本应用数据，如 daytrace/v1；空表示桶根。 */
     val prefix: String = "",
-    /** true 为 path-style（endpoint/bucket/key），MinIO 等自建服务常用。 */
+    /** true 为 path-style（endpoint/bucket/key），MinIO 常用。 */
     val pathStyle: Boolean = false,
     /**
      * 仅本地测试：允许 http://localhost 明文端点（mock 服务）。
@@ -191,7 +191,7 @@ class S3SyncAdapter(
     )
         private set
 
-    @Volatile private var blocked = false
+    @Volatile private var blocked = true
     private fun checkWriter() {
         if (blocked) throw SyncException.Capability("未通过写入探测，已暂停")
     }

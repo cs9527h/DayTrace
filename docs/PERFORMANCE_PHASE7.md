@@ -3,8 +3,7 @@
 > 工具：`tools/perf_sync.py`（仅标准库，全部合成数据）。
 > 本文档记录本地小规模实跑结果与 CI/大档跑法。本地合成结果只代表
 > 本机 CPU 的序列化/哈希/索引构建成本，**不代表手机性能、网络吞吐
-> 或真实同步耗时**；服务端吞吐须对真实容器跑 server 模式（CI 已配置
-> 1000 条档，见 sync-real-services.yml 的 server-docker job）。
+> 或真实同步耗时。
 
 ## 1. 跑法
 
@@ -15,21 +14,7 @@ python3 tools/perf_sync.py synth --entries 1000 --attachments 100 \
 python3 tools/perf_sync.py synth --entries 10000 --attachments 1000 \
     --attachment-bytes 262144 --json perf-10000.json
 
-# 对真实自建服务端（CI 容器或本地实例，禁止对生产大档）
-python3 tools/perf_sync.py server --base-url http://127.0.0.1:8787 \
-    --username admin --password '...' \
-    --entries 1000 --attachments 100 --attachment-bytes 262144 \
-    --json perf-server-1000.json
-# 10000 条档同理改 --entries 10000 --attachments 1000；
-# 服务端须调高 DAYTRACE_RATE_LIMIT_PER_MINUTE，否则测的是限流
-# （脚本报告 429 次数，不静默掩盖）。
 ```
-
-指标：变更对象/索引对象/附件体积、序列化与哈希耗时、上传吞吐
-（MiB/s）、PUT/GET 延迟 mean/p50/p95/max、分页列举耗时、
-读回校验样本、错误与 429 计数。服务端内存：同机进程用
-`--server-pid` 读 VmRSS；容器场景用 `docker stats --no-stream`
-外部采集（CI 步骤已打印），脚本不猜容器内存。
 
 ## 2. 本地小规模实跑（2026-12-31，开发机单次采样）
 
@@ -68,10 +53,6 @@ python3 tools/perf_sync.py server --base-url http://127.0.0.1:8787 \
 - [ ] 加密开启时的端到端耗时（分片加密 + 上传 + 下载解密校验）
 - [ ] 手机真机：首次全量同步耗时与电量、日常增量延迟、
       大历史列表滚动帧耗时（沿用 PERFORMANCE.md 的设备基线要求）
-- [ ] 弱网/断网续传的实际重传量（附件分片与索引 CAS 竞争）
-- [ ] 服务端在 256 MiB / 0.5 CPU 限额下的吞吐上限与内存峰值
-      （阿里云机器同等限额，见 DEPLOY_ALIYUN.md）
-
 ## 5. 记录规则
 
 - 每次实测把档位、环境、版本、原始 JSON 摘要记入本文，

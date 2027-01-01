@@ -240,21 +240,18 @@ private fun JSONObject.parseSnapshot(): Snapshot {
             val keys = marks.keys()
             while (keys.hasNext()) {
                 val day = keys.next()
-                // An illegal date key or a non-Int value rejects the whole
-                // backup; an in-type but out-of-range index is just skipped
-                // (e.g. marks from a larger plate set).
                 require(runCatching { LocalDate.parse(day) }.getOrNull()
                     ?.toString() == day) { "Invalid stamp date" }
                 // New backups carry stable string IDs; old backups carry
                 // legacy indices, migrated here (48..59 city plates map to
                 // travel/mountain, never silently dropped). Truly
-                // out-of-range indices are skipped; wrong types reject.
+                // unknown indices are preserved as stable opaque IDs. Wrong types reject.
                 when (val value = marks.get(day)) {
                     is String -> {
                         require(stampIdPattern.matches(value)) { "Invalid stamp id" }
                         put(day, value)
                     }
-                    is Int -> legacyStampId(value)?.let { put(day, it) }
+                    is Int -> put(day, importedStampId(value))
                     else -> error("Invalid stamp value")
                 }
             }

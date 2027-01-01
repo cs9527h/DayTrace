@@ -98,7 +98,7 @@ class SyncNetworkAdapterTest {
                 val file = File(it)
                 if (file.isFile) return file
             }
-            var dir: File? = File(System.getProperty("user.dir")).absoluteFile
+            var dir: File? = File(requireNotNull(System.getProperty("user.dir"))).absoluteFile
             repeat(6) {
                 val candidate = File(dir, "tools/sync_mock_server.py")
                 if (candidate.isFile) return candidate
@@ -325,12 +325,19 @@ class SyncNetworkAdapterTest {
     }
 
     @Test
-    fun s3ContractAgainstMock() = runNetworkContract(s3Adapter())
+    fun s3ContractAgainstMock() = runNetworkContract(s3Adapter().apply { SyncChannels.requireWritable(probeCapabilities()) })
 
     @Test
     fun webDavContractAgainstMock() = runNetworkContract(davAdapter())
 
     // ---- S3 专属 ----
+
+    @Test fun s3CannotWriteBeforeProbe() {
+        val adapter = s3Adapter()
+        assertThrows(SyncException.Capability::class.java) { adapter.delete("changes/one") }
+        assertThrows(SyncException.Capability::class.java) { adapter.putIfAbsent("changes/one", byteArrayOf(1)) }
+        assertThrows(SyncException.Capability::class.java) { adapter.putConditional("changes/one", byteArrayOf(1), null) }
+    }
 
     @Test
     fun s3ProbeDeclaresFullCapabilities() {
@@ -342,7 +349,7 @@ class SyncNetworkAdapterTest {
         assertTrue(caps.rangeRead)
         assertTrue(caps.supportsMultiDeviceWrite())
         // 探针对象已清理。
-        assertTrue(adapter.list("daytrace-probe/").isEmpty())
+        assertTrue(adapter.list(".daytrace-probe/").isEmpty())
     }
 
     @Test
@@ -363,6 +370,7 @@ class SyncNetworkAdapterTest {
             partSizeBytes = 64L * 1024
         )
         val body = ByteArray(150 * 1024) { (it % 251).toByte() }
+        SyncChannels.requireWritable(adapter.probeCapabilities())
         assertTrue(adapter.putIfAbsent("blobs/big", body))
         assertFalse(adapter.putIfAbsent("blobs/big", ByteArray(150 * 1024)))
         assertArrayEquals(body, adapter.get("blobs/big")!!.bytes)
@@ -378,6 +386,7 @@ class SyncNetworkAdapterTest {
     @Test
     fun s3RangeDownloadAndIgnoredRangeDegradation() {
         val adapter = s3Adapter()
+        SyncChannels.requireWritable(adapter.probeCapabilities())
         adapter.putIfAbsent("blobs/data", "0123456789abcdef".toByteArray())
         assertArrayEquals("3456".toByteArray(), adapter.getRange("blobs/data", 3, 4))
         assertTrue(adapter.capabilities.rangeRead)
@@ -391,6 +400,7 @@ class SyncNetworkAdapterTest {
     @Test
     fun s3RetryOnTransientAndPermanentOnBadCredentials() {
         val adapter = s3Adapter()
+        SyncChannels.requireWritable(adapter.probeCapabilities())
         control("action=fail_next&count=2&status=503&path_contains=changes")
         assertTrue(adapter.putIfAbsent("changes/retry.sync", "r".toByteArray()))
         control("action=fail_next&count=1&status=429&path_contains=changes")
@@ -404,6 +414,7 @@ class SyncNetworkAdapterTest {
     @Test
     fun s3CorruptedObjectRaisesIntegrity() {
         val adapter = s3Adapter()
+        SyncChannels.requireWritable(adapter.probeCapabilities())
         adapter.putIfAbsent("changes/a.sync", "good-bytes".toByteArray())
         control(
             "action=corrupt&store=s3&key=" +
@@ -417,6 +428,7 @@ class SyncNetworkAdapterTest {
     @Test
     fun s3DroppedResponseConvergesViaConditionalRetry() {
         val adapter = s3Adapter()
+        SyncChannels.requireWritable(adapter.probeCapabilities())
         // putIfAbsent 响应丢失：重试撞 412 返回 false，内容已正确落盘，
         // 引擎读回校验即可确认（false 不是失败）。
         control("action=drop_next_write")
@@ -449,7 +461,7 @@ class SyncNetworkAdapterTest {
         assertFalse(caps.atomicWrite)
         assertFalse(caps.supportsMultiDeviceWrite())
         assertThrows(SyncException.Capability::class.java) { SyncChannels.requireWritable(caps) }
-        assertTrue(adapter.list("daytrace-probe/").isEmpty())
+        assertTrue(adapter.list(".daytrace-probe/").isEmpty())
         assertFalse(WebDavConfig::class.java.declaredFields.any { it.name.startsWith("assume") })
         assertFalse(S3Config::class.java.declaredFields.any { it.name.startsWith("assume") })
     }
