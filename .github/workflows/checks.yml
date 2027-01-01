@@ -72,7 +72,14 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest
+          # DualDeviceSyncInstrumentedTest 是双实例专用验收：必须带
+          # daytrace.phase 等 instrumentation 参数并共享同一自建服务端，
+          # 由 sync-real-services.yml 显式以 class 参数运行三阶段。
+          # 通用 device job 无这些参数，纳入只会恒失败（缺 phase），
+          # 故在此明确排除该类；其余仪器测试照常全跑，不跳过。
+          script: >-
+            ./gradlew :app:connectedDebugAndroidTest
+            -Pandroid.testInstrumentationRunnerArguments.notClass=io.daytrace.app.DualDeviceSyncInstrumentedTest
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
