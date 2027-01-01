@@ -342,7 +342,7 @@ class SyncNetworkAdapterTest {
         assertTrue(caps.rangeRead)
         assertTrue(caps.supportsMultiDeviceWrite())
         // 探针对象已清理。
-        assertTrue(adapter.list(".daytrace-probe/").isEmpty())
+        assertTrue(adapter.list("daytrace-probe/").isEmpty())
     }
 
     @Test
@@ -449,7 +449,7 @@ class SyncNetworkAdapterTest {
         assertFalse(caps.atomicWrite)
         assertFalse(caps.supportsMultiDeviceWrite())
         assertThrows(SyncException.Capability::class.java) { SyncChannels.requireWritable(caps) }
-        assertTrue(adapter.list(".daytrace-probe/").isEmpty())
+        assertTrue(adapter.list("daytrace-probe/").isEmpty())
         assertFalse(WebDavConfig::class.java.declaredFields.any { it.name.startsWith("assume") })
         assertFalse(S3Config::class.java.declaredFields.any { it.name.startsWith("assume") })
     }

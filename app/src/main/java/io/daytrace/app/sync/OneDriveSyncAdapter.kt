@@ -512,8 +512,8 @@ class OneDriveSyncAdapter internal constructor(
         )
         ensureSuccess("OneDrive approot", root)
 
-        val probeKey = ".daytrace-probe/" + UUID.randomUUID().toString()
-        val sessionKey = ".daytrace-probe/" + UUID.randomUUID().toString()
+        val probeKey = "daytrace-probe/" + UUID.randomUUID().toString()
+        val sessionKey = "daytrace-probe/" + UUID.randomUUID().toString()
         var conditionalCreate = false
         var conditionalUpdate = false
         var sessionCreateOk = false
@@ -574,7 +574,7 @@ class OneDriveSyncAdapter internal constructor(
             }
 
             rangeOk = getRange(probeKey, 0, 1)?.size == 1
-            listVisible = list(".daytrace-probe/").any { it.key == probeKey }
+            listVisible = list("daytrace-probe/").any { it.key == probeKey }
         } catch (e: Throwable) {
             primary = e
         } finally {
@@ -886,14 +886,25 @@ class OneDriveSyncAdapter internal constructor(
             } else {
                 "$GRAPH_APPROOT:/${percentEncode(parent, keepSlash = true)}:/children"
             }
-            val body = (
-                "{\"name\":${jsonString(segment)},\"folder\":{}," +
-                    "\"@microsoft.graph.conflictBehavior\":\"fail\"}"
-                ).toByteArray(StandardCharsets.UTF_8)
-            val result = executeGraph(
-                "OneDrive MKDIR", "POST", URL(parentUrl),
-                mapOf("Content-Type" to "application/json"), body
-            )
+            fun mkdir(conflictFail: Boolean): HttpSyncResult {
+                val body = (
+                    "{\"name\":${jsonString(segment)},\"folder\":{}" +
+                        if (conflictFail) {
+                            ",\"@microsoft.graph.conflictBehavior\":\"fail\"}"
+                        } else {
+                            "}"
+                        }
+                    ).toByteArray(StandardCharsets.UTF_8)
+                return executeGraph(
+                    "OneDrive MKDIR", "POST", URL(parentUrl),
+                    mapOf("Content-Type" to "application/json"), body
+                )
+            }
+            var result = mkdir(conflictFail = true)
+            // 真实账号实测：部分 OneDrive 对带 conflictBehavior 的
+            // 建目录请求回 400 invalidRequest。去掉该字段重试一次；
+            // 若目录其实已存在，服务端回 409 走下方回读确认。
+            if (result.status == 400) result = mkdir(conflictFail = false)
             when {
                 result.status in 200..299 ->
                     synchronized(ensuredDirs) { ensuredDirs += current }

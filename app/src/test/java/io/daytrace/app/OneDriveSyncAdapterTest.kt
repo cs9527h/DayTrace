@@ -42,7 +42,9 @@ class OneDriveSyncAdapterTest {
         /** access-1 是否已被服务端拒绝（触发 401 刷新重试）。 */
         var rejectFirstToken: Boolean = false,
         /** children 分页 nextLink 是否指向异主机。 */
-        var evilNextLink: Boolean = false
+        var evilNextLink: Boolean = false,
+        /** 建目录带 conflictBehavior 时回 400（真实账号实测）。 */
+        var mkdirRejectsConflictBehavior: Boolean = false
     ) : OneDriveTransport {
 
         class Stored(var bytes: ByteArray, var version: Int)
@@ -223,6 +225,9 @@ class OneDriveSyncAdapterTest {
                 }
                 if (method == "POST") {
                     val text = String(body ?: ByteArray(0), StandardCharsets.UTF_8)
+                    if (mkdirRejectsConflictBehavior && text.contains("conflictBehavior")) {
+                        return error(400, "invalidRequest")
+                    }
                     val name = Regex("\"name\":\"([^\"]+)\"").find(text)
                         ?.groupValues?.get(1) ?: return error(400, "invalidRequest")
                     val child = if (dir.isEmpty()) name else "$dir/$name"
@@ -438,7 +443,7 @@ class OneDriveSyncAdapterTest {
         assertTrue(caps.supportsMultiDeviceWrite())
         assertTrue(caps.maxObjectBytes > OneDriveSyncAdapter.SIMPLE_UPLOAD_MAX_BYTES)
         // 探针对象已清理。
-        assertTrue(adapter.list(".daytrace-probe/").isEmpty())
+        assertTrue(adapter.list("daytrace-probe/").isEmpty())
         assertFalse(fake.downloadSawAuthorization)
         assertFalse(fake.chunkSawAuthorization)
 
@@ -562,6 +567,17 @@ class OneDriveSyncAdapterTest {
         assertTrue(caps.supportsMultiDeviceWrite())
         assertEquals("access-2", persisted!!.accessToken)
         assertEquals("refresh-2", persisted!!.refreshToken)
+    }
+
+    @Test
+    fun mkdirConflictBehavior400FallsBack() {
+        // 真实账号：带 conflictBehavior 的建目录回 400
+        // invalidRequest；去掉字段重试后探针应正常通过。
+        val fake = FakeGraph(mkdirRejectsConflictBehavior = true)
+        val adapter = adapter(fake)
+        val caps = adapter.probeCapabilities()
+        assertTrue(caps.supportsMultiDeviceWrite())
+        assertTrue("daytrace/v1/daytrace-probe" in fake.folders)
     }
 
     @Test
