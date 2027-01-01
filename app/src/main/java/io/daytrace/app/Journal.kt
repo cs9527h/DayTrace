@@ -227,9 +227,6 @@ fun Journal(
         }
         pendingMonth = selected
     }
-    val collapsed by remember(page, home) {
-        derivedStateOf { page == Section.Home && home.firstVisibleItemIndex > 0 }
-    }
     if (picking) MonthSheet(visibleMonth, { picking = false }, ::jump)
     val reducedMotion = rememberReducedMotion()
     val motion = Modifier.pageMotion(Place(page, selected.takeIf { dayOpen }, detail != null))
@@ -248,8 +245,6 @@ fun Journal(
         Section.Review -> tr("回顾", "回顧", "Memories")
         Section.Trash -> tr("回收站", "回收筒", "Trash")
     }
-    val todayLabel = tr("今天", "今天", "Today")
-    val showToday = if (dayOpen) selected != today else visibleMonth != YearMonth.from(today) || collapsed
     // The list behind an editor stays at full height. Only its foreground window follows the keyboard.
     val stableInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val journalInsets = if (page == Section.Search) WindowInsets.safeDrawing else stableInsets
@@ -270,8 +265,7 @@ fun Journal(
                         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                             MonthLabel(visibleMonth) { picking = true }
                         }
-                        if (showToday) TextButton(onClick = { openDay(today) }) { Text(todayLabel) }
-                        else Spacer(Modifier.width(48.dp))
+Spacer(Modifier.width(48.dp))
                     }
                     Box(Modifier.widthIn(max = 740.dp)) { WeekStrip(selected, today, ::openDay) }
                 } else if (main) {
@@ -282,11 +276,8 @@ fun Journal(
                                 MonthLabel(visibleMonth) { picking = true }
                             }
                         }
-                        if (hasDraft && !showToday) {
+                        if (hasDraft) {
                             TextButton(onClick = { add(today) }) { Text(tr("草稿", "草稿", "Draft"), maxLines = 1) }
-                        }
-                        if (showToday) {
-                            TextButton(onClick = { jump(YearMonth.from(today)) }) { Text(todayLabel) }
                         }
                         RoundAction({ returnTo = page; page = Section.Search }) {
                             SearchInk(tr("搜索", "搜尋", "Search"))

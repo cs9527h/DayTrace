@@ -26,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -133,17 +134,19 @@ internal fun MonthLabel(month: YearMonth, onClick: () -> Unit) {
 internal fun MonthHeading(month: YearMonth, currentYear: Int) {
     val cn = arrayOf("一月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","十二月")
     val name = cn[month.monthValue - 1]
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
-        .padding(start = 16.dp, top = 16.dp, bottom = 7.dp)) {
+    Column(Modifier.fillMaxWidth()
+        .padding(start = 16.dp, top = 18.dp, bottom = 7.dp)) {
         // A timeline spanning years must not show bare month names.
         Text(tr(if (month.year == currentYear) name else "${month.year}年$name",
                 if (month.year == currentYear) name else "${month.year}年$name",
                 month.month.getDisplayName(TextStyle.FULL, uiLocale()) +
                     if (month.year == currentYear) "" else " ${month.year}"),
             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
-        Spacer(Modifier.height(3.dp))
-        Box(Modifier.width(38.dp).height(4.dp)
-            .background(JournalStyle.today, CircleShape))
+        if (month.year == currentYear && month.monthValue == LocalDate.now().monthValue) {
+            Spacer(Modifier.height(3.dp))
+            Box(Modifier.width(38.dp).height(4.dp)
+                .background(JournalStyle.today, CircleShape))
+        } else Spacer(Modifier.height(7.dp))
     }
 }
 
@@ -210,9 +213,13 @@ internal fun calendarMonthAtItem(itemIndex: Int): YearMonth {
 internal fun WeekdayRow() {
     val locale = uiLocale()
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().background(colors.surface)) {
+    // Sticky weekday bar with a soft fade beneath it: scrolling months
+    // dissolve under the bar instead of being hard-clipped by it.
+    Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(
+        0f to colors.surface, .72f to colors.surface,
+        1f to colors.surface.copy(alpha = 0f)))) {
     Row(Modifier.fillMaxWidth()
-        .padding(horizontal = 13.dp, vertical = 7.dp)) {
+        .padding(horizontal = 13.dp, top = 7.dp, bottom = 2.dp)) {
         repeat(7) { n ->
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 val name = DayOfWeek.of(if (n == 0) 7 else n).getDisplayName(TextStyle.SHORT, locale)
@@ -220,13 +227,12 @@ internal fun WeekdayRow() {
                     else "周" + "日一二三四五六"[n]
                 Text(tr(title, title, name),
                     maxLines = 1, style = MaterialTheme.typography.labelMedium,
-                    color = if (n == 0 || n == 6) JournalStyle.today else colors.onSurfaceVariant,
+                    color = colors.onSurfaceVariant.copy(alpha = .82f),
                     fontWeight = FontWeight.SemiBold)
             }
         }
     }
-    HorizontalDivider(thickness = JournalStyle.rule,
-        color = colors.outlineVariant.copy(alpha = .5f))
+    Spacer(Modifier.height(14.dp))
     }
 }
 

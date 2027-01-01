@@ -274,18 +274,12 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     var dialog by rememberSaveable { mutableStateOf(false) }
     var formats by rememberSaveable { mutableStateOf(false) }
     var format by rememberSaveable { mutableStateOf("zip") }
-    var days by rememberSaveable { mutableIntStateOf(1) }
-    var keep by rememberSaveable { mutableIntStateOf(backups.getInt("keep",7)) }
-    var schedule by rememberSaveable { mutableStateOf(false) }
     val saved = tr("导出完成","匯出完成","Export complete")
     val verified = tr("备份完成","備份完成","Backup complete")
-    val applied = tr("自动备份已更新","自動備份已更新","Scheduled backup updated")
     val addedFormat = tr("已添加 %d 条日记","已新增 %d 篇日記","Added %d entries")
     val close = tr("关闭","關閉","Off")
     val cancel = tr("取消","取消","Cancel")
     val ok = tr("确定","確定","OK")
-    val weekly = tr("每周","每週","Weekly")
-    val daily = tr("每天","每天","Daily")
     val destination = rememberLauncherForActivityResult(CreateDocument("application/zip")) { uri ->
         if(uri!=null) job.submit { tick ->
             store.export(uri,"zip",tick)
@@ -296,14 +290,16 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     val textDestination = rememberLauncherForActivityResult(CreateDocument("application/octet-stream")) { uri ->
         if(uri!=null) job.submit { tick -> store.export(uri,format,tick); saved }
     }
-    val source = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if(uri!=null) job.submit { tick -> job.preview = uri to store.preview(uri,tick); null }
-    }
     val importSource = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if(uri!=null) job.submit { tick -> job.importPreview = uri to store.previewDiaryImport(uri,tick); null }
-    }
-    val tree = rememberLauncherForActivityResult(OpenDocumentTree()) { uri ->
-        if(uri!=null) job.submit { store.schedule(uri,days,keep); applied }
+        if(uri!=null) job.submit { tick ->
+            try {
+                job.importPreview = uri to store.previewDiaryImport(uri,tick)
+            } catch (e: IllegalStateException) {
+                if (e.message?.contains("DayTrace backup") != true) throw e
+                job.preview = uri to store.preview(uri,tick)
+            }
+            null
+        }
     }
     fun protect(name:String,enabled:Boolean) {
         prefs.edit { putBoolean(name,enabled) }
@@ -312,6 +308,12 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     }
     BackHandler(enabled = !tagsOpen && !syncOpen) { if (!job.busy) back() }
     LaunchedEffect(job.error) { job.error?.let { job.error=null; fail(it) } }
+    // 自动备份入口已去掉：旧版开启过的定时备份一并取消。
+    LaunchedEffect(Unit) {
+        if (backups.getInt("days",0) != 0) {
+            runCatching { store.schedule(null,0,backups.getInt("keep",7)) }
+        }
+    }
     val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     Surface(Modifier.fillMaxSize().then(if (tagsOpen) Modifier.clearAndSetSemantics { } else Modifier),
         color = MaterialTheme.colorScheme.background) {
@@ -342,8 +344,8 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         Setting(tr("启动时打开月历","啟動時開啟月曆","Open calendar at startup"),checked=config.calendar, mark = PreferenceMark.Calendar) {
                             change(config.copy(calendar=!config.calendar))
                         }
-                        Setting(tr("节省照片空间","節省相片空間","Compact photos"),
-                            tr("新照片会压缩保存","新相片會壓縮儲存","New photos are compressed"),config.compact, mark = PreferenceMark.Photo) {
+                        Setting(tr("照片压缩","相片壓縮","Compress photos"),
+                            tr("省空间","省空間","Saves space"),config.compact, mark = PreferenceMark.Photo) {
                             change(config.copy(compact=!config.compact))
                         }
                         Setting(tr("管理标签","管理標籤","Manage tags"), mark = PreferenceMark.Tag, divider = false) { tagsOpen = true }
@@ -372,44 +374,15 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             hide, mark = PreferenceMark.Recent, divider = false) { protect("hide",!guard.hide) }
                     }
                     Group(tr("备份","備份","Backup")) {
-                        Setting(tr("现在备份","現在備份","Back up now"),
-                            tr("未加密 · 含回收站与草稿","未加密 · 含回收筒與草稿","Unencrypted · Includes trash & draft"),
-                            mark = PreferenceMark.Archive, enabled = !job.busy) {
+                        Setting(tr("立刻备份","立刻備份","Back up now"),
+                            tr("保存到文件","儲存到檔案","Save to a file"),
+                            mark = PreferenceMark.Archive, divider = false, enabled = !job.busy) {
                             launchSafely { destination.launch("DayTrace-${System.currentTimeMillis()}.zip") }
-                        }
-                        val active = backups.getInt("days",0)
-                        val last = backups.getLong("last",0)
-                        val failedLabel = tr("最近一次失败","最近一次失敗","Last run failed")
-                        val noRunsLabel = tr("尚无备份","尚無備份","No runs yet")
-                        val lastLabel = remember(last) {
-                            if (last != 0L) DateFormat.getDateTimeInstance().format(Date(last)) else null
-                        }
-                        val status = if (backups.getBoolean("failed",false)) failedLabel
-                            else lastLabel ?: noRunsLabel
-                        Setting(tr("自动备份","自動備份","Scheduled backup"),
-                            (when(active){1->daily;7->weekly;else->close})+" · "+status, mark = PreferenceMark.Schedule,
-                            enabled = !job.busy) {
-                            days=if(active==7) 7 else 1
-                            schedule=true
-                        }
-                        val intact = tr("照片齐全","相片齊全","All photos present")
-                        val broken = tr("缺失或损坏的照片","遺失或損壞的相片","Missing or damaged photos")
-                        Setting(tr("检查照片","檢查相片","Check photos"), mark = PreferenceMark.Verify,
-                            divider = false, enabled = !job.busy) {
-                            job.submit { store.verify().let {
-                                if(it.isEmpty()) intact else "$broken (${it.size})\n"+it.take(20).joinToString("\n")
-                            } }
                         }
                     }
                     Group(tr("导入","匯入","Import")) {
-                        Setting(tr("拾光日记备份","拾光日記備份","DayTrace backup"),
-                            tr("合并到现有日记","合併到現有日記","Merged into your journal"),
-                            mark = PreferenceMark.Restore, enabled = !job.busy) {
-                            launchSafely { source.launch(arrayOf("*/*")) }
-                        }
                         Setting(tr("导入日记","匯入日記","Import journal"),
-                            "Markdown · JSON · CSV · Day One · Journey · " +
-                                tr("旅人日记","旅人日記","LRRJ"),
+                            tr("自动识别备份与日记文件","自動識別備份與日記檔案","Backups and journal files, detected automatically"),
                             mark = PreferenceMark.Import, divider = false, enabled = !job.busy) {
                             launchSafely { importSource.launch(arrayOf("*/*")) }
                         }
@@ -489,23 +462,6 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                 }
             }
         })
-    if(schedule) PaperDialog(onDismissRequest={schedule=false},title={Text(tr("自动备份","自動備份","Scheduled backup"))},
-        text={Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(tr("选一个文件夹，按频率自动保存；系统可能推迟。旧备份只清理本应用的。","選一個資料夾，按頻率自動儲存；系統可能延遲。舊備份只清理本應用的。","Pick a folder; backups save on schedule, though Android may delay them. Only this app's old backups are cleaned up."))
-            Choice(tr("频率","頻率","Frequency"),listOf(close,daily,weekly),listOf(0,1,7).indexOf(days).coerceAtLeast(0)){days=listOf(0,1,7)[it]}
-            val choices=listOf(1,3,7,14,30)
-            if(days!=0) Choice(tr("保留几份","保留幾份","Copies to keep"),choices.map(Int::toString),choices.indexOf(keep).coerceAtLeast(0)){keep=choices[it]}
-        }},confirmButton={TextButton({
-            // Keep the dialog if a transfer already owns the slot instead
-            // of closing on a silently dropped action.
-            if(days==0) {
-                if (job.submit { store.schedule(null,0,keep); applied }) schedule=false
-            } else if (!job.busy) {
-                schedule=false
-                launchSafely { tree.launch(null) }
-            }
-        }){ Text(if(days==0) close else tr("选择文件夹","選擇資料夾","Choose folder")) }},
-        dismissButton={TextButton({schedule=false}) {Text(cancel)}})
     job.preview?.let { (uri,p) ->
         PaperDialog(onDismissRequest={job.preview=null},title={Text(tr("导入这份备份？","匯入這份備份？","Import this backup?"))},
             text={Column(Modifier.verticalScroll(rememberScrollState())) {

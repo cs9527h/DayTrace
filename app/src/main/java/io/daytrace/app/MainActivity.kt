@@ -16,6 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.graphics.toArgb
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
@@ -127,7 +129,17 @@ private fun Diary(
     val view:(List<String>,Int)->Unit = { ids, index -> session.viewer = ids to index }
     val pages = rememberSaveableStateHolder()
     val reducedMotion = rememberReducedMotion()
-    Box(Modifier.fillMaxSize()) {
+    // Opening feel: content settles in with a soft fade and a barely
+    // perceptible rise, once, instead of snapping on screen.
+    val opening = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(entries != null) {
+        if (entries != null && opening.value < 1f)
+            opening.animateTo(1f, tween(420, easing = Motion.Ease))
+    }
+    Box(Modifier.fillMaxSize().graphicsLayer {
+        alpha = opening.value
+        translationY = (1f - opening.value) * 10f
+    }) {
         if (entries != null) pages.SaveableStateProvider("timeline") {
             Journal(entries!!, store, appearance.calendar, draft != null,
                 { time -> drafts.read {

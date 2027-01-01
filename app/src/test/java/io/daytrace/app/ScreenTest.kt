@@ -244,8 +244,7 @@ class ScreenTest {
             ui.onNode(hasScrollToIndexAction()).performScrollToIndex(9)
             ui.waitForIdle()
             val compact = title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            val today = ui.onNodeWithText("Today").fetchSemanticsNode().boundsInRoot
-            check(compact.top < top && compact.right <= today.left && compact.height > 0)
+            check(compact.top < top && compact.height > 0)
             capture("reading")
             title.performTouchInput { click() }
             await(hasText("Choose month"))

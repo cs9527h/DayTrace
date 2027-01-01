@@ -238,7 +238,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         adapter: io.daytrace.app.sync.SyncAdapter,
         spaceId: String,
         recoveryKeyText: String
-    ) {
+    ): String {
         val metaObject = adapter.get(SyncEngine.META_KEY)
             ?: throw SyncException.Permanent(
                 "远端尚无同步空间数据：请先在创建设备上完成首次同步，" +
@@ -251,7 +251,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         } catch (e: Exception) {
             throw SyncException.Integrity("远端空间元数据无法解析，拒绝加入", e)
         }
-        if (meta.spaceId != spaceId) {
+        if (spaceId.isNotBlank() && meta.spaceId != spaceId) {
             throw SyncException.Permanent(
                 "远端空间 ID 与填写的不一致，拒绝加入"
             )
@@ -263,7 +263,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
         try {
             val expected = "aes256gcm-v1:" +
-                SyncCrypto.spaceFingerprint(dataKey, spaceId)
+                SyncCrypto.spaceFingerprint(dataKey, meta.spaceId)
             if (meta.encryptionConfig != expected) {
                 throw SyncException.Permanent(
                     "恢复密钥与该同步空间不匹配（或密钥已轮换，" +
@@ -273,6 +273,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         } finally {
             SyncCrypto.wipe(dataKey)
         }
+        return meta.spaceId
     }
 
     fun finishLocalSetup(confirmMerge: Boolean) {
@@ -356,9 +357,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 spaceId = created.first
                 recovery = created.second
             } else {
-                spaceId = joinSpaceId.trim()
-                require(spaceId.isNotBlank()) { "请填写同步空间 ID" }
-                verifyJoinRemote(adapter, spaceId, joinRecovery)
+                spaceId = verifyJoinRemote(adapter, joinSpaceId.trim(), joinRecovery)
                 keys.joinWithRecoveryKey(spaceId, joinRecovery)
             }
             try {
@@ -379,13 +378,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             withContext(Dispatchers.Main) {
                 formState.clearSecrets()
                 joinRecovery = ""
-                if (recovery != null) recoveryShown = recovery
             }
-            if (create) {
-                "同步空间已创建。请离线保存恢复密钥，它只完整显示这一次。"
-            } else {
-                "已加入同步空间。首次同步将校验远端空间与密钥是否匹配。"
-            }
+            if (create) "同步已开启。" else "已加入同步。"
         }
     }
 
@@ -874,9 +868,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 SyncRow(
                                     tr("第一次同步", "第一次同步", "First sync"),
                                     tr(
-                                        "会生成恢复密钥，换手机时要用",
-                                        "會產生恢復金鑰，換手機時要用",
-                                        "Creates a recovery key for your next phone"
+                                        "加密后上传到网盘",
+                                        "加密後上傳到網盤",
+                                        "Encrypted, then uploaded"
                                     ),
                                     enabled = !busy
                                 ) {
@@ -892,13 +886,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 SyncRow(
                                     tr("加入已有同步", "加入已有同步", "Join existing sync"),
                                     tr(
-                                        "填第一台手机上的同步编号和恢复密钥",
-                                        "填第一台手機上的同步編號和恢復金鑰",
-                                        "Enter the sync ID and recovery key from your first phone"
+                                        "换手机时填旧手机上的恢复密钥",
+                                        "換手機時填舊手機上的恢復金鑰",
+                                        "On a new phone, enter the recovery key from the old one"
                                     ),
-                                    enabled = !busy &&
-                                        joinSpaceId.isNotBlank() &&
-                                        joinRecovery.isNotBlank()
+                                    enabled = !busy && joinRecovery.isNotBlank()
                                 ) {
                                     askMerge { confirm ->
                                         setupObjectChannel(channel, false, confirm)
@@ -1774,14 +1766,6 @@ private fun JoinFields(
         Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        OutlinedTextField(
-            value = spaceId,
-            onValueChange = onSpaceId,
-            label = { Text(tr("同步编号", "同步編號", "Sync ID")) },
-            singleLine = true,
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth()
-        )
         OutlinedTextField(
             value = recovery,
             onValueChange = onRecovery,

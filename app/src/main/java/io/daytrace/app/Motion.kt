@@ -16,9 +16,9 @@ import java.time.LocalDate
 
 internal object Motion {
     const val Press = 110
-    const val State = 200
+    const val State = 220
     const val Fade = 240
-    const val Page = 320
+    const val Page = 300
     const val Sheet = 360
     const val Photo = 320
     // Weighted, not floaty: a gentler attack than the old (.22, .75, .22, 1)
@@ -39,10 +39,10 @@ internal data class Place(val page: Section, val date: LocalDate?, val detail: B
 
 internal enum class Arrival(val x: Int, val y: Int, val scale: Float, val duration: Int) {
     Still(0,0,1f,0),
-    NextTab(10,0,1f,Motion.State), PreviousTab(-10,0,1f,Motion.State),
-    OpenDay(0,8,.988f,Motion.Page), OpenDetail(0,10,.992f,Motion.Page),
-    Filter(0,-6,1f,Motion.State), Forward(16,0,1f,Motion.Page),
-    Back(-8,0,1.004f,Motion.State), NextDay(10,0,1f,Motion.State), PreviousDay(-10,0,1f,Motion.State)
+    NextTab(6,0,1f,Motion.State), PreviousTab(-6,0,1f,Motion.State),
+    OpenDay(0,6,.994f,Motion.Page), OpenDetail(0,6,.996f,Motion.Page),
+    Filter(0,-4,1f,Motion.State), Forward(10,0,1f,Motion.Page),
+    Back(-6,0,1f,Motion.State), NextDay(6,0,1f,Motion.State), PreviousDay(-6,0,1f,Motion.State)
 }
 
 internal fun arrival(from: Place, to: Place): Arrival = when {
@@ -104,6 +104,6 @@ internal fun Modifier.pageMotion(place: Place): Modifier {
         scaleX = 1f + (spec.scale - 1f) * left
         scaleY = scaleX
         // More of the transition is carried by the fade, less by travel.
-        alpha = 1f - .30f * left
+        alpha = 1f - .55f * left
     }
 }

@@ -355,8 +355,9 @@ class OneDriveSyncAdapter internal constructor(
         maxRetryDelayMs = config.maxRetryDelayMs
     )
 
-    /** 已确认存在的远端目录（逻辑路径，含配置前缀），避免逐次建目录。 */
-    private val ensuredDirs = mutableSetOf<String>()
+    /** 已确认存在的远端目录 → item id（含配置前缀），避免逐次建目录。 */
+    private val ensuredDirs = mutableMapOf<String, String>()
+    @Volatile private var approotId: String? = null
 
     /**
      * 当前能力声明。初始保守（全部 false），[probeCapabilities]
@@ -614,6 +615,7 @@ class OneDriveSyncAdapter internal constructor(
     // ---- 内部实现 ----
 
     private class GraphEntry(
+        val id: String?,
         val key: String,
         val isFolder: Boolean,
         val sizeBytes: Long,
@@ -738,6 +740,7 @@ class OneDriveSyncAdapter internal constructor(
     }
 
     private fun parseEntry(key: String, obj: Map<*, *>): GraphEntry = GraphEntry(
+        id = obj["id"] as? String,
         key = key,
         isFolder = obj["folder"] != null,
         sizeBytes = (obj["size"] as? Number)?.toLong() ?: 0L,
@@ -873,18 +876,29 @@ class OneDriveSyncAdapter internal constructor(
         val dir = key.substringBeforeLast('/', "")
         val remoteDir = remoteDir(dir)
         if (remoteDir.isEmpty()) return
+        // 真实账号实测（2027-01-01/02）：POST special/approot/children
+        // 建目录回 400 invalidRequest（带不带 conflictBehavior 都一样）。
+        // Graph 个人版已不接受该路由建文件夹；须先解析 approot 的
+        // item id，再 POST /me/drive/items/{parentId}/children 逐级建。
+        var parentId = approotItemId()
         var current = ""
         for (segment in remoteDir.split("/")) {
-            val parent = current
             current = if (current.isEmpty()) segment else "$current/$segment"
-            val already = synchronized(ensuredDirs) { current in ensuredDirs }
-            if (already) continue
-            // current 是含前缀的远端相对路径；childrenUrl 以逻辑目录
-            // 为参并自行拼前缀，故此处直接构造 URL 避免重复拼前缀。
-            val parentUrl = if (parent.isEmpty()) {
-                "$GRAPH_APPROOT/children"
-            } else {
-                "$GRAPH_APPROOT:/${percentEncode(parent, keepSlash = true)}:/children"
+            synchronized(ensuredDirs) { ensuredDirs[current] }?.let {
+                parentId = it
+                continue
+            }
+            // 已存在则直接取 id；同名文件占用明确报错。
+            pathEntry(current)?.let { existing ->
+                if (!existing.isFolder) throw SyncException.Permanent(
+                    "OneDrive 应用目录中存在同名文件占用目录位置，已暂停同步"
+                )
+                val id = existing.id ?: throw SyncException.Integrity(
+                    "OneDrive 目录缺少 id，已暂停同步"
+                )
+                synchronized(ensuredDirs) { ensuredDirs[current] = id }
+                parentId = id
+                continue
             }
             fun mkdir(conflictFail: Boolean): HttpSyncResult {
                 val body = (
@@ -896,38 +910,74 @@ class OneDriveSyncAdapter internal constructor(
                         }
                     ).toByteArray(StandardCharsets.UTF_8)
                 return executeGraph(
-                    "OneDrive MKDIR", "POST", URL(parentUrl),
+                    "OneDrive MKDIR", "POST",
+                    URL("$GRAPH_ITEMS/${percentEncode(parentId)}/children"),
                     mapOf("Content-Type" to "application/json"), body
                 )
             }
             var result = mkdir(conflictFail = true)
-            // 真实账号实测：部分 OneDrive 对带 conflictBehavior 的
-            // 建目录请求回 400 invalidRequest。去掉该字段重试一次；
-            // 若目录其实已存在，服务端回 409 走下方回读确认。
             if (result.status == 400) result = mkdir(conflictFail = false)
             when {
-                result.status in 200..299 ->
-                    synchronized(ensuredDirs) { ensuredDirs += current }
-                result.status == 409 -> {
-                    val metaUrl = URL(
-                        "$GRAPH_APPROOT:/${percentEncode(current, keepSlash = true)}" +
-                            "?\$select=name,folder,file"
-                    )
-                    val meta = executeGraph("OneDrive GET(meta)", "GET", metaUrl)
-                    ensureSuccess("OneDrive GET(meta)", meta)
+                result.status in 200..299 -> {
                     val root = MiniJson.parseObject(
-                        String(meta.body, StandardCharsets.UTF_8), "OneDrive 元信息响应"
+                        String(result.body, StandardCharsets.UTF_8),
+                        "OneDrive 建目录响应"
                     )
-                    if (root["folder"] == null) {
-                        throw SyncException.Permanent(
-                            "OneDrive 应用目录中存在同名文件占用目录位置，已暂停同步"
+                    val id = root["id"] as? String
+                        ?: pathEntry(current)?.id
+                        ?: throw SyncException.Integrity(
+                            "OneDrive 建目录未返回 id，已暂停同步"
                         )
-                    }
-                    synchronized(ensuredDirs) { ensuredDirs += current }
+                    synchronized(ensuredDirs) { ensuredDirs[current] = id }
+                    parentId = id
+                }
+                result.status == 409 -> {
+                    val existing = pathEntry(current)
+                        ?: throw SyncException.Integrity(
+                            "OneDrive 目录冲突但回读不到，已暂停同步"
+                        )
+                    if (!existing.isFolder) throw SyncException.Permanent(
+                        "OneDrive 应用目录中存在同名文件占用目录位置，已暂停同步"
+                    )
+                    val id = existing.id ?: throw SyncException.Integrity(
+                        "OneDrive 目录缺少 id，已暂停同步"
+                    )
+                    synchronized(ensuredDirs) { ensuredDirs[current] = id }
+                    parentId = id
                 }
                 else -> ensureSuccess("OneDrive MKDIR", result)
             }
         }
+    }
+
+    private fun approotItemId(): String {
+        approotId?.let { return it }
+        val result = executeGraph(
+            "OneDrive approot", "GET", URL("$GRAPH_APPROOT?\$select=id")
+        )
+        ensureSuccess("OneDrive approot", result)
+        val root = MiniJson.parseObject(
+            String(result.body, StandardCharsets.UTF_8), "OneDrive approot 响应"
+        )
+        val id = root["id"] as? String
+            ?: throw SyncException.Integrity("OneDrive approot 缺少 id，已暂停同步")
+        approotId = id
+        return id
+    }
+
+    /** 按 approot 相对路径取条目（含 id）；不存在返回 null。 */
+    private fun pathEntry(remotePath: String): GraphEntry? {
+        val url = URL(
+            "$GRAPH_APPROOT:/${percentEncode(remotePath, keepSlash = true)}" +
+                "?\$select=id,name,size,eTag,lastModifiedDateTime,folder,file"
+        )
+        val result = executeGraph("OneDrive GET(meta)", "GET", url)
+        if (result.status == 404) return null
+        ensureSuccess("OneDrive GET(meta)", result)
+        val root = MiniJson.parseObject(
+            String(result.body, StandardCharsets.UTF_8), "OneDrive 元信息响应"
+        )
+        return parseEntry(remotePath, root)
     }
 
     private fun jsonString(value: String): String {
@@ -1147,6 +1197,8 @@ class OneDriveSyncAdapter internal constructor(
 
         private const val GRAPH_APPROOT =
             "https://graph.microsoft.com/v1.0/me/drive/special/approot"
+        private const val GRAPH_ITEMS =
+            "https://graph.microsoft.com/v1.0/me/drive/items"
         private const val STATUS_CONFLICT = 412
         private const val SESSION_CHUNK_BYTES = 5 * 1024 * 1024
         private const val MAX_LIST_PAGES = 1000

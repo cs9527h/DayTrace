@@ -76,12 +76,12 @@ class OneDriveSyncAdapterTest {
 
         private fun etagOf(stored: Stored) = "\"e${stored.version}\""
 
-        private fun entryJson(name: String, stored: Stored?): String =
+        private fun entryJson(name: String, stored: Stored?, path: String = name): String =
             if (stored == null) {
-                "{\"name\":\"$name\",\"size\":0," +
+                "{\"id\":\"id:$path\",\"name\":\"$name\",\"size\":0," +
                     "\"lastModifiedDateTime\":\"2027-01-01T00:00:00Z\",\"folder\":{}}"
             } else {
-                "{\"name\":\"$name\",\"size\":${stored.bytes.size}," +
+                "{\"id\":\"id:$path\",\"name\":\"$name\",\"size\":${stored.bytes.size}," +
                     "\"eTag\":\"\\\"e${stored.version}\\\"\"," +
                     "\"lastModifiedDateTime\":\"2027-01-01T00:00:00.1234567Z\"," +
                     "\"file\":{}}"
@@ -214,7 +214,25 @@ class OneDriveSyncAdapterTest {
             if (!valid) return error(401, "InvalidAuthenticationToken")
             val approot = "/v1.0/me/drive/special/approot"
             if (path == approot) {
-                return result(200, "{\"name\":\"DayTrace\",\"folder\":{},\"specialFolder\":{}}")
+                return result(200, "{\"id\":\"approot-id\",\"name\":\"DayTrace\",\"folder\":{},\"specialFolder\":{}}")
+            }
+            // 按 item id 建目录（真实个人版唯一可用路由）
+            val itemsPrefix = "/v1.0/me/drive/items/"
+            if (path.startsWith(itemsPrefix) && path.endsWith("/children") && method == "POST") {
+                val parentId = path.removePrefix(itemsPrefix).removeSuffix("/children")
+                val dir = if (parentId == "approot-id") "" else parentId.removePrefix("id:")
+                val text = String(body ?: ByteArray(0), StandardCharsets.UTF_8)
+                if (mkdirRejectsConflictBehavior && text.contains("conflictBehavior")) {
+                    return error(400, "invalidRequest")
+                }
+                val name = Regex("\"name\":\"([^\"]+)\"").find(text)
+                    ?.groupValues?.get(1) ?: return error(400, "invalidRequest")
+                val child = if (dir.isEmpty()) name else "$dir/$name"
+                if (child in folders || child in files) {
+                    return error(409, "nameAlreadyExists")
+                }
+                folders += child
+                return result(201, entryJson(name, null, child))
             }
             // 子条目列举 / 建目录
             if (path == "$approot/children" || path.endsWith(":/children")) {
@@ -224,6 +242,10 @@ class OneDriveSyncAdapterTest {
                     path.removePrefix("$approot:/").removeSuffix(":/children")
                 }
                 if (method == "POST") {
+                    // 真实个人版：special/approot/children 建目录回 400。
+                    return error(400, "invalidRequest")
+                }
+                if (false) {
                     val text = String(body ?: ByteArray(0), StandardCharsets.UTF_8)
                     if (mkdirRejectsConflictBehavior && text.contains("conflictBehavior")) {
                         return error(400, "invalidRequest")
@@ -243,12 +265,12 @@ class OneDriveSyncAdapterTest {
                 val entries = mutableListOf<String>()
                 for (folder in folders) {
                     val parent = folder.substringBeforeLast('/', "")
-                    if (parent == dir) entries += entryJson(folder.substringAfterLast('/'), null)
+                    if (parent == dir) entries += entryJson(folder.substringAfterLast('/'), null, folder)
                 }
                 for ((filePath, stored) in files) {
                     val parent = filePath.substringBeforeLast('/', "")
                     if (parent == dir) {
-                        entries += entryJson(filePath.substringAfterLast('/'), stored)
+                        entries += entryJson(filePath.substringAfterLast('/'), stored, filePath)
                     }
                 }
                 val nextLink = if (evilNextLink) {
@@ -323,10 +345,10 @@ class OneDriveSyncAdapterTest {
                     val stored = files[itemPath]
                     when {
                         stored != null -> result(
-                            200, entryJson(itemPath.substringAfterLast('/'), stored)
+                            200, entryJson(itemPath.substringAfterLast('/'), stored, itemPath)
                         )
                         itemPath in folders -> result(
-                            200, entryJson(itemPath.substringAfterLast('/'), null)
+                            200, entryJson(itemPath.substringAfterLast('/'), null, itemPath)
                         )
                         else -> error(404, "itemNotFound")
                     }
