@@ -182,6 +182,12 @@ jobs:
           printf '%s:%s\n' "$CI_DAV_USER" \
             "$(openssl passwd -apr1 "$CI_DAV_PASSWORD")" > dav.htpasswd
           chmod 644 dav.htpasswd
+          # 先配置预检：配置坏在此步带日志失败，不拖到协议测试 connection refused。
+          docker run --rm \
+            -v "$PWD/dav-root:/usr/local/apache2/htdocs" \
+            -v "$PWD/tools/ci-webdav-httpd.conf:/usr/local/apache2/conf/httpd.conf:ro" \
+            -v "$PWD/dav.htpasswd:/usr/local/apache2/conf/daytrace-dav.htpasswd:ro" \
+            httpd:2.4.62 httpd -t
           docker run -d --name daytrace-webdav \
             -p 127.0.0.1:8080:80 \
             -v "$PWD/dav-root:/usr/local/apache2/htdocs" \
@@ -189,6 +195,19 @@ jobs:
             -v "$PWD/dav.htpasswd:/usr/local/apache2/conf/daytrace-dav.htpasswd:ro" \
             httpd:2.4.62
           docker ps --filter name=daytrace-webdav
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              http://127.0.0.1:8080/ || true)
+            if [ "$code" = 401 ] || [ "$code" = 200 ] || [ "$code" = 403 ]; then
+              echo "webdav ready http=$code"; break
+            fi
+            if [ "$i" = 30 ]; then
+              echo "::error::WebDAV 容器 60s 未就绪 http=$code"
+              docker logs daytrace-webdav; docker ps -a \
+                --filter name=daytrace-webdav; exit 1
+            fi
+            sleep 2
+          done
       - name: WebDAV 协议测试（基础项硬断言，条件写能力探针如实记录）
         run: |
           python3 tools/ci_protocol_tests.py webdav \
