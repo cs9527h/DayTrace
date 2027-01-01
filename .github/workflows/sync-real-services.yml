@@ -422,9 +422,24 @@ jobs:
         if: always() && steps.entry.outputs.present == 'true'
         run: |
           mkdir -p reports
-          src=$(find app/build -name 'TEST-io.daytrace.app.DualDeviceSyncInstrumentedTest.xml' | head -n 1)
-          if [ -n "$src" ]; then cp "$src" reports/android-dual-push.xml; rm -f "$src";
-          else echo "::warning::未找到 push 阶段仪器测试 XML，汇总关键计数将判失败"; fi
+          # connectedDebugAndroidTest 的 JUnit XML 位置/命名随 AGP 版本
+          # 变化（outputs/androidTest-results/connected/...、
+          # test-results/connected/...，文件名未必 TEST- 前缀），
+          # 按内容定位含双实例类名的 XML，不猜固定路径；取最新一份，
+          # 并删除全部匹配源文件，防下一阶段收集到本阶段旧报告。
+          echo "app/build 下全部 XML:"
+          find app/build -name '*.xml' -print 2>/dev/null | head -n 50 || true
+          mapfile -t candidates < <(grep -rl 'io.daytrace.app.DualDeviceSyncInstrumentedTest' \
+            --include='*.xml' app/build 2>/dev/null || true)
+          if [ "${#candidates[@]}" -gt 0 ]; then
+            src=$(ls -t "${candidates[@]}" | head -n 1)
+            echo "收集 push 阶段报告: $src"
+            cp "$src" reports/android-dual-push.xml
+            rm -f "${candidates[@]}"
+          else
+            echo "::error::未找到 push 阶段仪器测试 XML（app/build 内无含双实例类名的 XML）"
+            exit 1
+          fi
           ls -la reports/
       - name: 实例 B（API 36）pull 并编辑
         if: steps.entry.outputs.present == 'true'
@@ -445,9 +460,24 @@ jobs:
         if: always() && steps.entry.outputs.present == 'true'
         run: |
           mkdir -p reports
-          src=$(find app/build -name 'TEST-io.daytrace.app.DualDeviceSyncInstrumentedTest.xml' | head -n 1)
-          if [ -n "$src" ]; then cp "$src" reports/android-dual-pull-edit.xml; rm -f "$src";
-          else echo "::warning::未找到 pull-edit 阶段仪器测试 XML，汇总关键计数将判失败"; fi
+          # connectedDebugAndroidTest 的 JUnit XML 位置/命名随 AGP 版本
+          # 变化（outputs/androidTest-results/connected/...、
+          # test-results/connected/...，文件名未必 TEST- 前缀），
+          # 按内容定位含双实例类名的 XML，不猜固定路径；取最新一份，
+          # 并删除全部匹配源文件，防下一阶段收集到本阶段旧报告。
+          echo "app/build 下全部 XML:"
+          find app/build -name '*.xml' -print 2>/dev/null | head -n 50 || true
+          mapfile -t candidates < <(grep -rl 'io.daytrace.app.DualDeviceSyncInstrumentedTest' \
+            --include='*.xml' app/build 2>/dev/null || true)
+          if [ "${#candidates[@]}" -gt 0 ]; then
+            src=$(ls -t "${candidates[@]}" | head -n 1)
+            echo "收集 pull-edit 阶段报告: $src"
+            cp "$src" reports/android-dual-pull-edit.xml
+            rm -f "${candidates[@]}"
+          else
+            echo "::error::未找到 pull-edit 阶段仪器测试 XML（app/build 内无含双实例类名的 XML）"
+            exit 1
+          fi
           ls -la reports/
       - name: 实例 A（API 26）verify 收敛
         if: steps.entry.outputs.present == 'true'
@@ -468,9 +498,24 @@ jobs:
         if: always() && steps.entry.outputs.present == 'true'
         run: |
           mkdir -p reports
-          src=$(find app/build -name 'TEST-io.daytrace.app.DualDeviceSyncInstrumentedTest.xml' | head -n 1)
-          if [ -n "$src" ]; then cp "$src" reports/android-dual-verify.xml; rm -f "$src";
-          else echo "::warning::未找到 verify 阶段仪器测试 XML，汇总关键计数将判失败"; fi
+          # connectedDebugAndroidTest 的 JUnit XML 位置/命名随 AGP 版本
+          # 变化（outputs/androidTest-results/connected/...、
+          # test-results/connected/...，文件名未必 TEST- 前缀），
+          # 按内容定位含双实例类名的 XML，不猜固定路径；取最新一份，
+          # 并删除全部匹配源文件，防下一阶段收集到本阶段旧报告。
+          echo "app/build 下全部 XML:"
+          find app/build -name '*.xml' -print 2>/dev/null | head -n 50 || true
+          mapfile -t candidates < <(grep -rl 'io.daytrace.app.DualDeviceSyncInstrumentedTest' \
+            --include='*.xml' app/build 2>/dev/null || true)
+          if [ "${#candidates[@]}" -gt 0 ]; then
+            src=$(ls -t "${candidates[@]}" | head -n 1)
+            echo "收集 verify 阶段报告: $src"
+            cp "$src" reports/android-dual-verify.xml
+            rm -f "${candidates[@]}"
+          else
+            echo "::error::未找到 verify 阶段仪器测试 XML（app/build 内无含双实例类名的 XML）"
+            exit 1
+          fi
           ls -la reports/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
