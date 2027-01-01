@@ -515,6 +515,29 @@ class TestBackupHardening(ServerTestBase):
             with self.assertRaises(SystemExit):
                 srv.restore_backup(archive, Path(self.tmp.name) / "r-cap2")
 
+    def test_ops_lock_and_restore_when_parent_unwritable(self):
+        # 容器卷挂 /data：父目录不可写时锁与恢复暂存退到 data_dir 内，
+        # 不得 PermissionError（CI 双实例回归）。
+        self.put_absent("changes/a.sync", b"data")
+        archive = Path(self.tmp.name) / "ok2.tar.gz"
+        srv.backup_data_dir(self.data_dir, archive)
+        parent = Path(self.tmp.name) / "ro-parent"
+        target = parent / "data"
+        target.mkdir(parents=True)
+        os.chmod(parent, 0o555)
+        try:
+            self.assertEqual(srv._ops_lock_path(target),
+                             target / ".daytrace-ops.lock")
+            srv.restore_backup(archive, target)
+            self.assertTrue((target / "daytrace.db").is_file())
+            # force 原地恢复：旧数据进 .pre-restore-* 旁路保留。
+            srv.restore_backup(archive, target, force=True)
+            self.assertTrue((target / "daytrace.db").is_file())
+            self.assertTrue(any(p.name.startswith(".pre-restore-")
+                                for p in target.iterdir()))
+        finally:
+            os.chmod(parent, 0o755)
+
     def test_restore_blocked_while_locked(self):
         self.put_absent("changes/a.sync", b"data")
         archive = Path(self.tmp.name) / "ok.tar.gz"

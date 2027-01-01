@@ -1046,8 +1046,30 @@ def _file_lock(lock_path: Path, exclusive: bool, what: str):
             os.close(fd)
 
 
+def _parent_writable(data_dir: Path) -> bool:
+    parent = data_dir.parent
+    if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+        return False
+    # root 的 os.access 恒真；再按模式位判定，避免只读父目录误判可写。
+    try:
+        st = parent.stat()
+    except OSError:
+        return False
+    if st.st_uid == os.geteuid():
+        return bool(st.st_mode & 0o200)
+    if st.st_gid == os.getegid():
+        return bool(st.st_mode & 0o020)
+    return bool(st.st_mode & 0o002)
+
+
 def _ops_lock_path(data_dir: Path) -> Path:
-    return data_dir.parent / f".{data_dir.name}.daytrace-ops.lock"
+    # 优先父目录：恢复原子换入 data_dir 时锁文件不被换掉，互斥不失效。
+    # 但容器数据卷常挂在 /data，父目录 / 对非 root 不可写（CI 双实例
+    # PermissionError: /.data.daytrace-ops.lock）；此时退到 data_dir 内，
+    # 同一部署的所有进程判定一致，锁仍互斥（恢复走原地换入，见下）。
+    if _parent_writable(data_dir):
+        return data_dir.parent / f".{data_dir.name}.daytrace-ops.lock"
+    return data_dir / ".daytrace-ops.lock"
 
 
 # ---------------------------------------------------------------------------
@@ -2745,8 +2767,13 @@ def restore_backup(archive: Path, data_dir: Path, force: bool = False,
         raise SystemExit(f"备份文件不存在或为符号链接: {archive}")
     if cfg is None:
         cfg = Config(data_dir=data_dir)
+    # 父目录不可写（容器卷挂 /data）时暂存与换入都在 data_dir 内原地完成，
+    # 挂载点本身不可 move；父目录可写时保持原原子换入语义。
+    in_place = not _parent_writable(data_dir)
+    if in_place:
+        data_dir.mkdir(parents=True, exist_ok=True)
     with _file_lock(_ops_lock_path(data_dir), exclusive=True, what="恢复"):
-        staging_parent = data_dir.parent
+        staging_parent = data_dir if in_place else data_dir.parent
         staging_parent.mkdir(parents=True, exist_ok=True)
         staging = staging_parent / (".daytrace-restore-"
                                     + secrets.token_hex(8))
@@ -2770,23 +2797,40 @@ def restore_backup(archive: Path, data_dir: Path, force: bool = False,
             # 校验全过后才动目标目录，原子换入。
             existing = data_dir / "daytrace.db"
             aside = None
-            if existing.exists():
-                if not force:
-                    raise SystemExit(
-                        f"目标数据目录已有数据: {data_dir}（确认覆盖请加 "
-                        "--force，旧数据会挪到旁路目录保留）")
-                aside = data_dir.with_name(
-                    data_dir.name + ".pre-restore-"
-                    + datetime.now().strftime("%Y%m%d%H%M%S")
-                    + "-" + secrets.token_hex(4))
-                shutil.move(str(data_dir), str(aside))
-                _log("restore_aside_kept")
-            try:
-                shutil.move(str(staging), str(data_dir))
-            except OSError:
-                if aside is not None and not data_dir.exists():
-                    shutil.move(str(aside), str(data_dir))
-                raise
+            if existing.exists() and not force:
+                raise SystemExit(
+                    f"目标数据目录已有数据: {data_dir}（确认覆盖请加 "
+                    "--force，旧数据会挪到旁路目录保留）")
+            if in_place:
+                if existing.exists():
+                    aside = data_dir / (".pre-restore-"
+                                        + datetime.now().strftime(
+                                            "%Y%m%d%H%M%S")
+                                        + "-" + secrets.token_hex(4))
+                    aside.mkdir(mode=0o700)
+                    for child in list(data_dir.iterdir()):
+                        if child in (staging, aside) or child.name in (
+                                ".daytrace-ops.lock", ".serve.lock"):
+                            continue
+                        shutil.move(str(child), str(aside / child.name))
+                    _log("restore_aside_kept")
+                for child in list(staging.iterdir()):
+                    shutil.move(str(child), str(data_dir / child.name))
+                staging.rmdir()
+            else:
+                if existing.exists():
+                    aside = data_dir.with_name(
+                        data_dir.name + ".pre-restore-"
+                        + datetime.now().strftime("%Y%m%d%H%M%S")
+                        + "-" + secrets.token_hex(4))
+                    shutil.move(str(data_dir), str(aside))
+                    _log("restore_aside_kept")
+                try:
+                    shutil.move(str(staging), str(data_dir))
+                except OSError:
+                    if aside is not None and not data_dir.exists():
+                        shutil.move(str(aside), str(data_dir))
+                    raise
             staging = None  # 已换入，finally 不再清理
             try:
                 os.chmod(data_dir, 0o700)

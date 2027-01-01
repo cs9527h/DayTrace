@@ -242,7 +242,7 @@ class ServerSyncAdapterTest {
             )
             builder.environment()["DAYTRACE_ADMIN_USERNAME"] = "admin"
             builder.environment()["DAYTRACE_ADMIN_PASSWORD"] = ADMIN_PW
-            builder.environment()["DAYTRACE_PBKDF2_ITERATIONS"] = "1000"
+            builder.environment()["DAYTRACE_PBKDF2_ITERATIONS"] = "100000"
             builder.redirectErrorStream(true)
             builder.redirectOutput(
                 File(dataDir, "server.log")
