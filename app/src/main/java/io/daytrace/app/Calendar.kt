@@ -195,6 +195,7 @@ internal class CalendarMonths(val start: YearMonth) {
         }
     }
     val size get() = offsets.last()
+    fun contains(month: YearMonth): Boolean = month in start..end
     fun index(month: YearMonth): Int {
         val i = (month.year - start.year) * 12 + month.monthValue - start.monthValue
         return offsets[i.coerceIn(0, count - 1)]
@@ -377,10 +378,16 @@ internal fun WeekStrip(day: LocalDate, today: LocalDate, choose: (LocalDate) -> 
     }
 }
 
+/**
+ * 选到日历当前范围外（尤其过去年份）时，日历起点挪到那一年年初：
+ * 向上划停在当前月是旅人的节奏，但点年月必须能选任意年份，
+ * 过去的日记不能被当前月锁死、选都选不了。
+ */
+internal fun calendarStartFor(month: YearMonth): YearMonth = YearMonth.of(month.year, 1)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMonth) -> Unit,
-    calendar: CalendarMonths? = null) {
+internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMonth) -> Unit) {
     // Keyed by the month being opened: unkeyed saveable state survives
     // dismissal, so reopening from another month restored the last pick
     // instead of the month on screen. Rotation within one opening still
@@ -403,15 +410,12 @@ internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMo
             AndroidView(factory = { context ->
                 NumberPicker(ContextThemeWrapper(context, wheelStyle)).apply {
                     contentDescription = yearLabel
-                    minValue = calendar?.start?.year ?: 1
-                    maxValue = calendar?.end?.year ?: 9999
+                    // 年份不设下限锁：过去年份必须可选，选中后日历
+                    // 起点随之挪过去（见 calendarStartFor）。
+                    minValue = 1
+                    maxValue = 9999
                     wrapSelectorWheel = false
-                    setOnValueChangedListener { _, _, next ->
-                        year = next
-                        if (calendar != null) month = month.coerceIn(
-                            if (next == calendar.start.year) calendar.start.monthValue else 1,
-                            if (next == calendar.end.year) calendar.end.monthValue else 12)
-                    }
+                    setOnValueChangedListener { _, _, next -> year = next }
                 }
             }, update = { if (it.value != year) it.value = year },
                 modifier = Modifier.width(136.dp).height(174.dp))
@@ -422,13 +426,7 @@ internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMo
                     maxValue = 12
                     setOnValueChangedListener { _, _, next -> month = next }
                 }
-            }, update = {
-                val min = calendar?.start?.takeIf { m -> m.year == year }?.monthValue ?: 1
-                val max = calendar?.end?.takeIf { m -> m.year == year }?.monthValue ?: 12
-                if (it.minValue != min) it.minValue = min
-                if (it.maxValue != max) it.maxValue = max
-                if (it.value != month) it.value = month
-            },
+            }, update = { if (it.value != month) it.value = month },
                 modifier = Modifier.width(100.dp).height(174.dp))
         }
     }

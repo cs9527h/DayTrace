@@ -97,7 +97,9 @@ fun Editor(
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember(session) { FocusRequester() }
     val reducedMotion = rememberReducedMotion()
-    val reveal = remember(session) { Animatable(if (reducedMotion) 1f else 0f) }
+    // 打开不叠入场位移：键盘升起本身就是动效，再加一层 sheet
+    // 平移只会和 imePadding 逐帧打架、显得卡。reveal 只管退出。
+    val reveal = remember(session) { Animatable(1f) }
     var expanded by rememberSaveable(session) { mutableStateOf(false) }
     val expansion = animateFloatAsState(
         if (expanded) 1f else 0f,

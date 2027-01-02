@@ -2,6 +2,8 @@ package io.daytrace.app
 
 import java.time.YearMonth
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CalendarMonthsTest {
@@ -27,5 +29,21 @@ class CalendarMonthsTest {
         val february = CalendarMonths(january.plusMonths(1))
         assertEquals(0, february.index(january))
         assertEquals(january.plusMonths(1), february.monthAt(0))
+    }
+
+    @Test fun pastYearSelectableByRebasingStart() {
+        // 日历停在当前月时去年不在范围内；选中去年后起点挪到
+        // 去年年初，去年每个月都定位得到，不被当前月锁死。
+        val current = CalendarMonths(YearMonth.of(2027, 1))
+        val picked = YearMonth.of(2026, 12)
+        assertFalse(current.contains(picked))
+        assertTrue(current.contains(YearMonth.of(2027, 1)))
+        assertEquals(YearMonth.of(2026, 1), calendarStartFor(picked))
+        val rebased = CalendarMonths(calendarStartFor(picked))
+        assertTrue(rebased.contains(picked))
+        assertTrue(rebased.index(picked) > 0)
+        assertEquals(picked, rebased.monthAt(rebased.index(picked)))
+        // 挪过去后今年仍在范围内，点底栏回今天照样定位得到。
+        assertTrue(rebased.contains(YearMonth.of(2027, 1)))
     }
 }

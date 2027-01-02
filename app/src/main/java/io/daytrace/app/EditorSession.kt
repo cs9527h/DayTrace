@@ -11,6 +11,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Keeps the cursor, pending imports and the single writer alive across rotations. */
@@ -200,12 +202,33 @@ internal class EditorSession(
         completed = Finish.CLOSE
     }
 
+    private var draftJob: Job? = null
+
     /**
-     * Main-thread state machine. Conflate intermediate keystrokes during a database
-     * write. A terminal action waits behind any in-flight draft so a stale write
-     * cannot recreate a draft after save/discard. Store moves I/O off the UI thread.
+     * Main-thread state machine. Typing must feel instant like a plain
+     * notebook: keystrokes only update in-memory state, the draft hits
+     * the database once typing pauses (debounced), never per keystroke.
+     * A terminal action (save/close/discard) flushes immediately and
+     * waits behind any in-flight draft so a stale write cannot recreate
+     * a draft after save/discard. Store moves I/O off the UI thread.
      */
     fun persist() {
+        if (finishing != null || draftFailed) {
+            flushPersist()
+            return
+        }
+        pending = true
+        draftWritten = false
+        draftJob?.cancel()
+        draftJob = scope.launch {
+            delay(DRAFT_DEBOUNCE_MS)
+            if (pending) flushPersist()
+        }
+    }
+
+    private fun flushPersist() {
+        draftJob?.cancel()
+        draftJob = null
         pending = true
         draftWritten = false
         if (writing) return
@@ -266,6 +289,10 @@ internal class EditorSession(
                 writing = false
             }
         }
+    }
+
+    private companion object {
+        const val DRAFT_DEBOUNCE_MS = 450L
     }
 }
 

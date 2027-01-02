@@ -81,8 +81,12 @@ fun Journal(
     val snack = remember { SnackbarHostState() }
     val home = rememberLazyListState()
     val floor = YearMonth.from(today)
-    val months = remember(floor) { CalendarMonths(floor) }
-    val calendar = key(floor) { rememberLazyListState() }
+    // 日历默认从当前月起、向上划不到过去；点顶栏年月选到范围外
+    // （如去年）时起点挪到那一年年初，过去年份可选可看。
+    var calendarStartText by rememberSaveable { mutableStateOf(floor.toString()) }
+    val calendarStart = remember(calendarStartText) { YearMonth.parse(calendarStartText) }
+    val months = remember(calendarStart) { CalendarMonths(calendarStart) }
+    val calendar = key(calendarStart) { rememberLazyListState() }
     // A new search starts at the top. Keep the text field outside the result
     // list's composition so changing a filter never replaces the IME target.
     val subpage = if (page == Section.Search) {
@@ -223,13 +227,20 @@ fun Journal(
         }
         state.animateScrollToItem(target)
     }
-    LaunchedEffect(page, pendingMonth, index != null) {
+    LaunchedEffect(page, pendingMonth, calendarStart, index != null) {
         val target = pendingMonth ?: return@LaunchedEffect
         if (index == null) return@LaunchedEffect
         if (page == Section.Home) {
             timelineMonthTarget(rows, home.firstVisibleItemIndex, target)?.let { returnTo(home, it) }
         } else if (page == Section.Calendar) {
-            returnTo(calendar, months.index(YearMonth.from(target)))
+            val month = YearMonth.from(target)
+            if (!months.contains(month)) {
+                // 选了过去/远未来年份：先把日历起点挪到那一年年初，
+                // 重组后本 effect 以新起点再跑，pendingMonth 不清。
+                calendarStartText = calendarStartFor(month).toString()
+                return@LaunchedEffect
+            }
+            returnTo(calendar, months.index(month))
         }
         pendingMonth = null
         pendingAnimate = false
@@ -259,8 +270,7 @@ fun Journal(
         }
         pendingMonth = selected
     }
-    if (picking) MonthSheet(visibleMonth, { picking = false }, ::jump,
-        months.takeIf { page == Section.Calendar && !dayOpen })
+    if (picking) MonthSheet(visibleMonth, { picking = false }, ::jump)
     val motion = Modifier.pageMotion(Place(page, selected.takeIf { dayOpen }, detail != null), instant = dayOpen && dayFromProfile && detail == null)
     if (detail != null) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).clipToBounds().then(motion)) {
