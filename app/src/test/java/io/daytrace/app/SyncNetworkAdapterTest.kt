@@ -131,6 +131,7 @@ class SyncNetworkAdapterTest {
         URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
     private fun s3Adapter(
+        bucket: String = "testbucket",
         secret: String = "test-secret",
         multipartThresholdBytes: Long = 16L * 1024 * 1024,
         partSizeBytes: Long = 8L * 1024 * 1024
@@ -157,12 +158,13 @@ class SyncNetworkAdapterTest {
 
     private fun davAdapter(
         password: String = "test-app-password",
-        prefix: String = "daytrace"
+        prefix: String = "daytrace",
+        basePath: String = "/dav"
     ): WebDavSyncAdapter {
         assumeReachable()
         return WebDavSyncAdapter(
             WebDavConfig(
-                baseUrl = "http://127.0.0.1:$port/dav",
+                baseUrl = "http://127.0.0.1:$port$basePath",
                 username = "test-user",
                 password = password,
                 prefix = prefix,
