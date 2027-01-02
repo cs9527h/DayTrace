@@ -108,12 +108,12 @@ internal fun rememberReducedMotion(): Boolean {
 }
 
 @Composable
-internal fun Modifier.pageMotion(place: Place): Modifier {
+internal fun Modifier.pageMotion(place: Place, instant: Boolean = false): Modifier {
     val history = remember { History(place) }
     val reduced = rememberReducedMotion()
     // 单页绘制：旧页不保留、不透叠；动画只作用于新页自身，
     // 新页带不透明底滑入+淡入，返回反向，无文字残影。
-    val spec = if (reduced) Arrival.Still else arrival(history.last, place)
+    val spec = if (reduced || instant) Arrival.Still else arrival(history.last, place)
     // 位移与透明度是跨页面复用的同一组 Animatable：快速连切时
     // 从当前值继续收尾，不新建动画、不跳回起点，方向翻转也不甩影。
     val offset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }

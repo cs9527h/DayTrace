@@ -8,6 +8,10 @@ import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -717,18 +721,15 @@ private fun StampWallPage(
                 }
             }
         } else {
-            // 月份导航 + 折叠：默认只展开最近一个月，一整年也
-            // 不用划到底；点月份直达，点标题展开/收起该月。
-            var expanded by remember(year, months) {
-                mutableStateOf(setOfNotNull(months.firstOrNull()?.first))
-            }
+            // 操作做简单：月份全部展开直接往下看，顶部月份只负责
+            // 点一下跳过去，不再有展开/收起两套状态要猜。
             val listState = rememberLazyListState()
             val scope = rememberCoroutineScope()
             fun headingIndex(target: YearMonth): Int {
                 var index = 0
                 for ((month, days) in months) {
                     if (month == target) return index
-                    index += 1 + if (month in expanded) (days.size + 4) / 5 else 0
+                    index += 1 + (days.size + 4) / 5
                 }
                 return index
             }
@@ -740,7 +741,7 @@ private fun StampWallPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     months.forEach { (month, days) ->
-                        val selected = month in expanded
+                        val selected = false
                         Text(
                             tr("${month.monthValue}月 · ${days.size}",
                                 "${month.monthValue}月 · ${days.size}",
@@ -760,7 +761,6 @@ private fun StampWallPage(
                                     RoundedCornerShape(50)
                                 )
                                 .clickable(role = Role.Button) {
-                                    expanded = expanded + month
                                     scope.launch {
                                         listState.animateScrollToItem(
                                             headingIndex(month)
@@ -782,15 +782,9 @@ private fun StampWallPage(
             ) {
                 months.forEach { (month, days) ->
                     item("wall-head-$month") {
-                        StampWallMonthHeading(month, days.size, month in expanded) {
-                            expanded = if (month in expanded) {
-                                expanded - month
-                            } else {
-                                expanded + month
-                            }
-                        }
+                        StampWallMonthHeading(month, days.size)
                     }
-                    if (month in expanded) {
+                    run {
                         items(days.chunked(5), key = { row -> "wall-$month-${row.first()}" }) { row ->
                             Row(
                                 Modifier.fillMaxWidth().padding(bottom = 14.dp),
@@ -816,16 +810,12 @@ private fun StampWallPage(
 }
 
 @Composable
-private fun StampWallMonthHeading(
-    month: YearMonth, days: Int, expanded: Boolean, toggle: () -> Unit
-) {
+private fun StampWallMonthHeading(month: YearMonth, days: Int) {
     val colors = MaterialTheme.colorScheme
     val cn = arrayOf("一月", "二月", "三月", "四月", "五月", "六月",
         "七月", "八月", "九月", "十月", "十一月", "十二月")
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClick = toggle)
-            .padding(top = 16.dp, bottom = 14.dp)
+        Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 14.dp)
     ) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
@@ -839,13 +829,6 @@ private fun StampWallMonthHeading(
                 tr("$days 天", "$days 天", "$days days"),
                 Modifier.weight(1f).padding(bottom = 3.dp),
                 style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant
-            )
-            Ink(
-                Glyph.Arrow,
-                modifier = Modifier.size(18.dp).graphicsLayer {
-                    rotationZ = if (expanded) 0f else -90f
-                },
                 color = colors.onSurfaceVariant
             )
         }
@@ -865,9 +848,15 @@ private fun StampWallCell(
     val label = tr("查看${day.monthValue}月${day.dayOfMonth}日日记",
         "檢視${day.monthValue}月${day.dayOfMonth}日日記",
         "Open ${day.monthValue}/${day.dayOfMonth}")
+    val press = remember { MutableInteractionSource() }
+    val down by press.collectIsPressedAsState()
+    val amount by animateFloatAsState(if (down) .94f else 1f,
+        tween(Motion.Press, easing = Motion.Ease), label = "stamp press")
     Column(
-        modifier.clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+        modifier.graphicsLayer { scaleX = amount; scaleY = amount }
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(interactionSource = press, indication = null,
+                role = Role.Button, onClickLabel = label, onClick = onClick)
             .semantics { contentDescription = label }
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally

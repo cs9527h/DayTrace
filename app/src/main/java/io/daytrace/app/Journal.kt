@@ -89,6 +89,10 @@ fun Journal(
         key(page, search, tag, from, to) { rememberLazyListState() }
     } else key(page) { rememberLazyListState() }
     var pendingMonth by remember { mutableStateOf<LocalDate?>(null) }
+    var pendingAnimate by remember { mutableStateOf(false) }
+    // 从邮票墙点入单日：覆盖页退出本身就是转场，单日页不再叠一层滑入；
+    // 返回也回到邮票墙，不把人扔回日历。
+    var dayFromProfile by rememberSaveable { mutableStateOf(false) }
     var dayOpen by rememberSaveable { mutableStateOf(false) }
     val dayState = key(selected) { rememberLazyListState() }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -107,16 +111,19 @@ fun Journal(
     fun back() {
         when {
             detail != null -> detailId = null
-            dayOpen -> dayOpen = false
+            dayOpen -> {
+                dayOpen = false
+                if (dayFromProfile) { dayFromProfile = false; onProfile() }
+            }
             else -> page = returnTo
         }
     }
-    fun openDay(day: LocalDate) { selected = day; marked = day; dayOpen = true }
+    fun openDay(day: LocalDate) { dayFromProfile = false; selected = day; marked = day; dayOpen = true }
     // 邮票墙跳当天：个人页关闭后在此打开单日页，只消费一次。
     LaunchedEffect(pendingDay) {
         if (pendingDay != null) {
             detailId = null
-            openDay(pendingDay)
+            selected = pendingDay; marked = pendingDay; dayFromProfile = true; dayOpen = true
             onPendingDayConsumed()
         }
     }
@@ -204,15 +211,28 @@ fun Journal(
     // Leave the index alive to locate a newly saved entry, but dispose all page content.
     if (!visible || (main && index == null)) return
     // Wait for the new tab to own its scroll state before changing position.
+    // 滑远后点底栏同页签：平滑滚回原位。距离太远时先跳到近处
+    // 再滑完最后一段，既看得见滑动、又不慢慢爬几百行。
+    suspend fun returnTo(state: LazyListState, target: Int) {
+        val distance = target - state.firstVisibleItemIndex
+        if (!pendingAnimate || kotlin.math.abs(distance) <= 1) {
+            state.scrollToItem(target); return
+        }
+        if (kotlin.math.abs(distance) > 24) {
+            state.scrollToItem(target - if (distance > 0) 18 else -18)
+        }
+        state.animateScrollToItem(target)
+    }
     LaunchedEffect(page, pendingMonth, index != null) {
         val target = pendingMonth ?: return@LaunchedEffect
         if (index == null) return@LaunchedEffect
         if (page == Section.Home) {
-            timelineMonthTarget(rows, home.firstVisibleItemIndex, target)?.let { home.scrollToItem(it) }
+            timelineMonthTarget(rows, home.firstVisibleItemIndex, target)?.let { returnTo(home, it) }
         } else if (page == Section.Calendar) {
-            calendar.scrollToItem(months.index(YearMonth.from(target)))
+            returnTo(calendar, months.index(YearMonth.from(target)))
         }
         pendingMonth = null
+        pendingAnimate = false
     }
     val visibleMonth by remember(page, home, calendar, rows, selected, today, dayOpen) {
         derivedStateOf {
@@ -241,7 +261,7 @@ fun Journal(
     }
     if (picking) MonthSheet(visibleMonth, { picking = false }, ::jump,
         months.takeIf { page == Section.Calendar && !dayOpen })
-    val motion = Modifier.pageMotion(Place(page, selected.takeIf { dayOpen }, detail != null))
+    val motion = Modifier.pageMotion(Place(page, selected.takeIf { dayOpen }, detail != null), instant = dayOpen && dayFromProfile && detail == null)
     if (detail != null) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).clipToBounds().then(motion)) {
             DetailPage(detail, store, { back() }, { onEdit(detail) },
@@ -286,7 +306,6 @@ fun Journal(
                 } else if (main) {
                     Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        DayStamp(Modifier.size(34.dp).padding(start = 4.dp))
                         Box(Modifier.weight(1f)) {
                             MonthMasthead(visibleMonth, state, page == Section.Home) { picking = true }
                         }
@@ -318,8 +337,13 @@ fun Journal(
         bottomBar = {
             if (main && !dayOpen) JournalNav(page == Section.Calendar) { tab ->
                 when {
-                    page == tab && tab == Section.Calendar -> pendingMonth = today
-                    page == tab -> state.requestScrollToItem(0)
+                    page == tab && tab == Section.Calendar -> {
+                        pendingAnimate = true; pendingMonth = today
+                    }
+                    page == tab -> scope.launch {
+                        if (state.firstVisibleItemIndex > 24) state.scrollToItem(18)
+                        state.animateScrollToItem(0)
+                    }
                     tab == Section.Calendar -> {
                         if (YearMonth.from(selected) != visibleMonth) selected = visibleMonth.atDay(1)
                         pendingMonth = visibleMonth.atDay(1)

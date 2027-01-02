@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -146,7 +147,7 @@ internal fun JournalNav(calendar: Boolean, choose: (Section) -> Unit) {
         drawPath(top, colors.surface)
     }, contentAlignment = Alignment.TopCenter) {
         Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().windowInsetsPadding(insets.only(
-            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).height(68.dp),
+            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).height(72.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) { TabSymbol(true, calendar, tr("日历", "月曆", "Calendar")) { choose(Section.Calendar) } }
             Spacer(Modifier.weight(1f))
@@ -162,8 +163,11 @@ private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose:
         tween(Motion.State, easing = Motion.Ease), label = "tab ink")
     val selected by animateFloatAsState(if (active) 1f else 0f, tween(Motion.State, easing = Motion.Ease),
         label = "tab position")
-    Box(Modifier.size(56.dp).clip(CircleShape).selectable(active, role = Role.Tab, onClick = choose)
-        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+    Column(Modifier.width(64.dp).height(64.dp).clip(RoundedCornerShape(18.dp))
+        .selectable(active, role = Role.Tab, onClick = choose)
+        .semantics { contentDescription = label },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center) {
         Canvas(Modifier.size(25.dp).graphicsLayer {
             scaleX = .97f + .03f * selected
             scaleY = scaleX
@@ -192,6 +196,7 @@ private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose:
                 }
             }
         }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = ink, maxLines = 1)
     }
 }
 
