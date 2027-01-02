@@ -99,8 +99,10 @@ internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boo
         val centerX = ((free.maxWidth - groupWidth) / 2).coerceAtLeast(leftX)
         val x = (leftX + (centerX - leftX) * c).roundToInt()
         // 滚动收缩时标题实际位置上移（容器高度不变，不晃列表），
-        // 点击区域随标题一起走，与旅人顶栏收缩一致。
-        val lift = (inset * c).roundToInt()
+        // 点击区域随标题一起走，与旅人顶栏收缩一致。缩放以中心为
+        // 原点会把视觉顶边向下推 title.height*(1-scale)/2，上移量
+        // 必须先补偿这段，否则字号放大时标题顶边不升反降。
+        val lift = (title.height * (1f - scale) / 2f + 5.dp.roundToPx() * c).roundToInt()
         layout(free.maxWidth, 52.dp.roundToPx()) {
             title.placeRelativeWithLayer(x, (52.dp.roundToPx() - title.height) / 2 - lift) {
                 scaleX = scale
