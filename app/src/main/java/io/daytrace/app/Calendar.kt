@@ -219,7 +219,7 @@ internal fun WeekdayRow() {
         0f to colors.surface, .72f to colors.surface,
         1f to colors.surface.copy(alpha = 0f)))) {
     Row(Modifier.fillMaxWidth()
-        .padding(horizontal = 13.dp, top = 7.dp, bottom = 2.dp)) {
+        .padding(start = 13.dp, end = 13.dp, top = 7.dp, bottom = 2.dp)) {
         repeat(7) { n ->
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 val name = DayOfWeek.of(if (n == 0) 7 else n).getDisplayName(TextStyle.SHORT, locale)
