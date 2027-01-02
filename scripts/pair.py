@@ -36,7 +36,10 @@ def step(phone, stage):
                  app+'.test/androidx.test.runner.AndroidJUnitRunner').decode()
     if 'OK (1 test)' not in result:
         # Never upload arbitrary app logs or exception text containing credentials.
-        print(phone, stage, re.findall(r'[\w.]+(?:Exception|Error)\b|[A-Za-z]+\.kt:\d+',result)[:24], flush=True)
+        diag = re.findall(r'[\w.]+(?:Exception|Error)\b|[A-Za-z]+\.kt:\d+',result)[:24]
+        print(phone, stage, diag, flush=True)
+        # 注解只含阶段与异常类/行号（已脱敏），方便定位失败阶段。
+        print(f"::error title=pair {phone} {stage}::{' '.join(diag)}", flush=True)
         raise RuntimeError("Paired test failed")
     proof = adb(phone,'exec-out','run-as',app,'cat','files/proof').decode()
     assert re.fullmatch('[0-9a-f]{64}( [0-9a-f]{64}){2}',proof)

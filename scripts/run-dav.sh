@@ -32,6 +32,7 @@ for port in 5554 5556; do
     grep -E '^api=(26|36) .* writer=false$' "paired-evidence/dav-$port.txt"
   else
     grep -E '(Exception|Error|RealStorageTest.kt:)' "$fixture/result" | head -12 || :
+    echo "::error title=pair dav $port::$(grep -oE '[A-Za-z.]+(Exception|Error)|RealStorageTest.kt:[0-9]+' "$fixture/result" | head -12 | tr '\n' ' ')" 
     failed=1
   fi
   "${device[@]}" reverse --remove tcp:18789
