@@ -10,13 +10,12 @@ cleanup() {
   rm -rf -- "$fixture"
 }
 trap cleanup EXIT
-mkdir -p paired-evidence "$fixture/root"
-chmod 777 "$fixture/root"
+mkdir -p paired-evidence
 openssl rand -hex 32 >"$fixture/pass"
 printf 'android:%s\n' "$(openssl passwd -apr1 -stdin <"$fixture/pass")" >"$fixture/htpasswd"
 chmod 644 "$fixture/htpasswd"
 docker run -d --name "$container" -p 127.0.0.1:18789:80 \
-  -v "$fixture/root:/usr/local/apache2/htdocs" \
+  --tmpfs /usr/local/apache2/htdocs:rw,mode=0777 \
   -v "$PWD/tools/ci-webdav-httpd.conf:/usr/local/apache2/conf/httpd.conf:ro" \
   -v "$fixture/htpasswd:/usr/local/apache2/conf/daytrace-dav.htpasswd:ro" \
   httpd:2.4.62

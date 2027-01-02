@@ -52,9 +52,16 @@ def equal(one, two):
 def snap(phone,label):
     adb(phone,'shell','am','start','-W','-n',app+'/io.daytrace.app.MainActivity')
     time.sleep(2)
-    data=adb(phone,'exec-out','screencap','-p')
-    assert data.startswith(b'\x89PNG')
-    (out/(phone+'-'+label+'.png')).write_bytes(data)
+    # Keep shell diagnostics out of the PNG stream on old emulators.
+    remote = '/data/local/tmp/daytrace-' + label + '.png'
+    image = out / (phone + '-' + label + '.png')
+    try:
+        adb(phone, 'shell', 'screencap', '-p', remote)
+        adb(phone, 'pull', remote, str(image))
+        data = image.read_bytes()
+        assert data.startswith(b'\x89PNG\r\n\x1a\n') and data.endswith(b'IEND\xaeB`\x82'), 'Invalid display capture'
+    finally:
+        adb(phone, 'shell', 'rm', '-f', remote)
     adb(phone,'shell','am','force-stop',app)
 
 a,b='5554','5556'
