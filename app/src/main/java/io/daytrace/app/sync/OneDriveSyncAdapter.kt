@@ -1177,6 +1177,18 @@ class OneDriveSyncAdapter internal constructor(
      * 且未覆盖），其他失败分类抛异常。小对象简单上传带
      * conflictBehavior=fail；大对象上传会话带 conflictBehavior=fail。
      */
+    /** 按扩展名给 MIME，OneDrive 预览照片/.md 不靠猜。 */
+    private fun contentTypeFor(key: String): String =
+        when (key.substringAfterLast('.', "").lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            "heic" -> "image/heic"
+            "md" -> "text/markdown; charset=utf-8"
+            else -> "application/octet-stream"
+        }
+
     private fun createObjectRaw(key: String, bytes: ByteArray, upload: okhttp3.RequestBody? = null): Int =
         withHeal("OneDrive PUT(create)") {
             val parentId = ensureParentDirs(key)
@@ -1190,7 +1202,7 @@ class OneDriveSyncAdapter internal constructor(
                 )
                 val result = executeGraph(
                     "OneDrive PUT(create)", "PUT", url,
-                    mapOf("Content-Type" to "application/octet-stream"), bytes, upload = upload
+                    mapOf("Content-Type" to contentTypeFor(key)), bytes, upload = upload
                 )
                 invalidateChildren(parentId)
                 when {
@@ -1230,7 +1242,7 @@ class OneDriveSyncAdapter internal constructor(
                     "OneDrive PUT(update)", "PUT",
                     URL("$GRAPH_ITEMS/${percentEncode(id)}/content"),
                     mapOf(
-                        "Content-Type" to "application/octet-stream",
+                        "Content-Type" to contentTypeFor(key),
                         "If-Match" to quotedEtag(serverEtag)
                     ),
                     bytes

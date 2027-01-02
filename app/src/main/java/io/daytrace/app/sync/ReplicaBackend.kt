@@ -34,7 +34,9 @@ data class ReplicaState(
     val pendingObjectDeletions: Set<String> = emptySet(),
     val collectedTombstones: Map<String, VersionedRecord> = emptyMap(),
     val pullCursorGeneration: Long = 0L,
-    val pullCursorSeq: Long = 0L
+    val pullCursorSeq: Long = 0L,
+    /** 可读命名迁移标记："<spaceId>:<indexGeneration>"，命中时同步不再 list 旧文件。 */
+    val readableMigrationMark: String? = null
 ) {
     init {
         require(deviceId.isNotBlank()) { "deviceId 不得为空" }
@@ -171,6 +173,7 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
         if (state.pullCursorGeneration > 0L) {
             lines += "pullCursor=${state.pullCursorGeneration};${state.pullCursorSeq}"
         }
+        state.readableMigrationMark?.let { lines += "readableMigration=${b64(it)}" }
         val body = lines.joinToString("\n")
         val text = body + "\nsha256=" + sha256Hex(body) + "\n"
         atomicWriteFile(File(directory, STATE_FILE), text.toByteArray(StandardCharsets.UTF_8))
@@ -356,6 +359,7 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
         val loadedCollected = sortedMapOf<String, VersionedRecord>()
         var loadedPullCursorGeneration = 0L
         var loadedPullCursorSeq = 0L
+        var loadedReadableMigrationMark: String? = null
 
         for (line in lines.subList(1, lines.size - 1)) {
             val sep = line.indexOf('=')
@@ -453,6 +457,7 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
                     loadedPullCursorGeneration = parts[0].toLong()
                     loadedPullCursorSeq = parts[1].toLong()
                 }
+                "readableMigration" -> loadedReadableMigrationMark = unb64(value)
                 else -> throw SyncException.Integrity("本地同步状态含未知字段: $key")
             }
         }
@@ -489,7 +494,8 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
             pendingObjectDeletions = loadedPendingDeletions,
             collectedTombstones = loadedCollected,
             pullCursorGeneration = loadedPullCursorGeneration,
-            pullCursorSeq = loadedPullCursorSeq
+            pullCursorSeq = loadedPullCursorSeq,
+            readableMigrationMark = loadedReadableMigrationMark
         )
     }
 

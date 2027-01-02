@@ -250,30 +250,35 @@ internal object SyncRunner {
     ) {
         val hash = store.photoHash(photoId)
             ?: throw IOException("照片登记缺失，无法下载原图")
-        val key = SyncEngine.blobKey(hash)
         val target = store.file(photoId)
         target.parentFile!!.mkdirs()
         val tmp = File(target.parentFile, ".tmp-$photoId")
         try {
             val streaming = adapter as? StreamingSyncAdapter
-            val actual = if (streaming != null) {
-                val input = streaming.openStream(key)
-                    ?: throw SyncException.Transient("网盘里找不到这张原图")
-                input.use { it.writeLimited(tmp, PHOTO_LIMIT) }
-            } else {
-                val stored = adapter.get(key)
-                    ?: throw SyncException.Transient("网盘里找不到这张原图")
-                if (stored.bytes.size.toLong() !in 1..PHOTO_LIMIT) {
-                    throw SyncException.Integrity("网盘原图大小非法")
-                }
-                tmp.outputStream().use { out ->
-                    out.write(stored.bytes)
-                    out.fd.sync()
-                }
-                stored.bytes.let {
+            // 带扩展名新键优先，旧无后缀键兜底（迁移未完成时）；
+            // 候选不存在才试下一个，内容哈希校验不符直接报错。
+            var actual: String? = null
+            for (key in SyncEngine.plainBlobCandidateKeys(hash)) {
+                actual = if (streaming != null) {
+                    val input = streaming.openStream(key) ?: continue
+                    input.use { it.writeLimited(tmp, PHOTO_LIMIT) }
+                } else {
+                    val stored = adapter.get(key) ?: continue
+                    if (stored.bytes.size.toLong() !in 1..PHOTO_LIMIT) {
+                        throw SyncException.Integrity("网盘原图大小非法")
+                    }
+                    tmp.outputStream().use { out ->
+                        out.write(stored.bytes)
+                        out.fd.sync()
+                    }
                     java.security.MessageDigest.getInstance("SHA-256")
-                        .digest(it).joinToString("") { b -> "%02x".format(b) }
+                        .digest(stored.bytes)
+                        .joinToString("") { b -> "%02x".format(b) }
                 }
+                break
+            }
+            if (actual == null) {
+                throw SyncException.Transient("网盘里找不到这张原图")
             }
             if (actual != hash) {
                 throw SyncException.Integrity("下载的原图校验不符，已丢弃")

@@ -486,8 +486,13 @@ class S3SyncAdapter(
             listVisible = list(".daytrace-probe/").any { it.key == probeKey }
         } finally {
             if (owned) {
-                val deletion = execute("S3 DELETE(probe)", "DELETE", remoteKey)
-                if (deletion.status != 404) ensureSuccess("S3 DELETE(probe)", deletion)
+                // 清理失败不掩盖探针主错误/结果，残留探针对象无害。
+                runCatching {
+                    val deletion = execute("S3 DELETE(probe)", "DELETE", remoteKey)
+                    if (deletion.status != 404) {
+                        ensureSuccess("S3 DELETE(probe)", deletion)
+                    }
+                }
             }
         }
         capabilities = capabilities.copy(
@@ -586,7 +591,13 @@ class S3SyncAdapter(
             )
             val result = execute(
                 "S3 PUT", "PUT", remoteKey, headers = headers, body = bytes,
-                extraRetryable = setOf(409)
+                // 带条件头时 409 是条件冲突（等价 412），直接返回
+                // 上层判定，不退避重试白等；无条件写才重试 409。
+                extraRetryable = if (conditionalHeaders.isEmpty()) {
+                    setOf(409)
+                } else {
+                    emptySet()
+                }
             )
             if (result.status == STATUS_PRECONDITION_FAILED) return result.status
             // 部分兼容服务（缤纷云等）条件冲突回 409 而非 412。
@@ -625,8 +636,11 @@ class S3SyncAdapter(
                 }
             }
         } finally {
-            val result = execute("S3 DELETE(probe)", "DELETE", remote)
-            if (result.status != 404) ensureSuccess("S3 DELETE(probe)", result)
+            // 清理失败不掩盖分片条件验证的主错误。
+            runCatching {
+                val result = execute("S3 DELETE(probe)", "DELETE", remote)
+                if (result.status != 404) ensureSuccess("S3 DELETE(probe)", result)
+            }
         }
         completionVerified = true
     }
@@ -682,7 +696,12 @@ class S3SyncAdapter(
                 query = mapOf("uploadId" to uploadId),
                 headers = conditionalHeaders + ("Content-Type" to "application/xml"),
                 body = completeBody,
-                extraRetryable = setOf(409)
+                // 同 putObjectRaw：条件冲突 409 直接按 412 语义返回。
+                extraRetryable = if (conditionalHeaders.isEmpty()) {
+                    setOf(409)
+                } else {
+                    emptySet()
+                }
             )
             if (complete.status == STATUS_PRECONDITION_FAILED ||
                 isConditionalConflict(complete, conditionalHeaders)

@@ -345,6 +345,30 @@ fun sha256Hex(text: String): String = sha256Hex(text.toByteArray(StandardCharset
 fun isSha256Hex(value: String): Boolean =
     value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
 
+/** 明文照片对象可用的扩展名（按魔数嗅探结果，网盘可直接预览）。 */
+val PHOTO_EXTENSIONS: List<String> = listOf("jpg", "png", "gif", "webp", "heic")
+
+/**
+ * 按文件头魔数嗅探照片扩展名（不带点）：JPEG/PNG/GIF/WebP/HEIC，
+ * 认不出回退 jpg。只需前 12 字节，流式上传可只读文件头。
+ */
+fun sniffPhotoExtension(head: ByteArray): String {
+    fun u(i: Int): Int = if (i < head.size) head[i].toInt() and 0xFF else -1
+    fun ascii(from: Int, text: String): Boolean =
+        head.size >= from + text.length &&
+            text.indices.all { head[from + it] == text[it].code.toByte() }
+    return when {
+        u(0) == 0xFF && u(1) == 0xD8 && u(2) == 0xFF -> "jpg"
+        u(0) == 0x89 && ascii(1, "PNG") && u(4) == 0x0D && u(5) == 0x0A &&
+            u(6) == 0x1A && u(7) == 0x0A -> "png"
+        ascii(0, "GIF87a") || ascii(0, "GIF89a") -> "gif"
+        ascii(0, "RIFF") && ascii(8, "WEBP") -> "webp"
+        ascii(4, "ftyp") && listOf("heic", "heix", "hevc", "hevx", "mif1", "mif2", "msf1")
+            .any { ascii(8, it) } -> "heic"
+        else -> "jpg"
+    }
+}
+
 /**
  * 确定性文本序列化：每行 key=value，字符串字段一律 Base64（标准字母表、带填充），
  * 集合字段按固定顺序展开，末行附全文 SHA-256 校验行。同一对象永远编码出同一字节串，
@@ -374,9 +398,59 @@ object SyncCodec {
         return withChecksum(lines)
     }
 
-    /** 解码一条变更；校验行不符或字段非法时抛 [SyncException.Integrity]。 */
+    /**
+     * 编码为网盘可直接预览的 Markdown（明文模式 changes/<id>.md）：
+     * 日记为日期标题 + 正文 + 照片相对链接，非日记/墓碑只有注释。
+     * 权威内容仍是 HTML 注释内嵌的原 codec 文本（自带校验和），
+     * 可见部分只是给人看的副本，解码不依赖它、改它不影响数据。
+     * [photoObjectIds] 为照片哈希 -> 远端对象名（含扩展名），
+     * 缺失时按 <hash>.jpg 链接（仅影响预览链接，不影响解码）。
+     */
+    fun encodeChangeMarkdown(
+        change: SyncChange,
+        photoObjectIds: Map<String, String> = emptyMap()
+    ): String {
+        val codec = encodeChange(change)
+        val payload = change.payload as? EntryPayload
+            ?: return "<!-- daytrace-sync\n$codec\n-->\n"
+        val date = try {
+            java.time.Instant.ofEpochMilli(payload.epochMilli)
+                .atZone(java.time.ZoneId.of(payload.zoneId)).toLocalDate()
+        } catch (_: Exception) {
+            java.time.Instant.ofEpochMilli(payload.epochMilli)
+                .atZone(java.time.ZoneOffset.UTC).toLocalDate()
+        }
+        val body = StringBuilder()
+        body.append("# ").append(date).append(" 日记\n\n")
+        if (payload.text.isNotEmpty()) body.append(payload.text).append("\n")
+        payload.photoHashes.forEach { hash ->
+            val objectId = photoObjectIds[hash] ?: "$hash.jpg"
+            body.append("\n![照片](../blobs/").append(objectId).append(")\n")
+        }
+        body.append("\n<!-- daytrace-sync\n").append(codec).append("\n-->\n")
+        return body.toString()
+    }
+
+    /**
+     * 取出 Markdown 变更中内嵌的原 codec 文本；纯 codec 文本原样
+     * 返回；两者都不是返回 null。取最后一个标记：正文里出现同名
+     * 注释也不会盖掉文件末尾的权威副本。
+     */
+    fun embeddedChangeCodec(text: String): String? {
+        val trimmed = text.trimEnd('\n', '\r')
+        if (trimmed.startsWith(CHANGE_HEADER)) return trimmed
+        val marker = "<!-- daytrace-sync\n"
+        val start = trimmed.lastIndexOf(marker)
+        if (start < 0 || !trimmed.endsWith("\n-->")) return null
+        val codec = trimmed.substring(start + marker.length, trimmed.length - 4)
+        return codec.takeIf { it.startsWith(CHANGE_HEADER) }
+    }
+
+    /** 解码一条变更（原 codec 文本与 Markdown 包装都认）；校验不符抛 [SyncException.Integrity]。 */
     fun decodeChange(text: String): SyncChange {
-        val fields = parseChecked(text, CHANGE_HEADER)
+        val codec = embeddedChangeCodec(text)
+            ?: throw SyncException.Integrity("变更对象格式非法")
+        val fields = parseChecked(codec, CHANGE_HEADER)
         return try {
             SyncChange(
                 changeId = unb64(fields.required("changeId")),

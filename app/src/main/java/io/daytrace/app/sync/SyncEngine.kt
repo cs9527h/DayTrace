@@ -102,7 +102,7 @@ class SyncEngine(
     private val indexPageSize: Int = 128,
     previousDataKey: ByteArray? = null,
     private val keyEpoch: Long = 1L,
-    private val parallelism: Int = 4,
+    private val parallelism: Int = 6,
     /**
      * 仅预览照片（0.2.8）：拉取时只下载缩略图预览、原图留在网盘，
      * 点开再按需下载；本地不占原图空间。只在明文模式生效——加密
@@ -163,10 +163,14 @@ class SyncEngine(
     }
 
     /** 有界并发执行独立对象传输，结果保持输入顺序。 */
-    private fun <T, R> parallelMap(items: List<T>, block: (T) -> R): List<R> {
-        if (items.size <= 1 || parallelism <= 1) return items.map(block)
+    private fun <T, R> parallelMap(
+        items: List<T>,
+        limit: Int = parallelism,
+        block: (T) -> R
+    ): List<R> {
+        if (items.size <= 1 || limit <= 1) return items.map(block)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(
-            minOf(parallelism, items.size)
+            minOf(limit, items.size)
         )
         try {
             val futures = items.map { item ->
@@ -220,6 +224,7 @@ class SyncEngine(
                     writeDeviceAck(adapter, spaceId, counters.lastIndexGeneration)
                 }
             }
+            if (counters.failures == 0) migrateReadableNames(adapter, counters)
         } catch (e: Exception) {
             counters.recordFailure(e as? SyncException ?: SyncException.Permanent("同步中断", e))
         }
@@ -244,6 +249,7 @@ class SyncEngine(
                     writeDeviceAck(adapter, spaceId, counters.lastIndexGeneration)
                 }
             }
+            if (counters.failures == 0) migrateReadableNames(adapter, counters)
         } catch (e: Exception) {
             counters.recordFailure(e as? SyncException ?: SyncException.Permanent("推送中断", e))
         }
@@ -658,6 +664,49 @@ class SyncEngine(
         return BLOB_PREFIX + SyncCrypto.blobObjectId(dataKey, spaceId, plaintextHash)
     }
 
+    /**
+     * 是否走网盘可读命名（0.2.12）：真明文（无数据密钥、无变换钩子）
+     * 时照片带扩展名、日记为 .md，网盘里可直接预览。加密模式与
+     * 钩子模式键名/格式不变（AAD 绑键名，不能动）。
+     */
+    private val readablePlain: Boolean
+        get() = dataKeyCopy == null && transform === IDENTITY &&
+            inverseTransform === IDENTITY
+
+    /** 本模式下新变更对象的键：明文 .md，其余 .sync。 */
+    private fun newChangeKey(changeId: String): String =
+        if (readablePlain) markdownChangeKey(changeId) else changeKey(changeId)
+
+    /**
+     * 读变更对象并返回 (实际键, 对象)：明文先 .md 后旧 .sync
+     * （迁移未完成/旧设备新写都能读），其余只读 .sync。
+     */
+    private fun getChangeObject(
+        adapter: SyncAdapter,
+        changeId: String
+    ): Pair<String, StoredObject>? {
+        if (readablePlain) {
+            adapter.get(markdownChangeKey(changeId))?.let {
+                return markdownChangeKey(changeId) to it
+            }
+        }
+        return adapter.get(changeKey(changeId))?.let { changeKey(changeId) to it }
+    }
+
+    /**
+     * 变更对象与索引登记摘要是否相符。迁移后的 .md 内容与旧
+     * .sync 不同、索引摘要仍是旧对象摘要：内嵌 codec 文本的
+     * 摘要等于登记摘要即等价（codec 自带校验和，完整性不降）。
+     */
+    private fun changeDigestMatches(bytes: ByteArray, expectedDigest: String): Boolean {
+        if (sha256Hex(bytes) == expectedDigest) return true
+        if (!readablePlain) return false
+        val codec = SyncCodec.embeddedChangeCodec(
+            String(bytes, StandardCharsets.UTF_8)
+        ) ?: return false
+        return sha256Hex(codec) == expectedDigest
+    }
+
     // ---- 推送 ----
 
     /**
@@ -776,7 +825,9 @@ class SyncEngine(
                     }
                 }
                 replica.clearPrepared(
-                    preparedEntries.map { changeKey(it.changeId) } +
+                    preparedEntries.flatMap {
+                        listOf(changeKey(it.changeId), markdownChangeKey(it.changeId))
+                    } +
                         preparedEntries.flatMap { entry ->
                             entry.blobs.map { BLOB_PREFIX + it.objectId }
                         }
@@ -833,16 +884,16 @@ class SyncEngine(
         for (change in replica.pendingChanges()) {
             val entry = entryById[change.changeId] ?: continue
             try {
-                val stored = adapter.get(changeKey(change.changeId))
+                val (storedKey, stored) = getChangeObject(adapter, change.changeId)
                     ?: throw SyncException.Integrity(
                         "索引引用了不存在的变更对象: ${change.changeId}"
                     )
-                if (sha256Hex(stored.bytes) != entry.objectDigest) {
+                if (!changeDigestMatches(stored.bytes, entry.objectDigest)) {
                     throw SyncException.Integrity(
                         "变更对象摘要与索引不一致，已隔离: ${change.changeId}"
                     )
                 }
-                verifyChangeObject(stored.bytes, change)
+                verifyChangeObject(storedKey, stored.bytes, change)
                 replica.recordRemoteDigest(change.changeId, entry.objectDigest)
                 replica.markPushed(listOf(change.changeId))
                 counters.pushed++
@@ -867,8 +918,17 @@ class SyncEngine(
         counters: Counters
     ): IndexEntry {
         val blobRefs = uploadBlobs(adapter, spaceId, change, counters)
-        val key = changeKey(change.changeId)
-        val plain = SyncCodec.encodeChange(change).toByteArray(StandardCharsets.UTF_8)
+        val key = newChangeKey(change.changeId)
+        val plain = if (readablePlain) {
+            // 照片链接按本次登记的对象名（含扩展名）写，网盘预览可点开。
+            val hashes = (change.payload as? EntryPayload)
+                ?.photoHashes?.distinct() ?: emptyList()
+            val objectIds = hashes.zip(blobRefs.map { it.objectId }).toMap()
+            SyncCodec.encodeChangeMarkdown(change, objectIds)
+                .toByteArray(StandardCharsets.UTF_8)
+        } else {
+            SyncCodec.encodeChange(change).toByteArray(StandardCharsets.UTF_8)
+        }
 
         // 直接条件创建：新对象一次请求完成；已存在时
         // putIfAbsentVerified 读回校验语义一致才算幂等成功，
@@ -883,7 +943,7 @@ class SyncEngine(
             )
         }
         val (digest, storedSize) = putIfAbsentVerifiedSized(adapter, key, bytes) { stored ->
-            verifyChangeObject(stored, change)
+            verifyChangeObject(key, stored, change)
         }
         return IndexEntry(
             seq = 1L,
@@ -898,10 +958,10 @@ class SyncEngine(
         )
     }
 
-    /** 校验远端变更对象解密/解码后与期望变更逐字段一致。 */
-    private fun verifyChangeObject(bytes: ByteArray, expected: SyncChange) {
+    /** 校验远端变更对象解密/解码后与期望变更逐字段一致。[key] 为实际对象键（AAD）。 */
+    private fun verifyChangeObject(key: String, bytes: ByteArray, expected: SyncChange) {
         val text = String(
-            inverseBytes(changeKey(expected.changeId), bytes),
+            inverseBytes(key, bytes),
             StandardCharsets.UTF_8
         )
         val decoded = SyncCodec.decodeChange(text)
@@ -929,9 +989,14 @@ class SyncEngine(
         val payload = change.payload as? EntryPayload ?: return emptyList()
         val refs = mutableListOf<BlobRef>()
         for (hash in payload.photoHashes.distinct()) {
-            val key = blobKeyFor(spaceId, hash)
-            val objectId = key.removePrefix(BLOB_PREFIX)
             val localSize = replica.blobSize(hash)
+            // 明文新照片按本地文件头嗅探扩展名；加密/钩子键不变。
+            val key = if (readablePlain && localSize != null) {
+                blobKey(hash, sniffLocalExtension(hash))
+            } else {
+                blobKeyFor(spaceId, hash)
+            }
+            val objectId = key.removePrefix(BLOB_PREFIX)
             if (localSize == null) {
                 // 仅预览模式下原图只在网盘、本地只有缩略图：编辑
                 // 这篇日记推送时，先读回校验远端原图确实在且哈希
@@ -941,8 +1006,20 @@ class SyncEngine(
                         "本地缺少附件本体，暂不推送变更: $hash"
                     )
                 }
-                val (digest, size) = readBlobObjectVerified(adapter, key, hash)
-                refs += BlobRef(objectId, digest, size)
+                if (readablePlain) {
+                    // 已带扩展名优先；只有旧无后缀键时读回校验并
+                    // 嗅探扩展名登记新名，本轮迁移把旧文件复制过去，
+                    // 下载回退保证迁移完成前也能读到旧键。
+                    val (remoteKey, digestSize) =
+                        resolveRemotePlainBlob(adapter, hash)
+                    refs += BlobRef(
+                        remoteKey.removePrefix(BLOB_PREFIX),
+                        digestSize.first, digestSize.second
+                    )
+                } else {
+                    val (digest, size) = readBlobObjectVerified(adapter, key, hash)
+                    refs += BlobRef(objectId, digest, size)
+                }
                 uploadPreview(adapter, hash)
                 continue
             }
@@ -1039,6 +1116,72 @@ class SyncEngine(
             }
         }
         return refs
+    }
+
+    /** 本地原图文件头嗅探扩展名；读不到头回退 jpg（本体损坏由上传校验拦截）。 */
+    private fun sniffLocalExtension(hash: String): String = try {
+        val head = ByteArray(12)
+        var filled = 0
+        replica.openBlobStream(hash)?.use { input ->
+            while (filled < head.size) {
+                val read = input.read(head, filled, head.size - filled)
+                if (read < 0) break
+                filled += read
+            }
+        }
+        sniffPhotoExtension(head.copyOf(filled))
+    } catch (_: Exception) {
+        "jpg"
+    }
+
+    /**
+     * 仅预览推送时定位远端明文原图：先试带扩展名的新键，全部
+     * 没有再读旧无后缀键校验哈希并嗅探文件头，登记新对象名。
+     * @return 新键 to (对象摘要 to 大小)。
+     */
+    private fun resolveRemotePlainBlob(
+        adapter: SyncAdapter,
+        hash: String
+    ): Pair<String, Pair<String, Long>> {
+        for (ext in PHOTO_EXTENSIONS) {
+            val candidate = blobKey(hash, ext)
+            try {
+                return candidate to readBlobObjectVerified(adapter, candidate, hash)
+            } catch (e: SyncException.Transient) {
+                // 该扩展名不存在，继续试下一个；损坏（Integrity）直接抛。
+                if (ext == PHOTO_EXTENSIONS.last()) {
+                    // 落到旧键回退，不在此抛。
+                }
+            }
+        }
+        val oldKey = blobKey(hash)
+        val ext = sniffRemoteExtension(adapter, oldKey)
+        val digestSize = readBlobObjectVerified(adapter, oldKey, hash)
+        return blobKey(hash, ext) to digestSize
+    }
+
+    /** 远端对象文件头嗅探（流式只读 12 字节）；读不到回退 jpg。 */
+    private fun sniffRemoteExtension(adapter: SyncAdapter, key: String): String {
+        val streaming = adapter as? StreamingSyncAdapter
+        return try {
+            if (streaming != null) {
+                val head = ByteArray(12)
+                var filled = 0
+                streaming.openStream(key)?.use { input ->
+                    while (filled < head.size) {
+                        val read = input.read(head, filled, head.size - filled)
+                        if (read < 0) break
+                        filled += read
+                    }
+                } ?: return "jpg"
+                sniffPhotoExtension(head.copyOf(filled))
+            } else {
+                val stored = adapter.get(key) ?: return "jpg"
+                sniffPhotoExtension(stored.bytes.copyOf(minOf(12, stored.bytes.size)))
+            }
+        } catch (_: SyncException) {
+            "jpg"
+        }
     }
 
     /**
@@ -1458,17 +1601,18 @@ class SyncEngine(
                     entry to Result.success<SyncChange?>(null)
                 } else {
                     try {
-                        val stored = adapter.get(changeKey(entry.changeId))
-                            ?: throw SyncException.Transient(
-                                "索引引用的变更对象读取不到: ${entry.changeId}"
-                            )
-                        if (sha256Hex(stored.bytes) != entry.objectDigest) {
+                        val (storedKey, stored) =
+                            getChangeObject(adapter, entry.changeId)
+                                ?: throw SyncException.Transient(
+                                    "索引引用的变更对象读取不到: ${entry.changeId}"
+                                )
+                        if (!changeDigestMatches(stored.bytes, entry.objectDigest)) {
                             throw SyncException.Integrity(
                                 "变更对象摘要与索引不一致，已隔离: ${entry.changeId}"
                             )
                         }
                         val text = String(
-                            inverseBytes(changeKey(entry.changeId), stored.bytes),
+                            inverseBytes(storedKey, stored.bytes),
                             StandardCharsets.UTF_8
                         )
                         val change = SyncCodec.decodeChange(text)
@@ -1623,10 +1767,18 @@ class SyncEngine(
             } ?: entry.blobs.getOrNull(position)
                 ?.takeIf { entry.blobs.size == distinctHashes.size }
             // 优先按索引登记定位（轮换前对象），不存在再按当前键。
-            val candidateKeys = listOfNotNull(
-                ref?.let { BLOB_PREFIX + it.objectId },
-                computedKey
-            ).distinct()
+            // 明文旧登记（无后缀）迁移后对象在带扩展名的新键：
+            // 依次回退试扩展名变体与旧键，内容哈希校验兜底。
+            val candidateKeys = if (readablePlain) {
+                (listOfNotNull(ref?.let { BLOB_PREFIX + it.objectId }) +
+                    PHOTO_EXTENSIONS.map { blobKey(hash, it) } +
+                    blobKey(hash)).distinct()
+            } else {
+                listOfNotNull(
+                    ref?.let { BLOB_PREFIX + it.objectId },
+                    computedKey
+                ).distinct()
+            }
             var downloaded = false
             var lastMissing: SyncException? = null
             for (key in candidateKeys) {
@@ -1748,6 +1900,183 @@ class SyncEngine(
         } finally {
             temp.delete()
         }
+    }
+
+    /**
+     * 旧无后缀文件迁移到可读命名（0.2.12，仅明文）：同步成功后
+     * list blobs/ 与 changes/，旧式键（blobs/<64hex>、
+     * changes/<id>.sync）复制到新键、读回校验一致后才删旧键，
+     * 有界并发 4。任一失败保留旧文件、不阻断本轮同步成功状态、
+     * 不写标记，下轮重试；中途崩溃重跑幂等（新键已存在校验
+     * 一致后删旧）。索引与登记摘要不动：照片内容不变摘要不变，
+     * 日记 .md 内嵌原 codec，摘要等价见 [changeDigestMatches]。
+     *
+     * 标记（空间+索引世代）命中直接跳过 list：无变化同步请求数
+     * 不增；新设备/新空间/世代推进后才重新 list 一次，顺带收
+     * 旧设备后来写入的旧式文件。
+     */
+    private fun migrateReadableNames(adapter: SyncAdapter, counters: Counters) {
+        if (!readablePlain) return
+        val spaceId = counters.lastSpaceId ?: return
+        val mark = "$spaceId:${counters.lastIndexGeneration}"
+        if (replica.readableMigrationMark() == mark) return
+        try {
+            val blobMetas = adapter.list(BLOB_PREFIX)
+            val changeMetas = adapter.list(CHANGE_PREFIX)
+            // 照片先迁：日记 .md 里的照片链接按迁移后对象名写。
+            val objectIdByHash = mutableMapOf<String, String>()
+            blobMetas.forEach { meta ->
+                val name = meta.key.removePrefix(BLOB_PREFIX)
+                val hash = name.substringBefore('.')
+                if (isSha256Hex(hash) && '.' in name) {
+                    objectIdByHash[hash] = name
+                }
+            }
+            val oldBlobs = blobMetas.map { it.key }.filter {
+                isSha256Hex(it.removePrefix(BLOB_PREFIX))
+            }
+            val migratedHashes = parallelMap(oldBlobs, limit = 4) { oldKey ->
+                migrateOldBlob(adapter, oldKey)
+            }
+            migratedHashes.forEach { (hash, objectId) ->
+                if (objectId != null) objectIdByHash[hash] = objectId
+            }
+            if (migratedHashes.any { it.second == null }) return
+            val oldChanges = changeMetas.map { it.key }.filter {
+                it.endsWith(CHANGE_SUFFIX)
+            }
+            val results = parallelMap(oldChanges, limit = 4) { oldKey ->
+                migrateOldChange(adapter, oldKey, objectIdByHash)
+            }
+            if (results.any { !it }) return
+            replica.recordReadableMigrationMark(mark)
+        } catch (_: Exception) {
+            // 迁移失败不丢数据、不改同步结果；标记未写，下轮重试。
+        }
+    }
+
+    /**
+     * 迁移一张旧照片：读回校验内容哈希与旧键一致、嗅探扩展名，
+     * putIfAbsent 到新键并读回校验摘要一致后删旧键。
+     * @return 哈希 to 新对象名；失败返回 哈希 to null 且旧文件保留。
+     */
+    private fun migrateOldBlob(
+        adapter: SyncAdapter,
+        oldKey: String
+    ): Pair<String, String?> {
+        val hash = oldKey.removePrefix(BLOB_PREFIX)
+        // 流式渠道（OneDrive 大图）：落临时文件边读边校验，
+        // 不把整张原图载入内存；读回校验新键后才删旧键。
+        val streaming = adapter as? StreamingSyncAdapter
+        if (streaming != null && streamPlain(adapter)) {
+            val temp = java.io.File.createTempFile("daytrace-migrate-", ".tmp")
+            try {
+                val input = streaming.openStream(oldKey) ?: return hash to null
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val head = ByteArray(12)
+                var headFilled = 0
+                var size = 0L
+                input.use { stream ->
+                    java.io.FileOutputStream(temp).use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read < 0) break
+                            digest.update(buffer, 0, read)
+                            if (headFilled < head.size) {
+                                val take = minOf(read, head.size - headFilled)
+                                buffer.copyInto(head, headFilled, 0, take)
+                                headFilled += take
+                            }
+                            out.write(buffer, 0, read)
+                            size += read
+                        }
+                    }
+                }
+                val actual = digest.digest()
+                    .joinToString("") { "%02x".format(it) }
+                if (actual != hash) return hash to null
+                val ext = sniffPhotoExtension(head.copyOf(headFilled))
+                val newKey = blobKey(hash, ext)
+                putStreamIfAbsentVerified(
+                    adapter, newKey, size,
+                    openInput = { java.io.FileInputStream(temp) }
+                ) { readBlobObjectVerified(adapter, newKey, hash).first }
+                adapter.delete(oldKey)
+                return hash to "$hash.$ext"
+            } catch (_: Exception) {
+                return hash to null
+            } finally {
+                temp.delete()
+            }
+        }
+        return try {
+            val stored = adapter.get(oldKey) ?: return hash to null
+            if (sha256Hex(stored.bytes) != hash) return hash to null
+            val ext = sniffPhotoExtension(
+                stored.bytes.copyOf(minOf(12, stored.bytes.size))
+            )
+            val newKey = blobKey(hash, ext)
+            checkObjectSize(adapter, stored.bytes.size)
+            putIfAbsentVerified(adapter, newKey, stored.bytes) { existing ->
+                if (sha256Hex(existing) != hash) {
+                    throw SyncException.Integrity("迁移目标内容不一致: $newKey")
+                }
+            }
+            // 新键已确认是同一内容，才删旧键；删失败下轮重跑收尾。
+            adapter.delete(oldKey)
+            hash to "$hash.$ext"
+        } catch (_: Exception) {
+            hash to null
+        }
+    }
+
+    /**
+     * 迁移一条旧变更：解码旧 codec、生成 .md（内嵌原 codec）、
+     * putIfAbsent 并读回校验解码一致且内嵌摘要等于旧对象摘要
+     * 后删旧 .sync。旧内容解不出（损坏/异物）保留原文件不删。
+     */
+    private fun migrateOldChange(
+        adapter: SyncAdapter,
+        oldKey: String,
+        objectIdByHash: Map<String, String>
+    ): Boolean = try {
+        val changeId = oldKey.removePrefix(CHANGE_PREFIX)
+            .removeSuffix(CHANGE_SUFFIX)
+        val stored = adapter.get(oldKey)
+        if (stored == null) {
+            true // 已被并发迁移删掉，视为完成
+        } else {
+            val change = SyncCodec.decodeChange(
+                String(stored.bytes, StandardCharsets.UTF_8)
+            )
+            if (change.changeId != changeId) {
+                false
+            } else {
+                val markdown = SyncCodec.encodeChangeMarkdown(
+                    change, objectIdByHash
+                ).toByteArray(StandardCharsets.UTF_8)
+                checkObjectSize(adapter, markdown.size)
+                putIfAbsentVerified(
+                    adapter, markdownChangeKey(changeId), markdown
+                ) { existing ->
+                    val decoded = SyncCodec.decodeChange(
+                        String(existing, StandardCharsets.UTF_8)
+                    )
+                    if (decoded != change ||
+                        !changeDigestMatches(existing, sha256Hex(stored.bytes))
+                    ) {
+                        throw SyncException.Integrity(
+                            "迁移目标内容不一致: $changeId"
+                        )
+                    }
+                }
+                adapter.delete(oldKey)
+                true
+            }
+        }
+    } catch (_: Exception) {
+        false
     }
 
     // ---- 设备确认与墓碑远端回收 ----
@@ -1898,7 +2227,9 @@ class SyncEngine(
         // 检查点中的旧条目靠注册表拦截复活，变更对象照常删除。
         val removedEntries = pre.allEntries.filter { it.entityId in candidateEntityIds }
         // 删对象清单先落日志：CAS 后崩溃也能续删孤儿。
-        replica.journalObjectDeletions(removedEntries.map { changeKey(it.changeId) })
+        replica.journalObjectDeletions(removedEntries.flatMap {
+            listOf(changeKey(it.changeId), markdownChangeKey(it.changeId))
+        })
         val committed = casIndex(
             adapter, pre.meta, index, headDigest,
             commitChangeIds = candidates.map { it.lastChangeId },
@@ -1922,11 +2253,16 @@ class SyncEngine(
         replica.clearPendingCommit()
         val deleted = mutableListOf<String>()
         for (entry in removedEntries) {
-            try {
-                adapter.delete(changeKey(entry.changeId))
-                deleted += changeKey(entry.changeId)
-            } catch (_: SyncException) {
-                // 孤儿对象不被索引引用，下次回收续删。
+            // .md 与旧 .sync 两键都删，迁移前后都干净。
+            for (key in listOf(
+                changeKey(entry.changeId), markdownChangeKey(entry.changeId)
+            )) {
+                try {
+                    adapter.delete(key)
+                    deleted += key
+                } catch (_: SyncException) {
+                    // 孤儿对象不被索引引用，下次回收续删。
+                }
             }
         }
         replica.clearObjectDeletions(deleted)
@@ -2542,11 +2878,25 @@ class SyncEngine(
         /** 变更对象键：只含 changeId，不泄露内容信息。 */
         fun changeKey(changeId: String): String = "$CHANGE_PREFIX$changeId$CHANGE_SUFFIX"
 
+        /** 明文变更对象键（0.2.12）：.md 可在网盘直接预览日记。 */
+        fun markdownChangeKey(changeId: String): String = "$CHANGE_PREFIX$changeId.md"
+
         /**
          * 未加密模式附件对象键：明文哈希寻址去重。
          * 加密模式禁止使用本键，须用 [encryptedBlobKey]。
          */
         fun blobKey(hash: String): String = "$BLOB_PREFIX$hash"
+
+        /** 明文照片对象键（0.2.12）：哈希 + 真实扩展名，网盘可直接预览。 */
+        fun blobKey(hash: String, extension: String): String =
+            "$BLOB_PREFIX$hash.$extension"
+
+        /**
+         * 明文原图候选键（按需下载用）：带扩展名新键优先
+         * （迁移后稳态），旧无后缀键兜底（迁移未完成）。
+         */
+        fun plainBlobCandidateKeys(hash: String): List<String> =
+            PHOTO_EXTENSIONS.map { blobKey(hash, it) } + blobKey(hash)
 
         /** 加密模式附件对象键：HMAC 密钥化标识，不暴露明文哈希。 */
         fun encryptedBlobKey(

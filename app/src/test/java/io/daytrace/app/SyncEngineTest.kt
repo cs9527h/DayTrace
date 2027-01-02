@@ -381,7 +381,7 @@ class SyncEngineTest {
         a.sync(remote)
 
         // 远端附件本体被替换为垃圾字节。
-        val blobKey = SyncEngine.blobKey(hash)
+        val blobKey = SyncEngine.blobKey(hash, "jpg")
         assertTrue(remote.delete(blobKey))
         assertTrue(remote.putIfAbsent(blobKey, "garbage".toByteArray()))
 

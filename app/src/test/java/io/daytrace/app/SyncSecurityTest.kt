@@ -190,7 +190,7 @@ class SyncSecurityTest {
         // 但本地锚点登记的摘要不符，必须拦截）。
         val changeKey = remote.list(SyncEngine.CHANGE_PREFIX).single().key
         val changeId = changeKey.removePrefix(SyncEngine.CHANGE_PREFIX)
-            .removeSuffix(".sync")
+            .removeSuffix(".md").removeSuffix(".sync")
         val forgedChange = SyncCodec.decodeChange(
             String(remote.get(changeKey)!!.bytes, StandardCharsets.UTF_8)
         ).copy(payload = entry("被篡改"))
@@ -236,7 +236,7 @@ class SyncSecurityTest {
         a.sync(remote)
 
         // 远端附件被替换为垃圾：乙推送同图时必须校验失败，不得误判成功出队。
-        val blobKey = SyncEngine.blobKey(hash)
+        val blobKey = SyncEngine.blobKey(hash, "jpg")
         remote.delete(blobKey)
         remote.putIfAbsent(blobKey, "garbage".toByteArray())
         b.replica.putBlob(photo)

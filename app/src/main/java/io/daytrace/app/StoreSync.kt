@@ -352,7 +352,8 @@ internal fun SQLiteDatabase.loadReplicaState(): ReplicaState? {
         pendingObjectDeletions = pendingDeletions,
         collectedTombstones = collected,
         pullCursorGeneration = syncMeta("pull_gen")?.toLong() ?: 0L,
-        pullCursorSeq = syncMeta("pull_seq")?.toLong() ?: 0L
+        pullCursorSeq = syncMeta("pull_seq")?.toLong() ?: 0L,
+        readableMigrationMark = syncMeta("readable_migration")
     )
 }
 
@@ -478,6 +479,7 @@ internal fun SQLiteDatabase.writeReplicaState(state: ReplicaState, previous: Rep
     putSyncMeta("space_id", state.boundSpaceId)
     putSyncMeta("pull_gen", state.pullCursorGeneration.toString())
     putSyncMeta("pull_seq", state.pullCursorSeq.toString())
+    putSyncMeta("readable_migration", state.readableMigrationMark)
     val anchor = state.indexAnchor
     putSyncMeta("anchor_gen", anchor?.generation?.toString())
     putSyncMeta("anchor_head", anchor?.headDigest)

@@ -102,7 +102,7 @@ class SyncPlaintextEngineTest {
         )
         assertEquals("none-v1", meta.encryptionConfig)
         // 附件明文哈希寻址，变更对象可直接读
-        assertArrayEquals(photo, remote.get(SyncEngine.blobKey(hash))!!.bytes)
+        assertArrayEquals(photo, remote.get(SyncEngine.blobKey(hash, "jpg"))!!.bytes)
         assertTrue(remote.list("meta/").none { it.key == "meta/key.sync" })
 
         // 换机：新设备登录同一账号自动拉取，并合并本机已有日记
@@ -262,7 +262,7 @@ class SyncPlaintextEngineTest {
         a.upsertEntry("e1", entry("带图日记", listOf(hash)))
         assertTrue(SyncEngine(a, dataKey = null, previewOnlyPhotos = true).sync(remote).succeeded)
         // 原图与缩略图都在网盘
-        assertArrayEquals(photo, remote.get(SyncEngine.blobKey(hash))!!.bytes)
+        assertArrayEquals(photo, remote.get(SyncEngine.blobKey(hash, "jpg"))!!.bytes)
         assertArrayEquals(thumb, remote.get(SyncEngine.thumbKey(hash))!!.bytes)
 
         // 仅预览设备：只下缩略图，本地没有原图，日记文字本地保留

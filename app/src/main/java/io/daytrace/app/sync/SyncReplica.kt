@@ -78,6 +78,7 @@ class SyncReplica private constructor(
     // 拉取分页游标：已处理到的索引世代与条目序号。
     private var pullCursorGeneration: Long = initial.pullCursorGeneration
     private var pullCursorSeq: Long = initial.pullCursorSeq
+    private var readableMigrationMark: String? = initial.readableMigrationMark
 
     // 批量落盘：拉取一页/推送确认一轮只写一次后端，避免逐条
     // 全状态导出与 SQLite 事务拖慢首次同步。中断时整批未落盘，
@@ -118,7 +119,8 @@ class SyncReplica private constructor(
         pendingObjectDeletions = pendingObjectDeletions.toSet(),
         collectedTombstones = collectedTombstones.toMap(),
         pullCursorGeneration = pullCursorGeneration,
-        pullCursorSeq = pullCursorSeq
+        pullCursorSeq = pullCursorSeq,
+        readableMigrationMark = readableMigrationMark
     )
 
     // ---- 本地变更 ----
@@ -722,6 +724,18 @@ class SyncReplica private constructor(
     /** 拉取分页游标（索引世代, 已处理条目序号）。 */
     @Synchronized
     fun pullCursor(): Pair<Long, Long> = pullCursorGeneration to pullCursorSeq
+
+    /** 可读命名迁移标记（空间+索引世代），未迁移返回 null。 */
+    @Synchronized
+    fun readableMigrationMark(): String? = readableMigrationMark
+
+    /** 记录可读命名迁移已完成到该标记并持久化；无变化同步据此跳过 list。 */
+    @Synchronized
+    fun recordReadableMigrationMark(mark: String) {
+        if (readableMigrationMark == mark) return
+        readableMigrationMark = mark
+        persist()
+    }
 
     /** 推进拉取分页游标并持久化；世代变化时序号从新世代重新起算。 */
     @Synchronized
