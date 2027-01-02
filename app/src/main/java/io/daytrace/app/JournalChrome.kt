@@ -3,11 +3,13 @@ package io.daytrace.app
 import androidx.compose.foundation.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -67,33 +69,55 @@ internal fun NewEntryButton(draft: Boolean, action: () -> Unit) {
             if (draft) Ink(Glyph.Pen, label, Modifier.size(22.dp))
             else {
                 val ink = LocalContentColor.current
+                // 与全站图标同一描边（24 网格 1.7，23dp 画布约 1.65dp），
+                // 臂端内收、光学居中，不再比其他图标粗一圈。
                 Canvas(Modifier.size(23.dp).semantics { contentDescription = label }) {
-                    drawLine(ink, Offset(1f, center.y), Offset(size.width - 1f, center.y), 1.9.dp.toPx(), StrokeCap.Round)
-                    drawLine(ink, Offset(center.x, 1f), Offset(center.x, size.height - 1f), 1.9.dp.toPx(), StrokeCap.Round)
+                    val inset = 2.2.dp.toPx()
+                    drawLine(ink, Offset(inset, center.y), Offset(size.width - inset, center.y), 1.7.dp.toPx(), StrokeCap.Round)
+                    drawLine(ink, Offset(center.x, inset), Offset(center.x, size.height - inset), 1.7.dp.toPx(), StrokeCap.Round)
                 }
             }
         }
     }
 }
 
+/**
+ * 底部加号单实例：主页面与单日页共用同一颗圆钮，固定居中，
+ * 切换时只在原地淡出淡入（纵向随底栏有无微调 8dp），
+ * 不横移、不双影。快速连切从当前透明度继续，不叠动画。
+ * 离开主页面（搜索/收藏等）同样原地淡出，不突兀消失。
+ */
 @Composable
-internal fun EntryActions(day: Boolean, draft: Boolean, action: () -> Unit) {
+internal fun EntryActions(day: Boolean, draft: Boolean, visible: Boolean = true, action: () -> Unit) {
     val reduced = rememberReducedMotion()
+    val lift by animateDpAsState(if (day) 16.dp else 8.dp,
+        tween(if (reduced) 0 else Motion.State, easing = Motion.Ease), label = "write lift")
+    val fade = remember { Animatable(1f) }
+    val seen = remember { object { var day: Boolean? = null } }
+    LaunchedEffect(day) {
+        if (seen.day == null || seen.day == day) {
+            seen.day = day
+            return@LaunchedEffect
+        }
+        seen.day = day
+        if (reduced) fade.snapTo(1f)
+        else {
+            fade.animateTo(.3f, tween(Motion.Press, easing = Motion.Ease))
+            fade.animateTo(1f, tween(Motion.State, easing = Motion.Ease))
+        }
+    }
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
-        for (corner in listOf(false, true)) key(corner) {
-            val active = day == corner
-            val anchor = if (corner) Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp)
-                else Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
-            // Only the disc fades. Neither screen nor its text is kept during exit.
-            androidx.compose.animation.AnimatedVisibility(
-                visible = active,
-                modifier = anchor.then(if (active) Modifier else Modifier.clearAndSetSemantics { }),
-                enter = fadeIn(tween(if (reduced) 0 else Motion.Fade, easing = Motion.Ease)) +
-                    scaleIn(tween(if (reduced) 0 else Motion.Fade, easing = Motion.Ease), initialScale = .92f),
-                exit = fadeOut(tween(if (reduced) 0 else Motion.Press)) +
-                    scaleOut(tween(if (reduced) 0 else Motion.Press), targetScale = .94f)
-            ) {
-                NewEntryButton(draft) { if (active) action() }
+        AnimatedVisibility(
+            visible = visible,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = lift)
+                .then(if (visible) Modifier else Modifier.clearAndSetSemantics { }),
+            enter = fadeIn(tween(if (reduced) 0 else Motion.Fade, easing = Motion.Ease)) +
+                scaleIn(tween(if (reduced) 0 else Motion.Fade, easing = Motion.Ease), initialScale = .92f),
+            exit = fadeOut(tween(if (reduced) 0 else Motion.Press)) +
+                scaleOut(tween(if (reduced) 0 else Motion.Press), targetScale = .94f)
+        ) {
+            Box(Modifier.graphicsLayer { alpha = fade.value }) {
+                NewEntryButton(draft) { if (visible) action() }
             }
         }
     }
@@ -153,17 +177,17 @@ private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose:
                         colors.primaryContainer.copy(alpha = selected), Offset(2f, 4f),
                         Size(22f, 20f), CornerRadius(5f))
                     drawRoundRect(ink, Offset(2f, 4f), Size(22f, 20f), CornerRadius(5f),
-                        style = Stroke(1.6f))
+                        style = Stroke(GlyphStroke))
                     listOf(8f, 18f).forEach { x ->
-                        drawLine(ink, Offset(x, 2f), Offset(x, 6f), 2.2f, StrokeCap.Round)
+                        drawLine(ink, Offset(x, 2f), Offset(x, 6f), GlyphStroke, StrokeCap.Round)
                     }
-                    drawLine(ink, Offset(3f, 10f), Offset(23f, 10f), 1.4f)
+                    drawLine(ink, Offset(3f, 10f), Offset(23f, 10f), 1.5f)
                     repeat(6) { i -> drawCircle(ink, 1.05f, Offset(7f + i % 3 * 6, 14f + i / 3 * 5)) }
                 } else {
                     repeat(3) { i ->
                         val y = 5f + i * 8
-                        drawCircle(ink, 2.5f, Offset(5f, y), style = if (active) Fill else Stroke(1.65f))
-                        drawLine(ink, Offset(12f, y), Offset(if (i == 1) 19f else 23f, y), 1.75f, StrokeCap.Round)
+                        drawCircle(ink, 2.5f, Offset(5f, y), style = if (active) Fill else Stroke(GlyphStroke))
+                        drawLine(ink, Offset(12f, y), Offset(if (i == 1) 19f else 23f, y), GlyphStroke, StrokeCap.Round)
                     }
                 }
             }
@@ -193,7 +217,7 @@ internal fun DayHeader(day: LocalDate, records: List<Entry>, store: Store) {
             day.format(DateTimeFormatter.ofPattern(pattern, locale))
         }
         Text(heading,
-            Modifier.weight(1f).padding(start = 13.dp),
+            Modifier.weight(1f).padding(start = 13.dp).titleFade(day),
             style = MaterialTheme.typography.titleLarge, maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }

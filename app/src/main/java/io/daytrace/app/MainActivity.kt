@@ -163,22 +163,21 @@ private fun Diary(
                 pendingDay = session.pendingDay,
                 onPendingDayConsumed = { session.pendingDay = null })
         }
-        // Keep navigation and the browsing index, never an outgoing page or its popups.
-        if (session.settings) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).enterMotion()) {
+        // 覆盖页叠层：个人在下、设置在上。关设置时整页推出，
+        // 直接露出个人页（滚动位置保留），不重演入场、不透叠。
+        // 日记页 visible=false 时已自行退出组合，不保留懒布局。
+        if (entries != null) OverlayPage(session.profile) {
+            pages.SaveableStateProvider("profile") {
+                Profile(entries!!, store, { session.profile = false }, { session.settings = true }, fail,
+                    onOpenDay = { day -> session.pendingDay = day; session.profile = false })
+            }
+        }
+        OverlayPage(session.settings) {
             Settings(store,guard,appearance,change,{
                 session.settings = false
                 reload()
                 drafts.read()
             },privacy,fail)
-            }
-        } else if (session.profile && entries != null) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).enterMotion()) {
-            pages.SaveableStateProvider("profile") {
-                Profile(entries!!, store, { session.profile = false }, { session.settings = true }, fail,
-                    onOpenDay = { day -> session.pendingDay = day; session.profile = false })
-            }
-            }
         }
         session.editing?.let { initial ->
             Editor(initial,store,appearance.compact,

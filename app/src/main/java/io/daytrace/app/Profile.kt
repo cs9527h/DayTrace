@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -242,23 +243,12 @@ internal fun Profile(
     val avatarLabel = tr("头像", "頭像", "Avatar")
     Surface(Modifier.fillMaxSize(), color = colors.background) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            // 单层绘制：邮票墙打开时个人页不绘制、不透叠；关闭即移除。
-            if (wallOpen) {
-                Box(
-                    Modifier.fillMaxSize().background(colors.background).enterMotion(),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    StampWallPage(
-                        entries = entries, byDay = byDay, markDays = markDays,
-                        store = store, today = today, years = years,
-                        year = year, onYear = { year = it },
-                        back = { wallOpen = false }, onOpenDay = onOpenDay
-                    )
-                }
-            } else Column(
+            // 个人页常驻下层，邮票墙整页推入推出，关闭直接露出。
+            Column(
                 Modifier.windowInsetsPadding(
                     WindowInsets.systemBars.union(WindowInsets.displayCutout)
                 ).widthIn(max = 640.dp).fillMaxSize()
+                    .then(if (wallOpen) Modifier.clearAndSetSemantics { } else Modifier)
             ) {
                 PreferencesHeader(tr("个人", "個人", "Profile"), back)
                 Column(
@@ -558,6 +548,16 @@ internal fun Profile(
                         color = colors.onSurfaceVariant
                     )
                     Spacer(Modifier.height(36.dp))
+                }
+            }
+            OverlayPage(wallOpen) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    StampWallPage(
+                        entries = entries, byDay = byDay, markDays = markDays,
+                        store = store, today = today, years = years,
+                        year = year, onYear = { year = it },
+                        back = { wallOpen = false }, onOpenDay = onOpenDay
+                    )
                 }
             }
         }

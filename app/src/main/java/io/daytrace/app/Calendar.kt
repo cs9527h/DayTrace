@@ -78,7 +78,8 @@ internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boo
         modifier = Modifier.fillMaxWidth().height(52.dp)
             .clip(JournalStyle.field).clickable(onClick = pick),
         content = {
-            Text(monthName(month), style = MaterialTheme.typography.headlineSmall,
+            Text(monthName(month), Modifier.titleFade(month),
+                style = MaterialTheme.typography.headlineSmall,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Ink(Glyph.Arrow, modifier = Modifier.size(16.dp))
         }
@@ -123,7 +124,7 @@ internal fun MonthLabel(month: YearMonth, onClick: () -> Unit) {
     Row(Modifier.clip(JournalStyle.field).clickable(onClick = onClick)
         .heightIn(min = 48.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(monthName(month), Modifier.weight(1f, fill = false),
+        Text(monthName(month), Modifier.weight(1f, fill = false).titleFade(month),
             style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(6.dp))
         Ink(Glyph.Arrow, modifier = Modifier.size(16.dp))

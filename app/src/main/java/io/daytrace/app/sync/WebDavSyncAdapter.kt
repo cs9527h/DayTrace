@@ -137,18 +137,52 @@ class WebDavSyncAdapter(
         blocked = !caps.supportsMultiDeviceWrite()
     }
 
+    /** 索引类小对象条件 GET 缓存（进程内按地址/前缀/账号分桶）。 */
+    private val conditionalCache: ConditionalObjectCache =
+        ConditionalObjectCache.forIdentity(
+            "webdav:" + sha256Hex(
+                "${config.baseUrl}|$prefix|${config.username}"
+                    .toByteArray(StandardCharsets.UTF_8)
+            )
+        )
+
     override fun putIfAbsent(key: String, bytes: ByteArray): Boolean {
         checkWriter()
         validateSyncKey(key)
-        val status = createObjectRaw(key, bytes)
-        return status != STATUS_PRECONDITION_FAILED
+        return try {
+            createObjectRaw(key, bytes) != STATUS_PRECONDITION_FAILED
+        } finally {
+            conditionalCache.invalidate(key)
+        }
     }
 
     override fun get(key: String): StoredObject? {
         validateSyncKey(key)
-        val result = execute("WebDAV GET", "GET", key)
-        if (result.status == 404) return null
+        val cached = if (ConditionalObjectCache.isCacheableKey(key)) {
+            conditionalCache.get(key)
+        } else {
+            null
+        }
+        val result = execute(
+            "WebDAV GET", "GET", key,
+            headers = cached?.let { conditionalCache.conditionalHeaders(it) }
+                ?: emptyMap()
+        )
+        if (result.status == 404) {
+            conditionalCache.invalidate(key)
+            return null
+        }
+        if (result.status == 304) {
+            val entry = cached ?: throw SyncException.Integrity(
+                "WebDAV GET: 无缓存却收到 304，已隔离: $key"
+            )
+            return StoredObject(key, entry.bytes.copyOf(), sha256Hex(entry.bytes))
+        }
         ensureSuccess("WebDAV GET", result)
+        conditionalCache.put(
+            key, result.header("etag"), result.header("last-modified"),
+            result.body
+        )
         return StoredObject(key, result.body, sha256Hex(result.body))
     }
 
@@ -228,12 +262,20 @@ class WebDavSyncAdapter(
         checkWriter()
         validateSyncKey(key)
         val result = execute("WebDAV DELETE", "DELETE", key)
+        conditionalCache.invalidate(key)
         if (result.status == 404) return false
         ensureSuccess("WebDAV DELETE", result)
         return true
     }
 
-    override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? {
+    override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? =
+        try {
+            putConditionalRaw(key, bytes, expectedEtag)
+        } finally {
+            conditionalCache.invalidate(key)
+        }
+
+    private fun putConditionalRaw(key: String, bytes: ByteArray, expectedEtag: String?): String? {
         checkWriter()
         validateSyncKey(key)
         val newSha = sha256Hex(bytes)

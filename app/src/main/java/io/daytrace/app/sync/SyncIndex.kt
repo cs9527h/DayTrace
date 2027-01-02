@@ -1,7 +1,11 @@
 package io.daytrace.app.sync
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 /**
  * 同步空间元数据、增量索引与设备确认的远端对象模型（纯 Kotlin/JVM）。
@@ -566,5 +570,65 @@ object SyncIndexCodec {
         String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8)
     } catch (e: IllegalArgumentException) {
         throw SyncException.Integrity("Base64 字段非法", e)
+    }
+}
+
+/**
+ * 索引头/检查点明文的 gzip 压缩层（存储与传输共用同一份字节）。
+ *
+ * 位置在加密之内：明文先压缩再加密/落盘，[SyncIndex.plainDigest]
+ * 与检查点摘要仍按未压缩确定性文本计算，摘要链与本地锚点语义
+ * 不变。读取按 gzip 魔数识别，旧版未压缩索引原样通过（向后
+ * 兼容）；小索引不压缩，避免无谓改变小空间的对象形态，也让
+ * 旧版本客户端在索引还小时仍可读。解压设上限防压缩炸弹，
+ * 损坏/超限按完整性失败隔离，不把半成品交给解码器。
+ */
+object SyncIndexCompression {
+
+    /** 明文小于此值不压缩（收益抵不过形态变化）。 */
+    const val MIN_COMPRESS_BYTES: Int = 4096
+
+    /** 解压后明文上限：约三十万条索引条目，远超单人日记规模。 */
+    const val MAX_PLAIN_BYTES: Int = 64 * 1024 * 1024
+
+    fun isGzip(bytes: ByteArray): Boolean =
+        bytes.size >= 2 &&
+            bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
+
+    /** 压缩明文文本；太小或压不小则原样返回 UTF-8 字节。 */
+    fun pack(text: String): ByteArray {
+        val plain = text.toByteArray(StandardCharsets.UTF_8)
+        if (plain.size < MIN_COMPRESS_BYTES) return plain
+        val out = ByteArrayOutputStream(plain.size / 4)
+        GZIPOutputStream(out).use { it.write(plain) }
+        val packed = out.toByteArray()
+        // 压完不明显更小就不换形态（随机内容/已压缩内容）。
+        return if (packed.size < plain.size * 9 / 10) packed else plain
+    }
+
+    /** 还原明文文本；非 gzip 字节按旧版未压缩文本直接解码。 */
+    fun unpack(bytes: ByteArray): String {
+        if (!isGzip(bytes)) return String(bytes, StandardCharsets.UTF_8)
+        val out = ByteArrayOutputStream()
+        try {
+            GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (out.size() + read > MAX_PLAIN_BYTES) {
+                        throw SyncException.Integrity(
+                            "索引解压后超过上限，已隔离"
+                        )
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+        } catch (e: SyncException) {
+            throw e
+        } catch (e: Exception) {
+            throw SyncException.Integrity("索引 gzip 解压失败，已隔离", e)
+        }
+        return String(out.toByteArray(), StandardCharsets.UTF_8)
     }
 }

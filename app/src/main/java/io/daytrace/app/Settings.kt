@@ -16,8 +16,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
@@ -29,6 +27,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 
@@ -54,7 +53,8 @@ internal fun PreferencesHeader(name: String, back: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp),
         contentAlignment = Alignment.CenterStart) {
         BackAction(back)
-        Text(name, Modifier.align(Alignment.Center).padding(horizontal = 52.dp).semantics { heading() },
+        Text(name, Modifier.align(Alignment.Center).padding(horizontal = 52.dp)
+                .titleFade(name).semantics { heading() },
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
             maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
@@ -72,20 +72,7 @@ private fun Group(name: String, content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun PreferenceSwitch(checked: Boolean) {
-    val colors = MaterialTheme.colorScheme
-    val fraction = animateFloatAsState(if (checked) 1f else 0f,
-        tween(Motion.State, easing = Motion.Ease), label = "Setting position")
-    Canvas(Modifier.size(width = 40.dp, height = 24.dp)) {
-        val r = size.height / 2f
-        val f = fraction.value
-        val off = lerp(colors.surface, colors.onSurface, .20f)
-        drawRoundRect(lerp(off, colors.primary, f), cornerRadius = CornerRadius(r))
-        val knob = Offset(r + f * (size.width - size.height), r)
-        drawCircle(Color.Black.copy(alpha = .10f), r - 1.5.dp.toPx(), knob + Offset(0f, .6.dp.toPx()))
-        drawCircle(Color.White, r - 2.2.dp.toPx(), knob)
-    }
-}
+private fun PreferenceSwitch(checked: Boolean) = PaperSwitch(checked)
 
 @Composable
 private fun Setting(
@@ -314,15 +301,14 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         }
     }
     val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
-    if (tagsOpen) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).clipToBounds().enterMotion()) {
-            TagManagement(store, job, { tagsOpen = false }, fail)
-        }
-    } else if (syncOpen && BuildConfig.SYNC_AVAILABLE) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).clipToBounds().enterMotion()) {
-            SyncSettings(store, { syncOpen = false }, fail)
-        }
-    } else Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    // 设置页常驻下层，标签/同步整页推入推出；关闭直接露出设置，
+    // 滚动位置保留。覆盖打开时下层退出无障碍树，避免误读误触。
+    Surface(
+        Modifier.fillMaxSize().then(
+            if (tagsOpen || syncOpen) Modifier.clearAndSetSemantics { } else Modifier
+        ),
+        color = MaterialTheme.colorScheme.background
+    ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)).widthIn(max = 640.dp).fillMaxSize()) {
                 PreferencesHeader(tr("设置", "設定", "Settings")) { if (!job.busy) back() }
@@ -462,6 +448,12 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                 }
             }
         }
+    }
+    OverlayPage(tagsOpen) {
+        TagManagement(store, job, { tagsOpen = false }, fail)
+    }
+    if (BuildConfig.SYNC_AVAILABLE) OverlayPage(syncOpen) {
+        SyncSettings(store, { syncOpen = false }, fail)
     }
     if(dialog) ConfigureLock(guard,{dialog=false;revision++;privacy()},fail)
     clearConfirm?.let { kind ->

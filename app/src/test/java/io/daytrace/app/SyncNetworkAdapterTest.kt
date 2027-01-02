@@ -584,6 +584,50 @@ class SyncNetworkAdapterTest {
     }
 
     @Test
+    fun s3ConditionalGetReusesCacheOn304AndInvalidatesOnWrite() {
+        val adapter = s3Adapter()
+        val v1 = "index-v1".toByteArray()
+        val v2 = "index-v2".toByteArray()
+        assertEquals(
+            sha256Hex(v1),
+            adapter.putConditional("index/head.sync", v1, null)
+        )
+        assertArrayEquals(v1, adapter.get("index/head.sync")!!.bytes)
+        // 第二次走 If-None-Match，mock 回 304 复用缓存字节。
+        assertArrayEquals(v1, adapter.get("index/head.sync")!!.bytes)
+        // 本机写入后缓存失效，读到新内容不被旧 etag 挡住。
+        assertEquals(
+            sha256Hex(v2),
+            adapter.putConditional("index/head.sync", v2, sha256Hex(v1))
+        )
+        assertArrayEquals(v2, adapter.get("index/head.sync")!!.bytes)
+        assertArrayEquals(v2, adapter.get("index/head.sync")!!.bytes)
+        assertTrue(adapter.delete("index/head.sync"))
+        assertNull(adapter.get("index/head.sync"))
+    }
+
+    @Test
+    fun webDavConditionalGetReusesCacheOn304AndInvalidatesOnWrite() {
+        val adapter = davAdapter()
+        val v1 = "index-v1".toByteArray()
+        val v2 = "index-v2".toByteArray()
+        assertEquals(
+            sha256Hex(v1),
+            adapter.putConditional("index/head.sync", v1, null)
+        )
+        assertArrayEquals(v1, adapter.get("index/head.sync")!!.bytes)
+        assertArrayEquals(v1, adapter.get("index/head.sync")!!.bytes)
+        assertEquals(
+            sha256Hex(v2),
+            adapter.putConditional("index/head.sync", v2, sha256Hex(v1))
+        )
+        assertArrayEquals(v2, adapter.get("index/head.sync")!!.bytes)
+        assertArrayEquals(v2, adapter.get("index/head.sync")!!.bytes)
+        assertTrue(adapter.delete("index/head.sync"))
+        assertNull(adapter.get("index/head.sync"))
+    }
+
+    @Test
     fun webDavDroppedResponseConverges() {
         val adapter = davAdapter()
         val body = "dropped".toByteArray()

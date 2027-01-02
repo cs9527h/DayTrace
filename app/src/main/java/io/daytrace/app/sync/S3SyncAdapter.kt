@@ -223,26 +223,65 @@ class S3SyncAdapter(
         if (blocked) throw SyncException.Capability("未通过写入探测，已暂停")
     }
 
+    /** 索引类小对象条件 GET 缓存（进程内按端点/桶/前缀/账号分桶）。 */
+    private val conditionalCache: ConditionalObjectCache =
+        ConditionalObjectCache.forIdentity(
+            "s3:" + sha256Hex(
+                "$endpointUrl|${config.bucket}|$prefix|${config.accessKeyId}"
+                    .toByteArray(StandardCharsets.UTF_8)
+            )
+        )
+
     override fun putIfAbsent(key: String, bytes: ByteArray): Boolean {
         checkWriter()
         validateSyncKey(key)
         checkSize(bytes)
-        val status = putObjectRaw(prefixedKey(prefix, key), bytes, ifNoneMatch = true, ifMatchEtag = null)
-        return status != STATUS_PRECONDITION_FAILED
+        return try {
+            putObjectRaw(
+                prefixedKey(prefix, key), bytes,
+                ifNoneMatch = true, ifMatchEtag = null
+            ) != STATUS_PRECONDITION_FAILED
+        } finally {
+            conditionalCache.invalidate(key)
+        }
     }
 
     override fun get(key: String): StoredObject? {
         validateSyncKey(key)
-        val result = execute("S3 GET", "GET", prefixedKey(prefix, key))
-        if (result.status == 404) return null
+        val cached = if (ConditionalObjectCache.isCacheableKey(key)) {
+            conditionalCache.get(key)
+        } else {
+            null
+        }
+        val result = execute(
+            "S3 GET", "GET", prefixedKey(prefix, key),
+            headers = cached?.let { conditionalCache.conditionalHeaders(it) }
+                ?: emptyMap()
+        )
+        if (result.status == 404) {
+            conditionalCache.invalidate(key)
+            return null
+        }
+        if (result.status == 304) {
+            // 服务端确认未变化才复用；无缓存却回 304 是服务端异常。
+            val entry = cached ?: throw SyncException.Integrity(
+                "S3 GET: 无缓存却收到 304，已隔离: $key"
+            )
+            return StoredObject(key, entry.bytes.copyOf(), sha256Hex(entry.bytes))
+        }
         ensureSuccess("S3 GET", result)
         val actualSha = sha256Hex(result.body)
         val declaredSha = result.header(META_SHA256_HEADER)?.lowercase(Locale.US)
         if (declaredSha != null && declaredSha != actualSha) {
+            conditionalCache.invalidate(key)
             throw SyncException.Integrity(
                 "S3 GET: 对象内容与写入时 SHA-256 不符，远端对象可能已损坏: $key"
             )
         }
+        conditionalCache.put(
+            key, result.header("etag"), result.header("last-modified"),
+            result.body
+        )
         return StoredObject(key, result.body, actualSha)
     }
 
@@ -357,14 +396,27 @@ class S3SyncAdapter(
         checkWriter()
         validateSyncKey(key)
         // S3 DELETE 对不存在对象也返回 204，必须先 HEAD 区分契约语义。
-        if (head(key) == null) return false
+        if (head(key) == null) {
+            conditionalCache.invalidate(key)
+            return false
+        }
         val result = execute("S3 DELETE", "DELETE", prefixedKey(prefix, key))
+        conditionalCache.invalidate(key)
         if (result.status == 404) return false
         ensureSuccess("S3 DELETE", result)
         return true
     }
 
-    override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? {
+    override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? =
+        try {
+            putConditionalRaw(key, bytes, expectedEtag)
+        } finally {
+            // 无论写成、冲突还是响应丢失，旧 etag 都不再可信，
+            // 下次 GET 全量读回重新登记，绝不凭旧缓存判 304。
+            conditionalCache.invalidate(key)
+        }
+
+    private fun putConditionalRaw(key: String, bytes: ByteArray, expectedEtag: String?): String? {
         checkWriter()
         validateSyncKey(key)
         checkSize(bytes)

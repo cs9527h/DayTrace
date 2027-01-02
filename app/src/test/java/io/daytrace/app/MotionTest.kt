@@ -37,6 +37,8 @@ class MotionTest {
         assertTrue(Motion.Press in 90..140)
         assertTrue(Motion.State >= 180)
         assertTrue(Motion.Fade > Motion.State)
+        // 覆盖页退出有缓冲但不拖沓：长于淡入、短于入场。
+        assertTrue(Motion.Exit in (Motion.Fade + 1) until Motion.Page)
         assertTrue(Motion.Page >= 300)
         assertTrue(Motion.Sheet > Motion.Page)
         assertEquals(0f, Motion.Ease.transform(0f), .001f)

@@ -100,7 +100,7 @@ internal fun EditorTool(
         }
         Canvas(Modifier.graphicsLayer { scaleX = pressedScale.value; scaleY = pressedScale.value }.then(face)) {
             val unit = size.width / 24f
-            val stroke = (if (send) 1.9f else 1.7f) * unit
+            val stroke = GlyphStroke * unit
             val outline = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
             fun point(x: Int, y: Int) = Offset(x * unit, y * unit)
             fun line(x: Int, y: Int, x2: Int, y2: Int) =

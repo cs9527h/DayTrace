@@ -135,9 +135,9 @@ internal data class SyncChannelParams(
             SyncChannel.S3 -> "$s3Endpoint|$s3Region|$s3Bucket|$s3Prefix|$s3PathStyle"
             SyncChannel.WEBDAV -> "$davBaseUrl|$davPrefix"
             // OneDrive 位置由令牌所属账号 + AppFolder 子目录决定；
-            // 指纹不含令牌与账号标识，换账号登录后靠连接测试与
-            // 空间元数据校验拦截错位，不靠指纹。
-            SyncChannel.ONEDRIVE -> "approot|$oneDrivePrefix"
+            // 指纹不含令牌，纳入 spaceId 使换空间/换账号加入
+            // 新空间时探针缓存必然失效重探，不误用旧账号结论。
+            SyncChannel.ONEDRIVE -> "approot|$oneDrivePrefix|${spaceId.orEmpty()}"
         }
         return channel.id + ":" +
             sha256Hex(location.toByteArray(Charsets.UTF_8)).take(16)
@@ -453,13 +453,19 @@ internal object SyncChannels {
             SyncChannel.LOCAL -> adapter.capabilities
         }
 
+    /** 探针缓存有效期：超期重探，服务端能力变化不被旧结论长期掩盖。 */
+    internal const val PROBE_CACHE_TTL_MS: Long = 7L * 24 * 60 * 60 * 1000
+
     /**
-     * 带缓存的能力探测：账号/渠道/位置不变时恢复上次探针结果，
-     * 不再每轮跑全量探针（OneDrive 约 20 次、WebDAV 约 15 次
-     * 串行请求），增量同步只传变更、快进快出。
-     * [force] 时（首次登录/保存新配置）实测并刷新缓存；
-     * 同步失败由调用方 [invalidateProbeCache] 后下一轮重探。
-     * WebDAV 的创建策略与死属性支持一并缓存恢复。
+     * 带缓存的能力探测：账号/渠道/位置/空间不变且未过期时
+     * 恢复上次探针结果，不再每轮跑全量探针（OneDrive 约
+     * 20 次、WebDAV 约 15 次串行请求），增量同步只传变更。
+     * [force] 时（首次登录/保存新配置）实测并刷新缓存。
+     * 失效规则：配置指纹变化（端点/桶/目录/账号/空间）键
+     * 即不命中；缓存损坏/过期/结论不可写一律清掉重探；
+     * 探针抛错或结论不可写都不留旧缓存，下一轮必然重探，
+     * 不误用失败前的旧结论。同步运行失败另由调用方
+     * [invalidateProbeCache]。WebDAV 创建策略与死属性一并缓存。
      */
     fun probeCached(
         config: SyncExperimentConfig,
@@ -477,19 +483,19 @@ internal object SyncChannels {
         val account = when (channel) {
             SyncChannel.S3 -> credentials[SyncCredentialKeys.S3_ACCESS_KEY_ID].orEmpty()
             SyncChannel.WEBDAV -> params.davUsername
-            // OneDrive 不用 spaceId 作账号标识：开启同步时探测在
-            // spaceId 确定前跑，首次同步 spaceId 已落配置，两边
-            // 键不一致会重复全量探针（约 20 次请求）拖慢首次合并
-            // 且多一次失败机会。登录开启时 force 实测，换账号靠
-            // 该实测 + 空间元数据校验拦截；同步失败会失效缓存重探。
+            // OneDrive 账号由令牌决定、无稳定非秘密标识可入键；
+            // spaceId 已进指纹，换空间必重探，同空间换账号靠
+            // 保存配置时 force 实测 + 空间元数据校验拦截。
             SyncChannel.ONEDRIVE -> ""
             SyncChannel.SERVER -> params.serverUsername
             else -> ""
         }
+        val accountHash = sha256Hex(account.toByteArray(Charsets.UTF_8)).take(16)
         val cacheKey = params.fingerprint(channel, spaceId, treeUri) + ":" +
-            sha256Hex(account.toByteArray(Charsets.UTF_8)).take(16)
+            accountHash
         if (!force && config.probeCacheKey == cacheKey) {
-            decodeProbeCache(config.probeCacheValue)?.let { cached ->
+            val cached = decodeProbeCache(config.probeCacheValue, channel)
+            if (cached != null && cached.caps.supportsMultiDeviceWrite()) {
                 when (adapter) {
                     is OneDriveSyncAdapter -> adapter.restoreCapabilities(cached.caps)
                     is S3SyncAdapter -> adapter.restoreCapabilities(cached.caps)
@@ -500,13 +506,26 @@ internal object SyncChannels {
                 }
                 return cached.caps
             }
+            // 损坏/过期/不可写结论：清掉后落到实测，不反复恢复坏缓存。
+            config.clearProbeCache()
         }
-        val caps = probe(channel, adapter)
+        val caps = try {
+            probe(channel, adapter)
+        } catch (e: Throwable) {
+            config.clearProbeCache()
+            throw e
+        }
+        if (!caps.supportsMultiDeviceWrite()) {
+            // 不可写结论不缓存：服务端修好后下一轮直接重探，
+            // 不被旧的失败结论长期挡住。
+            config.clearProbeCache()
+            return caps
+        }
         val (strategy, deadProps) = (adapter as? WebDavSyncAdapter)?.probeState
             ?: ("" to null)
         val resolved = params.withRoute(adapter)
-        config.probeCacheKey = resolved.fingerprint(channel, spaceId, treeUri) + ":" +
-            sha256Hex(account.toByteArray(Charsets.UTF_8)).take(16)
+        config.probeCacheKey = resolved.fingerprint(channel, spaceId, treeUri) +
+            ":" + accountHash
         config.probeCacheValue = listOf(
             caps.conditionalWrite, caps.consistentList, caps.atomicWrite,
             caps.rangeRead, caps.maxObjectBytes, System.currentTimeMillis(),
@@ -525,25 +544,60 @@ internal object SyncChannels {
         val deadProps: Boolean?
     )
 
-    private fun decodeProbeCache(value: String?): CachedProbe? {
+    /**
+     * 严格解码探针缓存：字段形态、时间戳新鲜度、渠道专属
+     * 字段任一不合规返回 null（调用方清缓存重探），不把
+     * 损坏值宽容解释成能力结论。
+     */
+    internal fun decodeProbeCache(
+        value: String?,
+        channel: SyncChannel,
+        nowEpochMilli: Long = System.currentTimeMillis()
+    ): CachedProbe? {
         val parts = value?.split("|") ?: return null
         // 旧格式 6 段（S3/OneDrive），新格式 8 段（多 WebDAV 策略/死属性）。
         if (parts.size != 6 && parts.size != 8) return null
-        val maxBytes = parts[4].toLongOrNull()?.takeIf { it > 0 } ?: return null
+        fun bool(index: Int): Boolean? = when (parts[index]) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        }
+        val conditional = bool(0) ?: return null
+        val consistent = bool(1) ?: return null
+        val atomic = bool(2) ?: return null
+        val range = bool(3) ?: return null
+        val maxBytes = parts[4].toLongOrNull()
+            ?.takeIf { it in 1..(64L * 1024 * 1024) } ?: return null
+        val probedAt = parts[5].toLongOrNull() ?: return null
+        // 容忍一天时钟偏差；过期或时间戳明显来自未来都不采信。
+        if (probedAt > nowEpochMilli + 24L * 60 * 60 * 1000 ||
+            nowEpochMilli - probedAt > PROBE_CACHE_TTL_MS
+        ) {
+            return null
+        }
+        val strategy = parts.getOrNull(6)?.takeIf { it.isNotBlank() }
+        val deadProps = when (parts.getOrNull(7)) {
+            "true" -> true
+            "false" -> false
+            "" , null -> null
+            else -> return null
+        }
+        if (channel == SyncChannel.WEBDAV) {
+            // WebDAV 必须带实测创建策略；旧 6 段缓存重探补齐。
+            if (strategy !in setOf("IF_NONE_MATCH", "MOVE_OVERWRITE")) {
+                return null
+            }
+        }
         return CachedProbe(
             caps = Capabilities(
-                conditionalWrite = parts[0] == "true",
-                consistentList = parts[1] == "true",
-                atomicWrite = parts[2] == "true",
-                rangeRead = parts[3] == "true",
+                conditionalWrite = conditional,
+                consistentList = consistent,
+                atomicWrite = atomic,
+                rangeRead = range,
                 maxObjectBytes = maxBytes
             ),
-            strategy = parts.getOrNull(6)?.takeIf { it.isNotBlank() },
-            deadProps = when (parts.getOrNull(7)) {
-                "true" -> true
-                "false" -> false
-                else -> null
-            }
+            strategy = strategy,
+            deadProps = deadProps
         )
     }
 

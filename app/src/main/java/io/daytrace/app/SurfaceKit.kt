@@ -25,6 +25,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 
+/**
+ * 全站图标共用描边：24 网格 1.7，圆头圆角。Ink / PreferenceIcon /
+ * EditorTool / 底栏符号都用这一档，线条重心一致、不忽粗忽细。
+ */
+internal const val GlyphStroke = 1.7f
+
 /** Shared drawing grid. Stroke endpoints and optical insets match the editor tools. */
 internal enum class Glyph {
     Back, Close, Edit, Search, Arrow, Check, More, Archive, Bin, Heart, History,
@@ -39,7 +45,7 @@ internal fun Ink(
     Canvas(modifier.size(22.dp).then(if (label == null) Modifier else Modifier.semantics {
         contentDescription = label
     })) {
-        val pen = Stroke(width = 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val pen = Stroke(width = GlyphStroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
         fun line(x: Int, y: Int, a: Int, b: Int) =
             drawLine(color, Offset(x.toFloat(), y.toFloat()), Offset(a.toFloat(), b.toFloat()), pen.width, StrokeCap.Round)
         fun circle(x: Int, y: Int, r: Float) = drawCircle(color, r, Offset(x.toFloat(), y.toFloat()), style = pen)
@@ -52,7 +58,8 @@ internal fun Ink(
         // circle reads smaller than a square of the same bounds).
         scale(size.minDimension / 24f, pivot = Offset.Zero) {
             when (mark) {
-                Glyph.Back -> curve { moveTo(15f, 4.8f); lineTo(7.8f, 12f); lineTo(15f, 19.2f) }
+                // 包围盒居中于网格（8.4..15.6），在圆钮里不偏左。
+                Glyph.Back -> curve { moveTo(15.6f, 4.8f); lineTo(8.4f, 12f); lineTo(15.6f, 19.2f) }
                 Glyph.Close -> { line(6, 6, 18, 18); line(6, 18, 18, 6) }
                 Glyph.Arrow -> curve { moveTo(6.5f, 9.5f); lineTo(12f, 15f); lineTo(17.5f, 9.5f) }
                 Glyph.Check -> curve { moveTo(4f, 12.5f); lineTo(9.5f, 18f); lineTo(20f, 6f) }
@@ -178,6 +185,47 @@ internal fun Ink(
 }
 
 private fun Path.quad(x: Float, y: Float, ex: Float, ey: Float) = quadraticTo(x,y,ex,ey)
+
+/**
+ * 全站开关（设置/同步/渠道表单共用）：46×28，轨道带描边，
+ * 开=主色轨道+白钮对勾，关=浅轨道+钮心小点，状态不只靠颜色。
+ * 纯视觉，点按与无障碍由所在行 toggleable 承担。
+ */
+@Composable
+internal fun PaperSwitch(checked: Boolean, enabled: Boolean = true) {
+    val colors = MaterialTheme.colorScheme
+    val reduced = rememberReducedMotion()
+    val fraction by animateFloatAsState(if (checked) 1f else 0f,
+        tween(if (reduced) 0 else Motion.State, easing = Motion.Ease), label = "switch position")
+    Canvas(Modifier.size(width = 46.dp, height = 28.dp).graphicsLayer {
+        alpha = if (enabled) 1f else .45f
+    }) {
+        val f = fraction
+        val r = size.height / 2f
+        drawRoundRect(lerp(colors.surfaceVariant, colors.primary, f),
+            cornerRadius = CornerRadius(r))
+        val ring = 1.dp.toPx()
+        drawRoundRect(lerp(colors.outline.copy(alpha = .55f), colors.primary, f),
+            topLeft = Offset(ring / 2, ring / 2),
+            size = Size(size.width - ring, size.height - ring),
+            cornerRadius = CornerRadius(r - ring / 2), style = Stroke(ring))
+        val knob = Offset(r + f * (size.width - size.height), r)
+        val knobR = r - 3.dp.toPx()
+        drawCircle(Color.Black.copy(alpha = .12f), knobR, knob + Offset(0f, .8.dp.toPx()))
+        drawCircle(lerp(colors.surface, colors.onPrimary, f), knobR, knob)
+        if (f > .02f) {
+            val u = knobR / 11f
+            drawPath(Path().apply {
+                moveTo(knob.x - 4.6f * u, knob.y + .4f * u)
+                lineTo(knob.x - 1.4f * u, knob.y + 3.6f * u)
+                lineTo(knob.x + 4.8f * u, knob.y - 3.8f * u)
+            }, colors.primary.copy(alpha = f),
+                style = Stroke(GlyphStroke * u * 1.1f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        if (f < .98f) drawCircle(colors.onSurfaceVariant.copy(alpha = (1f - f) * .75f),
+            1.7.dp.toPx(), knob)
+    }
+}
 
 @Composable
 internal fun RoundAction(

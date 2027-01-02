@@ -359,13 +359,37 @@ class OneDriveSyncAdapter internal constructor(
         tokenProvider: OneDriveTokenProvider
     ) : this(config, tokenProvider, defaultOneDriveTransport, { Thread.sleep(it) })
 
-    /** 只缓存当前空间的元数据和索引。每次都重新解析路径并由 Graph 返回
-     * 304 才复用，网络错误与权限错误绝不使用旧数据兜底。 */
+    /**
+     * 只缓存当前空间的元数据、索引与检查点。热路径凭缓存的
+     * item id 直发带 If-None-Match 的内容请求，Graph 回 304
+     * 才复用缓存字节（无变化同步每对象一次请求，不再先解析
+     * 目录链/查元信息）；200 用新字节并刷新 etag，404 失效
+     * 后走完整路径重解析，网络/权限错误绝不拿旧数据兜底。
+     * [boundPrefix] 绑定配置目录：换目录后旧 item id 指向旧
+     * 位置，必须整表失效，不能凭旧 etag 的 304 误读旧空间。
+     */
     internal class HeadCache(val spaceId: String) {
         class Entry(val item: String, val etag: String, val bytes: ByteArray)
         val values = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+        @Volatile var boundPrefix: String? = null
     }
     internal var heads: HeadCache? = null
+
+    /** 取与当前配置目录绑定的缓存；目录已变则清空重绑。 */
+    private fun headCache(): HeadCache? {
+        val cache = heads ?: return null
+        if (cache.boundPrefix != prefix) {
+            cache.values.clear()
+            cache.boundPrefix = prefix
+        }
+        return cache
+    }
+
+    private fun invalidateHead(key: String) {
+        if (ConditionalObjectCache.isCacheableKey(key)) {
+            heads?.values?.remove(key)
+        }
+    }
 
     private val prefix: String = normalizeSyncPrefix(config.prefix)
     private val policy = HttpSyncPolicy(
@@ -417,7 +441,11 @@ class OneDriveSyncAdapter internal constructor(
         checkWriter()
         validateSyncKey(key)
         checkSize(bytes)
-        return createObjectRaw(key, bytes) != STATUS_CONFLICT
+        return try {
+            createObjectRaw(key, bytes) != STATUS_CONFLICT
+        } finally {
+            invalidateHead(key)
+        }
     }
 
     override fun putStreamIfAbsent(key: String, sizeBytes: Long, openInput: () -> InputStream): Boolean {
@@ -536,13 +564,17 @@ class OneDriveSyncAdapter internal constructor(
 
     /** 按 item id 删除；不存在返回 false。探针清理也走此路。 */
     private fun deleteRaw(key: String): Boolean {
-        val entry = withHeal("OneDrive DELETE") { metadata(key) } ?: return false
+        val entry = withHeal("OneDrive DELETE") { metadata(key) } ?: run {
+            invalidateHead(key)
+            return false
+        }
         val id = entry.id
             ?: throw SyncException.Integrity("OneDrive 对象缺少 id，已暂停同步")
         val result = executeGraph(
             "OneDrive DELETE", "DELETE",
             URL("$GRAPH_ITEMS/${percentEncode(id)}")
         )
+        invalidateHead(key)
         if (result.status == 404) return false
         ensureSuccess("OneDrive DELETE", result)
         if (result.status != 204) throw SyncException.Integrity("OneDrive 未确认删除")
@@ -552,7 +584,14 @@ class OneDriveSyncAdapter internal constructor(
         return true
     }
 
-    override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? {
+    override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? =
+        try {
+            putConditionalRaw(key, bytes, expectedEtag)
+        } finally {
+            invalidateHead(key)
+        }
+
+    private fun putConditionalRaw(key: String, bytes: ByteArray, expectedEtag: String?): String? {
         checkWriter()
         validateSyncKey(key)
         checkSize(bytes)
@@ -569,7 +608,12 @@ class OneDriveSyncAdapter internal constructor(
         }
         val serverEtag = current.eTag
             ?: throw SyncException.Capability("OneDrive 条件更新缺少 eTag")
-        val currentSha = get(key)?.etag
+        // 缓存条目与刚查到的 item/etag 一致时内容摘要现成，
+        // 不再多发一次条件 GET；不一致才读回。
+        val currentSha = headCache()?.values?.get(key)
+            ?.takeIf { it.item == current.id && it.etag == serverEtag }
+            ?.let { sha256Hex(it.bytes) }
+            ?: get(key)?.etag
         val matchesExpected = expectedEtag != null &&
             (expectedEtag == currentSha || expectedEtag == serverEtag)
         if (!matchesExpected) {
@@ -1049,20 +1093,61 @@ class OneDriveSyncAdapter internal constructor(
         } else {
             mapOf("Range" to "bytes=${range.first}-${range.first + range.second - 1}")
         }
-        val entry = metadata(key) ?: return null
-        val cache = heads?.takeIf {
-            range == null && (key == SyncEngine.META_KEY || key == SyncEngine.INDEX_KEY)
+        val cache = if (range == null &&
+            ConditionalObjectCache.isCacheableKey(key)
+        ) {
+            headCache()
+        } else {
+            null
         }
-        val previous = cache?.values?.get(key)?.takeIf {
+        val cachedEntry = cache?.values?.get(key)
+        if (cache != null && cachedEntry != null) {
+            // 热路径：凭 item id 直发条件请求，跳过目录链解析与
+            // 元信息查询。304 复用；200 是新内容；404 说明对象
+            // 已删/已移，失效缓存后抛自愈信号走完整重解析。
+            val synthetic = GraphEntry(
+                cachedEntry.item, key.substringAfterLast('/'), key,
+                false, cachedEntry.bytes.size.toLong(), cachedEntry.etag, null
+            )
+            val result = try {
+                downloadResponse(synthetic, emptyMap(), previous = cachedEntry)
+            } catch (e: ParentMissing) {
+                cache.values.remove(key)
+                throw e
+            }
+            if (result.status == 304) return result.body
+            ensureSuccess("OneDrive GET(content)", result)
+            if (result.status != 200)
+                throw SyncException.Integrity("OneDrive 下载的文件不完整")
+            // 内容已变：尽力刷新 etag 登记供下轮热路径；刷新
+            // 不到就失效，下轮走完整路径重新登记，不留旧 etag。
+            val fresh = runCatching { metadata(key) }.getOrNull()
+            if (fresh?.id != null && fresh.eTag != null &&
+                fresh.sizeBytes == result.body.size.toLong() &&
+                result.body.size <= HEAD_CACHE_MAX_BYTES
+            ) {
+                cache.values[key] =
+                    HeadCache.Entry(fresh.id, fresh.eTag, result.body.copyOf())
+            } else {
+                cache.values.remove(key)
+            }
+            return result.body
+        }
+        val entry = metadata(key) ?: run {
+            cache?.values?.remove(key)
+            return null
+        }
+        val previous = cachedEntry?.takeIf {
             it.item == entry.id && it.etag == entry.eTag && it.bytes.size.toLong() == entry.sizeBytes
         }
         val result = downloadResponse(entry, rangeHeaders, previous = previous)
         if (range != null && result.status == 416) return ByteArray(0)
+        if (result.status == 304 && previous != null) return result.body
         ensureSuccess("OneDrive GET(content)", result)
         if (range == null) {
             if (result.status != 200 || result.body.size.toLong() != entry.sizeBytes)
                 throw SyncException.Integrity("OneDrive 下载的文件不完整")
-            if (cache != null && entry.id != null && entry.eTag != null && result.body.size <= 1024 * 1024) {
+            if (cache != null && entry.id != null && entry.eTag != null && result.body.size <= HEAD_CACHE_MAX_BYTES) {
                 cache.values[key] = HeadCache.Entry(entry.id, entry.eTag, result.body.copyOf())
             }
             return result.body
@@ -1095,7 +1180,8 @@ class OneDriveSyncAdapter internal constructor(
             streaming = streaming
         )
         if (first.status == 304 && previous != null) {
-            return HttpSyncResult(200, first.headers, previous.bytes.copyOf())
+            // 保留 304 状态供调用方区分「未变化复用」与新内容。
+            return HttpSyncResult(304, first.headers, previous.bytes.copyOf())
         }
         if (first.status == 404) throw ParentMissing()
         val result = if (first.status in REDIRECT_STATUSES) {
@@ -1433,6 +1519,7 @@ class OneDriveSyncAdapter internal constructor(
         private const val GRAPH_ITEMS =
             "https://graph.microsoft.com/v1.0/me/drive/items"
         private const val STATUS_CONFLICT = 412
+        private const val HEAD_CACHE_MAX_BYTES = 4 * 1024 * 1024
         private const val SESSION_CHUNK_BYTES = 5 * 1024 * 1024
         private const val MAX_LIST_PAGES = 1000
         private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)

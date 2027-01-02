@@ -396,6 +396,82 @@ internal fun httpStatusException(
     }
 }
 
+/**
+ * 索引类小对象的条件 GET 缓存（S3/WebDAV 共用）：只缓存
+ * meta/space.sync、index/head.sync 与检查点对象，凭服务端
+ * ETag（优先）或 Last-Modified 发 If-None-Match /
+ * If-Modified-Since，服务端回 304 才复用缓存字节；200 用新
+ * 字节替换，404/写入/删除即失效，网络与权限错误绝不拿旧
+ * 数据兜底（调用方只在拿到 304 时读缓存）。缓存活在进程内
+ * 并按配置身份分桶，适配器每轮重建也能复用；身份变化（换
+ * 账号/桶/目录）自动落到另一桶，不串数据。即使身份相同而
+ * 远端已换内容，条件请求也会由服务端判定回 200，不会误用。
+ */
+internal class ConditionalObjectCache {
+
+    internal class Entry(
+        val etag: String?,
+        val lastModified: String?,
+        val bytes: ByteArray
+    )
+
+    private val entries = LinkedHashMap<String, Entry>()
+
+    @Synchronized
+    fun get(key: String): Entry? = entries[key]
+
+    @Synchronized
+    fun put(key: String, etag: String?, lastModified: String?, bytes: ByteArray) {
+        if (!isCacheableKey(key) || bytes.size > MAX_ENTRY_BYTES) {
+            entries.remove(key)
+            return
+        }
+        if (etag.isNullOrBlank() && lastModified.isNullOrBlank()) {
+            entries.remove(key)
+            return
+        }
+        entries.remove(key)
+        entries[key] = Entry(etag, lastModified, bytes.copyOf())
+        while (entries.size > MAX_ENTRIES) {
+            entries.remove(entries.keys.first())
+        }
+    }
+
+    @Synchronized
+    fun invalidate(key: String) {
+        entries.remove(key)
+    }
+
+    /** 条件请求头：有 ETag 只发 If-None-Match（RFC 规定此时忽略时间条件）。 */
+    fun conditionalHeaders(entry: Entry): Map<String, String> = when {
+        !entry.etag.isNullOrBlank() -> mapOf("If-None-Match" to entry.etag)
+        !entry.lastModified.isNullOrBlank() ->
+            mapOf("If-Modified-Since" to entry.lastModified)
+        else -> emptyMap()
+    }
+
+    companion object {
+        private const val MAX_ENTRIES = 8
+        private const val MAX_ENTRY_BYTES = 4 * 1024 * 1024
+
+        /** 只缓存每轮必读的小对象；附件/变更本体不进缓存防内存膨胀。 */
+        fun isCacheableKey(key: String): Boolean =
+            key == "meta/space.sync" || key == "index/head.sync" ||
+                (key.startsWith("index/checkpoint-") && key.endsWith(".sync"))
+
+        private val byIdentity =
+            java.util.concurrent.ConcurrentHashMap<String, ConditionalObjectCache>()
+
+        /** 按配置身份取进程内缓存桶；桶数有界，防反复改配置涨内存。 */
+        fun forIdentity(identity: String): ConditionalObjectCache {
+            if (byIdentity.size > 16 && !byIdentity.containsKey(identity)) {
+                byIdentity.clear()
+            }
+            return byIdentity.getOrPut(identity) { ConditionalObjectCache() }
+        }
+    }
+}
+
 /** 凭据脱敏展示：只保留首尾各 2 字符，短凭据全遮。 */
 internal fun maskCredential(value: String?): String = when {
     value.isNullOrEmpty() -> "<empty>"

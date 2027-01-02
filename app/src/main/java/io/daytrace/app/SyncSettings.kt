@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -1323,8 +1325,12 @@ private fun SyncRow(
     action: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    // 开关行整行可点（Role.Switch），与设置页同一 PaperSwitch；
+    // 状态文案（已开启/已暂停）与开关图形双重表达，不只靠颜色。
+    val toggle = if (checked == null) Modifier
+        else Modifier.toggleable(checked, enabled = enabled, role = Role.Switch) { action() }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 53.dp)
+        Modifier.fillMaxWidth().then(toggle).heightIn(min = 53.dp)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1343,7 +1349,7 @@ private fun SyncRow(
             }
         }
         if (checked != null) {
-            Switch(checked = checked, onCheckedChange = { action() }, enabled = enabled)
+            PaperSwitch(checked, enabled)
         } else if (enabled) {
             TextButton(onClick = action) {
                 Text(actionLabel ?: tr("打开", "開啟", "Open"))

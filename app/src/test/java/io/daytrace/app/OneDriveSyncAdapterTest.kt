@@ -405,7 +405,8 @@ class OneDriveSyncAdapterTest {
 
     private fun adapter(
         fake: FakeGraph,
-        onRefreshed: (OneDriveTokens) -> Unit = {}
+        onRefreshed: (OneDriveTokens) -> Unit = {},
+        prefix: String = "daytrace/v1"
     ): OneDriveSyncAdapter {
         val provider = OneDriveTokenProvider(
             initial = OneDriveTokens(
@@ -416,7 +417,7 @@ class OneDriveSyncAdapterTest {
             onRefreshed = onRefreshed
         )
         return OneDriveSyncAdapter(
-            OneDriveConfig(prefix = "daytrace/v1"), provider, fake, {}
+            OneDriveConfig(prefix = prefix), provider, fake, {}
         )
     }
 
@@ -592,8 +593,13 @@ class OneDriveSyncAdapterTest {
         val initial = drive.get(key)!!
         initial.bytes.fill(0)
         val next = adapter(fake).apply { heads = cache }
+        val rootsBefore = fake.rootReads
+        val listsBefore = fake.listCalls
         assertArrayEquals(first, next.get(key)!!.bytes)
         assertEquals(1, fake.unchanged)
+        // 热路径只发一次条件内容请求：不解析 approot、不列目录。
+        assertEquals(rootsBefore, fake.rootReads)
+        assertEquals(listsBefore, fake.listCalls)
         fake.denyRead = true
         assertThrows(SyncException.Permanent::class.java) { next.get(key) }
         fake.denyRead = false
@@ -602,6 +608,22 @@ class OneDriveSyncAdapterTest {
         assertArrayEquals(changed, next.get(key)!!.bytes)
         assertTrue(drive.delete(key))
         assertNull(adapter(fake).apply { heads = cache }.get(key))
+    }
+
+    @Test fun headCacheInvalidatesWhenPrefixChanges() {
+        val fake = FakeGraph()
+        val cache = OneDriveSyncAdapter.HeadCache("test")
+        val drive = adapter(fake).apply { heads = cache }
+        drive.probeCapabilities()
+        val key = SyncEngine.INDEX_KEY
+        assertTrue(drive.putIfAbsent(key, byteArrayOf(7, 8)))
+        assertArrayEquals(byteArrayOf(7, 8), drive.get(key)!!.bytes)
+        // 换目录后旧 item id 指向旧位置：缓存整表失效，
+        // 新目录没有该对象必须如实返回 null，不误读旧空间。
+        val moved = adapter(fake, prefix = "daytrace/other")
+            .apply { heads = cache }
+        assertNull(moved.get(key))
+        assertTrue(cache.values.isEmpty())
     }
 
     @Test fun plainEngineRoundTripsOriginalAndSkipsItOnIdleSync() {

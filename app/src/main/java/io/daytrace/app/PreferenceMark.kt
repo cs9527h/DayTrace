@@ -48,7 +48,7 @@ internal fun PreferenceIcon(mark: PreferenceMark, modifier: Modifier = Modifier,
     val ink = tint ?: if (mark == PreferenceMark.Next) colors.outline.copy(alpha=.75f) else colors.secondary
     val accent = ink
     Canvas(modifier.size(22.dp)) {
-        val line = Stroke(1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val line = Stroke(GlyphStroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
         fun point(x: Int, y: Int) = Offset(x.toFloat(), y.toFloat())
         fun path(block: Path.() -> Unit) = drawPath(Path().apply(block), ink, style = line)
         fun stroke(x: Int, y: Int, u: Int, v: Int) =
@@ -233,7 +233,7 @@ internal fun PreferenceIcon(mark: PreferenceMark, modifier: Modifier = Modifier,
                     }
                 }
                 PreferenceMark.Next -> path {
-                    moveTo(9.5f, 5.5f); lineTo(15.5f, 12f); lineTo(9.5f, 18.5f)
+                    moveTo(9.2f, 5.5f); lineTo(14.8f, 12f); lineTo(9.2f, 18.5f)
                 }
             }
         }

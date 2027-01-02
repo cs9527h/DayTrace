@@ -352,6 +352,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(200, b"", {"ETag": f'"{etag}"'})
 
+    def _not_modified(self, etag: str) -> bool:
+        """条件 GET：If-None-Match 命中当前 ETag（弱比较）回 304。"""
+        if_none = self.headers.get("If-None-Match")
+        if not if_none:
+            return False
+        for candidate in if_none.split(","):
+            value = candidate.strip()
+            if value == "*":
+                return True
+            if value.startswith("W/"):
+                value = value[2:]
+            if value.strip('"') == etag:
+                return True
+        return False
+
     def _s3_get(self, full_key: str, head_only: bool):
         with S3.lock:
             obj = S3.objects.get(full_key)
@@ -360,6 +375,8 @@ class Handler(BaseHTTPRequestHandler):
         if snapshot is None:
             return self._s3_error(404, "NoSuchKey")
         body, meta, etag = snapshot
+        if self._not_modified(etag):
+            return self._send(304, b"", {"ETag": f'"{etag}"'})
         headers = {"ETag": f'"{etag}"', "Last-Modified": formatdate(usegmt=True)}
         headers.update(meta)
         range_header = self.headers.get("Range")
@@ -552,6 +569,8 @@ class Handler(BaseHTTPRequestHandler):
         if snapshot is None:
             return self._send(404, b"not found")
         body, etag = snapshot
+        if self._not_modified(etag):
+            return self._send(304, b"", {"ETag": f'"{etag}"'})
         headers = {"ETag": f'"{etag}"', "Last-Modified": formatdate(usegmt=True)}
         range_header = self.headers.get("Range")
         if range_header and not head_only and not self._ignore_range():

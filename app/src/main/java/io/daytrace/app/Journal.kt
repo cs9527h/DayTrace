@@ -438,7 +438,7 @@ fun Journal(
         }
     }
     }
-    if (main) EntryActions(dayOpen, hasDraft) { add(if (dayOpen) selected else today) }
+    EntryActions(dayOpen, hasDraft, visible = main) { add(if (dayOpen) selected else today) }
     if (purge.isNotEmpty()) {
         PaperDialog(onDismissRequest = { purge = emptyList() },
             title = { Text(tr("永久删除 ${purge.size} 条日记？", "永久刪除 ${purge.size} 篇日記？", "Permanently delete ${purge.size} entries?")) },
