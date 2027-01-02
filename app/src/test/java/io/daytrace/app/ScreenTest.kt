@@ -174,12 +174,36 @@ class ScreenTest {
             capture("settings")
             ui.onNodeWithText("导入日记").performScrollTo().assertIsDisplayed()
             capture("data")
+            // Drive both preview dialogs with synthetic counts, without launching
+            // a document picker or giving the test access to a real document.
+            val summary = Preview(4, 3, 2, 1, 0, 0, "fixture", false, false)
+            val uri = android.net.Uri.EMPTY
+            val transfer = ui.runOnIdle { androidx.lifecycle.ViewModelProvider(activity)[Transfer::class.java] }
+            ui.runOnIdle { transfer.preview = uri to summary }
+            await(hasText("导入这份备份？"))
+            ui.onNodeWithText("已有 2 · 内容不同 1", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("取消").performClick()
+            ui.onNodeWithText("导入这份备份？").assertDoesNotExist()
+            ui.runOnIdle {
+                transfer.importPreview = uri to ImportPreview(ImportFormat.CSV, summary, 1, 2)
+            }
+            await(hasText("导入日记？"))
+            ui.onNodeWithText("缺失照片 2 张", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("取消").performClick()
+            ui.onNodeWithText("导入日记？").assertDoesNotExist()
             if (BuildConfig.SYNC_AVAILABLE) {
                 ui.onNodeWithText("网盘同步").performScrollTo().performClick()
                 await(hasText("选择网盘"))
                 ui.onNodeWithText("导入日记").assertDoesNotExist()
                 ui.onNodeWithText("OneDrive").assertIsDisplayed()
                 capture("cloud")
+                ui.onNodeWithText("下一步").performClick()
+                await(hasText("尚未登录"))
+                ui.onNodeWithText("选择网盘").assertDoesNotExist()
+                ui.onNodeWithText("登录 Microsoft 账号").assertIsDisplayed()
+                capture("cloud-login")
+                ui.onNodeWithText("上一步").performScrollTo().performClick()
+                ui.onNodeWithText("尚未登录").assertDoesNotExist()
                 ui.onNodeWithContentDescription("返回").performClick()
             }
             ui.onNodeWithText("主题").performScrollTo()
