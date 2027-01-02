@@ -43,6 +43,10 @@ class PairedSyncTest {
             "create", "join" -> {
                 check(!config.enabled && SyncRunner.runOnce(ctx) == null)
                 check(!store.syncStatus().joined)
+                // The empty CI fixture contains only synthetic records. On API 26
+                // hiding Recents sets FLAG_SECURE, which also prevents screencap.
+                // Opt in on this disposable debug installation only.
+                check(ctx.getSharedPreferences("privacy", 0).edit().putBoolean("hide", false).commit())
                 val input = handoff.readLines()
                 check(handoff.delete())
                 val login = ServerSyncAdapter.login(endpoint, "pairadmin", input.first(), phase)
