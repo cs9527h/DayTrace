@@ -42,8 +42,7 @@ internal suspend fun Store.photoHash(id: String): String? = database {
 
 /** 原图不在本地（只有预览）的照片 ID。 */
 internal suspend fun Store.remoteOnlyPhotoIds(): List<String> = database {
-    val ids = hashes().keys
-    ids.filter { !file(it).isFile }
+    read(false).flatMap { it.photos }.distinct().filterNot { file(it).isFile }
 }
 
 /**
@@ -55,19 +54,29 @@ private suspend fun Store.clearableOriginals(): Map<String, String> = database {
     if (syncMeta("space_id") == null) return@database emptyMap()
     // 与同步收尾同一条线：只有明文对象网盘能点开重下原图，
     // 自建服务器/本地目录不清原图缓存。
-    val channel = SyncChannel.fromId(SyncExperimentConfig(context).channelId)
+    val config = SyncExperimentConfig(context)
+    val channel = SyncChannel.fromId(config.channelId)
+    val targets = config.targets().filter { it.enabled }
+    // 必须有可取回的副本。新网盘正在补传或已暂停时不能清掉下一批的来源。
+    if (!config.enabled || targets.none { it.id == config.activeTargetId } ||
+        targets.any { it.lastSyncAt == 0L || it.lastError != null || it.remaining > 0 }) {
+        return@database emptyMap()
+    }
     if (channel !in setOf(SyncChannel.ONEDRIVE, SyncChannel.S3, SyncChannel.WEBDAV)) {
         return@database emptyMap()
     }
     val protected = runCatching {
-        val state = lastSyncState ?: loadReplicaState()
+        val state = lastSyncState ?: loadReplicaState() ?: return@database emptyMap()
         val hashes = mutableSetOf<String>()
-        state?.conflicts?.values?.forEach { conflict ->
+        state.entities.values.filter { it.lastChangeId !in state.remoteDigests }.forEach {
+            (it.payload as? EntryPayload)?.let { entry -> hashes += entry.photoHashes }
+        }
+        state.conflicts.values.forEach { conflict ->
             conflict.versions.forEach { record ->
                 (record.payload as? EntryPayload)?.let { hashes += it.photoHashes }
             }
         }
-        state?.outbox?.forEach { change ->
+        state.outbox.forEach { change ->
             (change.payload as? EntryPayload)?.let { hashes += it.photoHashes }
         }
         hashes

@@ -629,4 +629,19 @@ class StoreSyncTest {
         assertTrue(File(context.filesDir, "profile/avatar.img").length() > 0)
         assertEquals(0, store.syncStatus().pendingCount)
     }
+
+    @Test fun rebindClearsPriorAnchorRowsEvenWhenNewSpaceHasNoIndexYet() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        store.rebindSyncFresh("first")
+        store.save(Entry(text = "合成记录"))
+        assertTrue(SyncEngine(store.openSyncReplica()).sync(MemoryAdapter()).succeeded)
+        assertEquals(1, syncRowCount("sync_anchor_entries"))
+        store.rebindSyncFresh("second")
+        assertEquals(0, syncRowCount("sync_anchor_entries"))
+        val second = MemoryAdapter()
+        assertTrue(SyncEngine(store.openSyncReplica()).sync(second).succeeded)
+        val reopened = Store(context).openSyncReplica()
+        assertEquals(1, reopened.indexAnchor()!!.entries.size)
+        assertTrue(SyncEngine(reopened).sync(second).succeeded)
+    }
 }

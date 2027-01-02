@@ -722,7 +722,8 @@ internal data class SyncTarget(
     val enabled: Boolean,
     val lastSyncAt: Long,
     val lastError: String?,
-    val plaintextVerifiedFor: String?
+    val plaintextVerifiedFor: String?,
+    val remaining: Int = 0
 ) {
     fun encode(): String {
         fun b64(v: String?) = java.util.Base64.getUrlEncoder().withoutPadding()
@@ -732,7 +733,7 @@ internal data class SyncTarget(
         return listOf(
             b64(id), b64(channelId), b64(spaceId), b64(paramsText),
             b64(treeUri), if (enabled) "1" else "0",
-            lastSyncAt.toString(), b64(lastError), b64(plaintextVerifiedFor)
+            lastSyncAt.toString(), b64(lastError), b64(plaintextVerifiedFor), remaining.toString()
         ).joinToString(";")
     }
     companion object {
@@ -742,7 +743,7 @@ internal data class SyncTarget(
                 java.util.Base64.getUrlDecoder().decode(v), Charsets.UTF_8
             ).takeIf { it.isNotEmpty() }
             val f = line.split(";")
-            if (f.size != 9) return null
+            if (f.size !in 9..10) return null
             val params = unb64(f[3])?.split(",")?.mapNotNull { pair ->
                 val i = pair.indexOf('=')
                 if (i <= 0) null else pair.substring(0, i) to
@@ -754,7 +755,8 @@ internal data class SyncTarget(
                 spaceId = unb64(f[2]) ?: return null,
                 params = params, treeUri = unb64(f[4]),
                 enabled = f[5] == "1", lastSyncAt = f[6].toLongOrNull() ?: 0L,
-                lastError = unb64(f[7]), plaintextVerifiedFor = unb64(f[8])
+                lastError = unb64(f[7]), plaintextVerifiedFor = unb64(f[8]),
+                remaining = f.getOrNull(9)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
             )
         }.getOrNull()
     }

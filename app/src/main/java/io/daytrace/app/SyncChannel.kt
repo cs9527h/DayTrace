@@ -307,14 +307,13 @@ internal class SyncCredentialStore(context: Context) {
     fun has(spaceId: String, channel: SyncChannel): Boolean =
         fileFor(spaceId, channel).isFile
 
-    /** 删除某空间全部渠道凭据与对应 Keystore 包装密钥（退出空间时）。 */
+    fun delete(spaceId: String, channel: SyncChannel) {
+        fileFor(spaceId, channel).delete()
+        runCatching { AndroidKeystoreWrapper(contextId(spaceId, channel)).deleteKey() }
+    }
+
     fun deleteAll(spaceId: String) {
-        SyncChannel.entries.forEach { channel ->
-            fileFor(spaceId, channel).delete()
-            runCatching {
-                AndroidKeystoreWrapper(contextId(spaceId, channel)).deleteKey()
-            }
-        }
+        SyncChannel.entries.forEach { channel -> delete(spaceId, channel) }
     }
 
     private fun writeBytesAtomic(target: File, bytes: ByteArray) {

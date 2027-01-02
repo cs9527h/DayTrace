@@ -2688,7 +2688,7 @@ class SyncEngine(
             }
         }
         val index = SyncIndexCodec.decodeIndex(
-            SyncIndexCompression.unpack(decodeMaybeEncrypted(INDEX_KEY, indexObject.bytes))
+            String(decodeMaybeEncrypted(INDEX_KEY, indexObject.bytes), StandardCharsets.UTF_8)
         )
         if (index.spaceId != meta.spaceId) {
             throw SyncException.Integrity("同步数据不一致，已停止同步")
@@ -2699,7 +2699,7 @@ class SyncEngine(
             val stored = adapter.get(key)
                 ?: throw SyncException.Integrity("同步数据不完整，已停止同步")
             val checkpoint = SyncIndexCodec.decodeCheckpoint(
-                SyncIndexCompression.unpack(decodeMaybeEncrypted(key, stored.bytes))
+                String(decodeMaybeEncrypted(key, stored.bytes), StandardCharsets.UTF_8)
             )
             if (checkpoint.spaceId != meta.spaceId ||
                 checkpoint.throughSeq != index.checkpointSeq ||

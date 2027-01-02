@@ -109,3 +109,32 @@ class SyncBatchTest {
         assertEquals("webdav", results[2].getOrThrow())
     }
 }
+
+/** 真实适配器共用首次合并路径，覆盖首批、压缩索引、续传及无变化轮次。 */
+internal fun verifyFirstMerge78(remote: SyncAdapter) {
+    val before = SyncReplica.inMemory("other-device")
+    before.upsertEntry("prior", EntryPayload("旧记录", 42L, "UTC"))
+    assertTrue(SyncEngine(before).sync(remote).succeeded)
+    val phone = SyncReplica.inMemory("phone")
+    repeat(78) { phone.upsertEntry("local-$it", EntryPayload("合成 $it", 43L + it, "UTC")) }
+    val first = SyncEngine(phone, pushBatchLimit = 4, pullBatchLimit = 8)
+    val pull = first.pull(remote)
+    assertTrue(pull.toString(), pull.succeeded)
+    assertEquals(1, pull.pulled)
+    val initial = first.sync(remote)
+    assertTrue(initial.toString(), initial.succeeded)
+    assertEquals(74, initial.remaining)
+    repeat(4) {
+        val report = SyncEngine(phone, pushBatchLimit = 20, pullBatchLimit = 40).sync(remote)
+        assertTrue(report.toString(), report.succeeded)
+    }
+    assertTrue(phone.pendingChanges().isEmpty())
+    val reader = SyncReplica.inMemory("reader")
+    val read = SyncEngine(reader).pull(remote)
+    assertTrue(read.toString(), read.succeeded)
+    assertEquals(79, read.pulled)
+    assertEquals(phone.exportState().entities, reader.exportState().entities)
+    val idle = first.sync(remote)
+    assertTrue(idle.toString(), idle.succeeded)
+    assertEquals(0, idle.pushed + idle.pulled + idle.remaining)
+}

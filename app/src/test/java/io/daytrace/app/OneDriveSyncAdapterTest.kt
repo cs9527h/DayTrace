@@ -104,6 +104,7 @@ class OneDriveSyncAdapterTest {
                     "\"file\":{}}"
             }
 
+        @Synchronized
         override fun execute(
             policy: HttpSyncPolicy,
             method: String,
@@ -624,6 +625,14 @@ class OneDriveSyncAdapterTest {
             .apply { heads = cache }
         assertNull(moved.get(key))
         assertTrue(cache.values.isEmpty())
+    }
+
+    @Test fun personalAccountFirstMergeAndCompressedIndex() {
+        val fake = FakeGraph(mkdirRejectsConflictBehavior = true)
+        val drive = adapter(fake)
+        drive.probeCapabilities()
+        verifyFirstMerge78(drive)
+        assertEquals(0, fake.illegalPaths)
     }
 
     @Test fun plainEngineRoundTripsOriginalAndSkipsItOnIdleSync() {

@@ -340,6 +340,13 @@ class SyncNetworkAdapterTest {
     }
 
     @Test
+    fun s3FirstMergeAndCompressedIndex() {
+        val cloud = s3Adapter()
+        cloud.probeCapabilities()
+        verifyFirstMerge78(cloud)
+    }
+
+    @Test
     fun s3ContractAgainstMock() = runNetworkContract(s3Adapter())
 
     @Test

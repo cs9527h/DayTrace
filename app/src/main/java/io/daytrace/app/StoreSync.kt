@@ -579,7 +579,9 @@ internal fun SQLiteDatabase.writeReplicaState(state: ReplicaState, previous: Rep
             pendingDeletionRows(state), previous?.let { pendingDeletionRows(it) }
         )
     }
-    if (previous?.indexAnchor != state.indexAnchor) {
+    // previous == null 表示整库换入。新空间尚无索引时也必须清理旧空间明细，
+    // 否则新索引第一次增量写入后，重启会把两个网盘的条目读成同一个锚点。
+    if (previous == null || previous.indexAnchor != state.indexAnchor) {
         diffTable(
             "sync_anchor_entries", listOf("change_id"),
             listOf("change_id", "entity_id", "digest"),

@@ -136,6 +136,8 @@ class SyncChannelTest {
             lastError = "同步未完成（同步 · 索引）", plaintextVerifiedFor = "mark"
         )
         assertEquals(target, SyncTarget.decode(target.encode()))
+        assertEquals(target, SyncTarget.decode(target.encode().substringBeforeLast(';')))
+        assertEquals(78, SyncTarget.decode(target.copy(remaining = 78).encode())?.remaining)
         assertEquals(null, SyncTarget.decode("garbage"))
         // 参数 map 还原渠道参数不丢字段。
         val params = SyncChannelParams.fromMap(target.params)

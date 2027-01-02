@@ -49,6 +49,7 @@ import java.util.concurrent.TimeUnit
  */
 internal object SyncRunner {
     private val sessionLock = Mutex()
+    private val relayLock = Mutex()
     private val oneDriveHeads = java.util.concurrent.ConcurrentHashMap<String, OneDriveSyncAdapter.HeadCache>()
 
     suspend fun <T> exclusive(action: suspend () -> T): T = sessionLock.withLock { action() }
@@ -89,7 +90,8 @@ internal object SyncRunner {
                         root.updateTarget(target.id) {
                             it.copy(params = SyncChannelParams.fromConfig(config).toMap(),
                                 lastSyncAt = config.lastSyncAt, lastError = config.lastError,
-                                plaintextVerifiedFor = config.plaintextVerifiedFor)
+                                plaintextVerifiedFor = config.plaintextVerifiedFor,
+                                remaining = maxOf(report.remaining, session.replica.pendingChanges().size))
                         }
                         if (active == target.id) {
                             root.putChannelParams(SyncChannelParams.fromConfig(config).toMap())
@@ -125,7 +127,8 @@ internal object SyncRunner {
                 if (relay || reports.any { it.succeeded && it.backgroundPending }) {
                     SyncScheduler.enqueueContinuation(context)
                 } else if (merged.succeeded && merged.conflicts == 0 && root.previewOnlyPhotos &&
-                    onlyTarget == null && targets.any { it.id == active }) {
+                    merged.pushed + merged.pulled > 0 && onlyTarget == null && targets.any { it.id == active }) {
+                    runCatching { store.clearOriginalCache() }
                 }
                 merged
             } finally {
@@ -198,15 +201,26 @@ internal object SyncRunner {
             val previewOnly = config.previewOnlyPhotos && channel in setOf(
                 SyncChannel.ONEDRIVE, SyncChannel.S3, SyncChannel.WEBDAV
             )
+            val pushLimit = if (first) 4 else 20
+            // 中继照片时只取本批待传且本机缺失的原图，避免添加网盘时先下载整个图库。
+            if (multi) {
+                val needed = replica.pendingChanges().take(pushLimit).flatMap {
+                    (it.payload as? io.daytrace.app.sync.EntryPayload)?.photoHashes.orEmpty()
+                }.filterNot { replica.hasBlob(it) }.toSet()
+                if (needed.isNotEmpty()) relayLock.withLock {
+                    val ids = store.database { hashes().filterValues { it in needed }.keys }
+                    retrieve(context, ids, config.activeTargetId)
+                }
+            }
             val engine = SyncEngine(
                 replica = replica,
                 requireMultiDeviceSafety = true,
                 expectedSpaceId = spaceId,
                 dataKey = null,
-                previewOnlyPhotos = previewOnly && !multi,
+                previewOnlyPhotos = previewOnly,
                 // 所有渠道同一逻辑：只传变化，每轮限批，首次全量
                 // 后台慢慢续传，不阻塞设置页与日记使用。
-                pushBatchLimit = if (first) 4 else 20,
+                pushBatchLimit = pushLimit,
                 pullBatchLimit = if (first) 8 else 40,
                 migrationBatchLimit = 8
             )
@@ -226,10 +240,11 @@ internal object SyncRunner {
                 }
             val conflicted = report.state == io.daytrace.app.sync.SyncState.CONFLICTED || report.conflicts > 0
             if (report.succeeded && !conflicted) {
-                if (!previewOnly && objectChannel) {
+                if (!previewOnly && objectChannel && primary) {
                     // 自动下载原图也限批后台续传，不拖住本轮同步。
                     val missing = store.remoteOnlyPhotoIds()
-                    missing.take(8).forEach { fetchOneOriginal(store, adapter, it) }
+                    if (multi) relayLock.withLock { retrieve(context, missing.take(8)) }
+                    else missing.take(8).forEach { fetchOneOriginal(store, adapter, it) }
                     if (missing.size > 8) report = report.copy(
                         backgroundPending = true, remaining = report.remaining + missing.size - 8
                     )
@@ -293,14 +308,14 @@ internal object SyncRunner {
         exclusive { withContext(Dispatchers.IO) { retrieve(context, photoIds) } }
     }
 
-    internal suspend fun retrieve(context: Context, photoIds: Collection<String>) {
+    private suspend fun retrieve(context: Context, photoIds: Collection<String>, exclude: String? = null) {
         val store = Store.get(context)
         val missing = photoIds.filterNot { store.originalPresent(it) }.toMutableSet()
         if (missing.isEmpty()) return
         val root = SyncExperimentConfig(context)
         if (!root.enabled) throw SyncException.Permanent("请先开启网盘同步")
         var failure: Exception? = null
-        for (target in root.targets().filter { it.enabled }.sortedByDescending { it.id == root.activeTargetId }) {
+        for (target in root.targets().filter { it.enabled && it.id != exclude }.sortedByDescending { it.id == root.activeTargetId }) {
             try {
                 val config = SyncExperimentConfig(context, target.id).apply { applyTarget(target) }
                 val channel = SyncChannel.fromId(target.channelId)
@@ -525,7 +540,7 @@ internal object SyncScheduler {
             .enqueueUniqueWork(AFTER_SAVE, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
     }
 
-    /** 应用启动时检查：有待同步队列才调度一轮，未启用直接返回。 */
+    /** 应用启动时检查其他设备的增量，未启用直接返回。 */
     suspend fun checkOnStartup(context: Context) {
         val config = SyncExperimentConfig(context)
         if (!config.enabled || !config.autoSync) return

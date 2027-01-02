@@ -229,7 +229,11 @@ internal fun Profile(
         runCatching {
             val synced = store.profilePayload()
             if (synced.nickname.isEmpty() && synced.avatarBase64.isEmpty() &&
-                (nickname.isNotBlank() || avatarFile.exists())) {
+                (nickname.isNotBlank() || avatarFile.exists()) &&
+                !store.database {
+                    (store.lastSyncState ?: loadReplicaState())?.entities
+                        ?.containsKey(io.daytrace.app.sync.SyncReplica.PROFILE_ENTITY_ID) == true
+                }) {
                 // 旧版只存本机的头像昵称，首次打开个人页补进同步。
                 val encoded = if (avatarFile.exists()) withContext(Dispatchers.IO) {
                     encodeAvatarForSync(avatarFile.readBytes())

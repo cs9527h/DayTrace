@@ -91,7 +91,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     var pendingAction by rememberSaveable { mutableStateOf("") }
     var pendingSetup by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
     var mergeConfirm by remember { mutableStateOf(false) }
-    var stopConfirm by remember { mutableStateOf(false) }
+    var mergeCloud by rememberSaveable { mutableStateOf(true) }
     var forgetConfirm by remember { mutableStateOf(false) }
     var editOpen by rememberSaveable { mutableStateOf(false) }
     var addingChannel by rememberSaveable { mutableStateOf(false) }
@@ -441,8 +441,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     config.targets()
                     val oldId = config.activeTargetId
                     if (oldId != null && config.spaceId != id) {
-                        stage = "originals"
-                        SyncRunner.retrieve(context, store.remoteOnlyPhotoIds())
                         store.saveSyncTargetSnapshot(oldId)
                     }
                     stage = "join"
@@ -471,6 +469,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 stage = if (mergeFirst) "merge" else "new-upload"
                 SyncRunner.runOnce(context, mergeFirst, config.activeTargetId)
             })
+            if (!done.succeeded && done.problem?.retryable == true) SyncScheduler.enqueueManual(context)
             withContext(Dispatchers.Main) { addingChannel = false }
             when {
                 !done.succeeded -> "首次同步未完成，请检查网盘后重试。" +
@@ -753,11 +752,19 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         config.targets().forEach { target ->
                             SyncRow(
                                 channelName(SyncChannel.fromId(target.channelId)),
-                                target.lastError ?: if (target.lastSyncAt == 0L)
-                                    tr("尚未同步", "尚未同步", "Not synced yet")
-                                else tr("上次同步 ", "上次同步 ", "Last synced ") +
-                                    DateFormat.getDateTimeInstance()
-                                        .format(Date(target.lastSyncAt)),
+                                listOfNotNull(
+                                    target.lastError,
+                                    if (target.remaining > 0)
+                                        tr("${target.remaining} 项待同步", "${target.remaining} 項待同步", "${target.remaining} pending")
+                                    else null,
+                                    if (target.lastSyncAt > 0L)
+                                        tr("上次同步 ", "上次同步 ", "Last synced ") +
+                                            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                                                .format(Date(target.lastSyncAt))
+                                    else if (target.remaining == 0 && target.lastError == null)
+                                        tr("尚未同步", "尚未同步", "Not synced yet")
+                                    else null
+                                ).joinToString("\n"),
                                 checked = target.enabled,
                                 enabled = !busy
                             ) {
@@ -865,10 +872,15 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     if (wizardStep == 2) {
                         SyncGroup(channelName(channel)) {
-                            Text(tr("下一步可合并网盘日记，也可以只上传本机日记。",
-                                    "下一步可合併網盤日記，也可以只上傳本機日記。",
-                                    "Next, merge entries from the cloud or start with this phone’s entries only."),
-                                modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+                            ChannelChoiceRow(tr("合并并继续", "合併並繼續", "Merge"),
+                                tr("换机选这项。旧数据不完整时另建空间，保留旧文件。",
+                                    "換機選這項。舊資料不完整時另建空間，保留舊檔案。",
+                                    "Restore from the cloud. Incomplete spaces are kept separately."),
+                                mergeCloud, !busy) { mergeCloud = true }
+                            ChannelChoiceRow(tr("空白加入", "空白加入", "Start fresh"),
+                                tr("新建空间，只上传本机日记。", "新增空間，只上傳本機日記。",
+                                    "Upload only this phone’s entries to a new space."),
+                                !mergeCloud, !busy) { mergeCloud = false }
                         }
                         Row(Modifier.fillMaxWidth().padding(JournalStyle.pageInset),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -876,7 +888,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                 Text(tr("上一步", "上一步", "Back"))
                             }
-                            Button(onClick = { askMerge { confirm -> setupObjectChannel(channel, confirm) } },
+                            Button(onClick = { setupObjectChannel(channel, mergeCloud) },
                                 enabled = !busy && channelLoginMissing(channel, formState).isEmpty(),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                 Text(tr("开启同步", "開啟同步", "Turn on sync"))
@@ -1013,13 +1025,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     SyncGroup(tr("同步", "同步", "Sync")) {
                         SyncRow(
-                            tr("停止同步", "停止同步", "Stop sync"),
-                            tr("暂停自动同步，日记保留", "暫停自動同步，日記保留", "Pauses automatic sync; diaries stay"),
-                            enabled = !busy
-                        ) { stopConfirm = true }
-                        SyncRow(
                             tr("断开同步", "斷開同步", "Disconnect"),
-                            tr("退出网盘账号同步，不删日记；重新登录同一账号可恢复", "退出網盤帳號同步，不刪日記；重新登入同一帳號可恢復", "Stops syncing with this cloud account; diaries stay. Sign in again to resume"),
+                            channelName(currentChannel),
                             enabled = !busy
                         ) { forgetConfirm = true }
                     }
@@ -1076,34 +1083,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             }
         )
     }
-    if (stopConfirm) {
-        PaperDialog(
-            onDismissRequest = { stopConfirm = false },
-            title = { Text(tr("停止同步？", "停止同步？", "Stop sync?")) },
-            text = {
-                Text(
-                    tr(
-                        "暂停同步并取消后台任务；日记保留，可重新开启。",
-                        "暫停同步並取消背景工作；日記保留，可重新開啟。",
-                        "Sync pauses and background work is cancelled; diaries stay."
-                    )
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    stopConfirm = false
-                    config.enabled = false
-                    SyncScheduler.cancelAll(context)
-                    revision++
-                }) { Text(tr("停止", "停止", "Stop")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { stopConfirm = false }) {
-                    Text(tr("取消", "取消", "Cancel"))
-                }
-            }
-        )
-    }
     if (forgetConfirm) {
         PaperDialog(
             onDismissRequest = { forgetConfirm = false },
@@ -1122,7 +1101,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     forgetConfirm = false
                     run {
                         val spaceId = config.spaceId
-                        SyncScheduler.cancelAll(context)
+                        if (config.targets().size <= 1) SyncScheduler.cancelAll(context)
                         if (spaceId != null &&
                             currentChannel == SyncChannel.SERVER
                         ) {
@@ -1137,28 +1116,22 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 adapter.revokeCurrentDevice()
                             }
                         }
-                        if (spaceId != null) {
-                            // 旧钥匙文件保留：旧版数据未迁移前删掉会
-                            // 失去唯一可读材料；明文同步不再使用它。
-                            SyncCredentialStore(context).deleteAll(spaceId)
-                        }
-                        // 暂存令牌一并清除，不留无主凭据。
-                        OneDriveAuthStaging.clearStagedTokens(context)
-                        if (currentChannel == SyncChannel.LOCAL) {
-                            SafSyncAdapter.releasePersistable(
-                                context, config.treeUri
-                            )
-                        }
                         SyncRunner.exclusive {
+                            val oldUri = config.treeUri
                             config.activeTargetId?.let { store.saveSyncTargetSnapshot(it) }
-                            val next = config.targets().firstOrNull { it.id != config.activeTargetId }
+                            val next = config.targets().filter { it.id != config.activeTargetId }
+                                .maxByOrNull { if (it.enabled) 1 else 0 }
                             if (next != null) store.activateSyncTarget(next.id, next.spaceId)
                             config.clearSpace()
                             if (next != null) {
                                 config.applyTarget(next)
                                 config.enabled = config.targets().any { it.enabled }
                                 SyncScheduler.updatePeriodic(context)
+                                if (config.enabled) SyncScheduler.enqueueManual(context)
                             }
+                            if (spaceId != null) SyncCredentialStore(context).delete(spaceId, currentChannel)
+                            if (currentChannel == SyncChannel.ONEDRIVE) OneDriveAuthStaging.clearStagedTokens(context)
+                            if (currentChannel == SyncChannel.LOCAL) SafSyncAdapter.releasePersistable(context, oldUri)
                         }
                         withContext(Dispatchers.Main) {
                             devices = emptyList()
@@ -1381,7 +1354,7 @@ private fun SyncRow(
     val colors = MaterialTheme.colorScheme
     // 开关行整行可点（Role.Switch），与设置页同一 PaperSwitch；
     // 状态文案（已开启/已暂停）与开关图形双重表达，不只靠颜色。
-    val toggle = if (checked == null) Modifier
+    val toggle = if (checked == null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = action)
         else Modifier.toggleable(checked, enabled = enabled, role = Role.Switch) { action() }
     Row(
         Modifier.fillMaxWidth().then(toggle).heightIn(min = 53.dp)
@@ -1405,9 +1378,8 @@ private fun SyncRow(
         if (checked != null) {
             PaperSwitch(checked, enabled)
         } else if (enabled) {
-            TextButton(onClick = action) {
-                Text(actionLabel ?: tr("打开", "開啟", "Open"))
-            }
+            if (actionLabel != null) Text(actionLabel, color = colors.primary)
+            else PreferenceIcon(PreferenceMark.Next, Modifier.size(15.dp))
         }
     }
 }
