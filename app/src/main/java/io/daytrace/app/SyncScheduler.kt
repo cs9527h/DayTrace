@@ -83,13 +83,19 @@ internal object SyncRunner {
                 }
                 config.plaintextVerifiedFor = plaintextMark
             }
+            // 仅预览只适用于明文对象网盘（OneDrive/S3/WebDAV）：
+            // 自建服务器/本地目录的原图下载路径不同，清掉本地原图
+            // 会让点开下载无路可走，这两个渠道保持原图在本地。
+            val previewOnly = config.previewOnlyPhotos && channel in setOf(
+                SyncChannel.ONEDRIVE, SyncChannel.S3, SyncChannel.WEBDAV
+            )
             val replica = store.openSyncReplica()
             val engine = SyncEngine(
                 replica = replica,
                 requireMultiDeviceSafety = true,
                 expectedSpaceId = spaceId,
                 dataKey = null,
-                previewOnlyPhotos = config.previewOnlyPhotos
+                previewOnlyPhotos = previewOnly
             )
             engine.onProgress = { SyncProgressBus.state.value = it }
             val report = engine.sync(adapter)
@@ -98,7 +104,7 @@ internal object SyncRunner {
                 // 仅预览清已同步原图缓存、补传旧数据缩略图；
                 // 自动下载补齐本地缺失原图。失败下轮再试。
                 runCatching {
-                    if (config.previewOnlyPhotos) {
+                    if (previewOnly) {
                         store.clearOriginalCache()
                         uploadMissingThumbs(context, store, adapter)
                     } else {

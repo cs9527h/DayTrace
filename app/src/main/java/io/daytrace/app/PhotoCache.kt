@@ -53,6 +53,12 @@ internal suspend fun Store.remoteOnlyPhotoIds(): List<String> = database {
  */
 private suspend fun Store.clearableOriginals(): Map<String, String> = database {
     if (syncMeta("space_id") == null) return@database emptyMap()
+    // 与同步收尾同一条线：只有明文对象网盘能点开重下原图，
+    // 自建服务器/本地目录不清原图缓存。
+    val channel = SyncChannel.fromId(SyncExperimentConfig(context).channelId)
+    if (channel !in setOf(SyncChannel.ONEDRIVE, SyncChannel.S3, SyncChannel.WEBDAV)) {
+        return@database emptyMap()
+    }
     val protected = runCatching {
         val state = lastSyncState ?: loadReplicaState()
         val hashes = mutableSetOf<String>()
