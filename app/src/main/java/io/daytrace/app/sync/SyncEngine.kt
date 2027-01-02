@@ -1034,7 +1034,9 @@ class SyncEngine(
      * （各设备生成的缩略图字节可略有不同，画面一致即可）。
      */
     private fun uploadPreview(adapter: SyncAdapter, hash: String) {
-        if (dataKeyCopy != null) return
+        // 只在仅预览模式传缩略图：自动下载原图/自建服务器等
+        // 不走预览的渠道不往远端多写 thumbs/ 对象。
+        if (!previewOnlyPhotos || dataKeyCopy != null) return
         val preview = try {
             replica.getPreview(hash)
         } catch (_: Exception) {

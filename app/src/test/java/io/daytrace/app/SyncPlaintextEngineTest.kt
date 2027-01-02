@@ -260,7 +260,7 @@ class SyncPlaintextEngineTest {
         val hash = a.putBlob(photo)
         a.putPreview(hash, thumb)
         a.upsertEntry("e1", entry("带图日记", listOf(hash)))
-        assertTrue(SyncEngine(a, dataKey = null).sync(remote).succeeded)
+        assertTrue(SyncEngine(a, dataKey = null, previewOnlyPhotos = true).sync(remote).succeeded)
         // 原图与缩略图都在网盘
         assertArrayEquals(photo, remote.get(SyncEngine.blobKey(hash))!!.bytes)
         assertArrayEquals(thumb, remote.get(SyncEngine.thumbKey(hash))!!.bytes)
