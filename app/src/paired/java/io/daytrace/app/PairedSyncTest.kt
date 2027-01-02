@@ -121,6 +121,10 @@ class PairedSyncTest {
         check(entry.tags == "散步" && entry.favorite)
         check(store.snapshot().stamps[day.toString()] == "hope")
         check(store.verify().isEmpty())
+        // 仅预览默认开启：原图可能只在云端，点开下载后校验原图哈希。
+        if (!store.file(entry.photos.single()).isFile) {
+            SyncRunner.fetchOriginal(ctx, entry.photos.single())
+        }
         val image = sha256Hex(store.file(entry.photos.single()).readBytes())
         val state = sha256Hex(entry.copy(photos = listOf(image)).toString().toByteArray())
         val identity = sha256Hex(store.syncStatus().deviceId!!.toByteArray())

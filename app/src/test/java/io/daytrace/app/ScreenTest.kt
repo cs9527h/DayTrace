@@ -307,7 +307,7 @@ class ScreenTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity = it }
             await(hasText("Late summer, 17"))
-            val title = ui.onNodeWithText("September 2024")
+            val title = ui.onNodeWithText("September 2024", useUnmergedTree = true)
             val top = title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
             capture("tall-title")
             ui.onNode(hasScrollToIndexAction()).performScrollToIndex(9)
