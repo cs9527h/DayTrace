@@ -771,7 +771,8 @@ class SyncEngine(
         val outcomes = parallelMap(toUpload) { change ->
             try {
                 val entry = uploadChange(
-                    adapter, pre.meta.spaceId, change, counters, batchBlobs
+                    adapter, pre.meta.spaceId, change, counters, batchBlobs,
+                    checkLegacyChange = pre.index != null
                 )
                 change to Result.success(entry)
             } catch (e: SyncException) {
@@ -940,7 +941,8 @@ class SyncEngine(
         spaceId: String,
         change: SyncChange,
         counters: Counters,
-        batch: BatchBlobs
+        batch: BatchBlobs,
+        checkLegacyChange: Boolean = true
     ): IndexEntry {
         val blobRefs = uploadBlobs(adapter, spaceId, change, counters, batch)
         val key = newChangeKey(change.changeId)
@@ -958,6 +960,17 @@ class SyncEngine(
         // 直接条件创建：新对象一次请求完成；已存在时
         // putIfAbsentVerified 读回校验语义一致才算幂等成功，
         // 同 ID 异内容隔离。省掉旧版每条变更先 GET 的一轮往返。
+        if (readablePlain && checkLegacyChange) {
+            // 同 ID 旧式 .sync 若已被人抢先写入异内容，写 .md
+            // 前必须拦截，不能两份并存让回退读取读到伪造版。
+            val legacyKey = changeKey(change.changeId)
+            if (adapter.head(legacyKey) != null) {
+                val legacy = adapter.get(legacyKey)
+                if (legacy != null) {
+                    verifyChangeObject(legacyKey, legacy.bytes, change)
+                }
+            }
+        }
         val bytes = transformBytes(key, plain)
         checkObjectSize(adapter, bytes.size)
         if (dataKeyCopy != null) {
@@ -1043,6 +1056,9 @@ class SyncEngine(
             null
         }
 
+        fun isBatchConfirmed(hash: String): Boolean =
+            hash in confirmedInBatch
+
         fun confirm(hash: String, ref: BlobRef) {
             confirmed[ref.objectId] = ref
             confirmedByHash[hash] = ref
@@ -1080,10 +1096,32 @@ class SyncEngine(
             val known = batch.known(
                 hash, objectId, allowSeed = localSize != null
             )
-            if (known != null) {
+            if (known != null && batch.isBatchConfirmed(hash)) {
                 refs += known
                 if (batch.previewsSent.add(hash)) uploadPreview(adapter, hash)
                 continue
+            }
+            if (known != null) {
+                // 索引登记只证明曾经传过，不证明远端现在完好：
+                // 跳过上传前 HEAD 核对大小与摘要型 etag，远端被
+                // 替换/损坏时完整性失败保留队列，不误判成功出队。
+                // 对象已消失则落到下方重新上传自愈。
+                val meta = adapter.head(BLOB_PREFIX + known.objectId)
+                if (meta != null) {
+                    if (meta.sizeBytes != known.sizeBytes ||
+                        (meta.etag != null && isSha256Hex(meta.etag) &&
+                            meta.etag != known.objectDigest)
+                    ) {
+                        throw SyncException.Integrity(
+                            "远端附件与索引登记不一致，已隔离: $hash"
+                        )
+                    }
+                    refs += known
+                    if (batch.previewsSent.add(hash)) {
+                        uploadPreview(adapter, hash)
+                    }
+                    continue
+                }
             }
             val mine = java.util.concurrent.CompletableFuture<BlobRef>()
             val existing = batch.inFlight.putIfAbsent(hash, mine)
@@ -2115,7 +2153,10 @@ class SyncEngine(
             val allOldChanges = changeMetas.map { it.key }.filter {
                 it.endsWith(CHANGE_SUFFIX)
             }
-            val oldChanges = allOldChanges.take(migrationBatchLimit * 2)
+            val oldChanges = allOldChanges.take(
+                if (migrationBatchLimit >= Int.MAX_VALUE / 2) Int.MAX_VALUE
+                else migrationBatchLimit * 2
+            )
             if (allOldChanges.size > oldChanges.size) {
                 migrationPending = true
                 counters.backgroundPending = true

@@ -92,13 +92,14 @@ class SyncAuditOptimizationTest {
         assertEquals(1, remote.blobPuts.get())
         assertEquals(1, first.blobsUploaded)
 
-        // 索引已登记该 blob：新变更引用时零 HEAD/PUT/GET。
+        // 索引已登记该 blob：新变更引用时零 PUT/GET，
+        // 只一次 HEAD 核对远端未被替换（数据安全优先）。
         remote.reset()
         replica.upsertEntry("e3", entry("日记3", listOf(hash)))
         val second = engine.sync(remote)
         assertTrue(second.toString(), second.succeeded)
         assertEquals(0, remote.blobPuts.get())
-        assertEquals(0, remote.blobHeads.get())
+        assertEquals(1, remote.blobHeads.get())
         assertEquals(0, remote.blobGets.get())
         assertEquals(0, second.blobsUploaded)
 

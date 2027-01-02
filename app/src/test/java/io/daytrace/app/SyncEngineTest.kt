@@ -527,7 +527,7 @@ class SyncEngineTest {
         b.sync(LocalDirAdapter(root))
         assertEquals("本地目录同步", b.entryText("entry-1"))
         assertTrue(b.replica.hasBlob(hash))
-        assertTrue(File(root, SyncEngine.BLOB_PREFIX + hash).isFile)
+        assertTrue(File(root, SyncEngine.blobKey(hash, "jpg")).isFile)
         assertTrue(
             File(root, SyncEngine.CHANGE_PREFIX).listFiles()!!.isNotEmpty()
         )
