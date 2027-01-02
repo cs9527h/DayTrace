@@ -349,7 +349,20 @@ internal class SyncSpaceKeys(context: Context) {
 
     /** 采纳网盘中保存的数据密钥（纯纯写作式：登录同一网盘账号自动取得）。 */
     fun installDataKey(spaceId: String, dataKey: ByteArray, epoch: Long = 1L) {
-        require(dataKey.size == SyncCrypto.DATA_KEY_BYTES) { "数据密钥长度非法" }
+        require(dataKey.size == SyncCrypto.DATA_KEY_BYTES && epoch > 0) { "同步密钥无效" }
+        // Signing back in cannot silently replace a local key or roll back its
+        // epoch. Key rotation has its own authenticated adoption path.
+        if (hasKey(spaceId)) {
+            val current = loadDataKey(spaceId)
+            try {
+                if (keyEpoch(spaceId) != epoch || !java.security.MessageDigest.isEqual(current, dataKey)) {
+                    throw SyncException.Permanent("网盘与本机的密钥不一致，已保留本机密钥并暂停同步")
+                }
+                return
+            } finally {
+                SyncCrypto.wipe(current)
+            }
+        }
         storeWrapped(spaceId, dataKey)
         if (epoch > 1L) writeTextAtomic(epochFile(spaceId), epoch.toString())
         else epochFile(spaceId).delete()

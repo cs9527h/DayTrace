@@ -130,7 +130,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = e.message ?: "操作失败"
+                message = syncProblem(e)
             } finally {
                 busy = false
                 refresh()
@@ -722,9 +722,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                     report == null -> "同步未开启"
                                     report.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
                                     report.succeeded ->
-                                        "同步完成：推送 ${report.pushed}，拉取 ${report.pulled}" +
-                                            if (report.conflicts > 0) "，新冲突 ${report.conflicts}" else ""
-                                    else -> "同步未完成：${report.errors.firstOrNull() ?: "请重试"}"
+                                        "同步完成。上传 ${report.pushed} 条，下载 ${report.pulled} 条。"
+                                    else -> "同步未完成，请检查网络和网盘空间后重试。"
                                 }
                             }
                         }
@@ -1084,6 +1083,23 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 }
             }
         )
+    }
+}
+
+// Never display transport diagnostics, temporary URLs or provider response bodies.
+private fun syncProblem(error: Exception): String {
+    val reason = error.message.orEmpty()
+    return when {
+        "旧手机" in reason -> "请先在旧手机上同步一次，再用这台手机登录同一网盘。"
+        "404" in reason -> "网盘仍找不到文件或文件夹。请确认登录的是原账号，稍后重试。"
+        "401" in reason || "登录" in reason -> "登录已失效，请重新登录网盘。"
+        "403" in reason || "授权" in reason -> "无法读写网盘，请重新授权。"
+        "507" in reason -> "网盘空间不足，请清理后重试。"
+        "密钥" in reason || "钥匙" in reason -> "无法确认解密密钥，已停止同步。请核对网盘账号并保留旧手机上的日记。"
+        error is SyncException.Integrity -> "没有读到完整的同步数据，已停止同步。请稍后重试。"
+        error is SyncException.Capability -> "网盘暂时无法保证安全写入，已暂停同步。"
+        error is SyncException.Transient -> "连接中断，请检查网络后重试。"
+        else -> "操作未完成，请核对网盘账号和设置后重试。"
     }
 }
 
