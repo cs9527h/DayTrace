@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -57,8 +58,23 @@ internal fun monthName(month: YearMonth): String {
 @Composable
 internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boolean, pick: () -> Unit) {
     val travel = with(LocalDensity.current) { 56.dp.toPx() }
+    fun collapse(): Float {
+        // The timeline also has a leading gap and a date heading.
+        val first = if (timeline) 2 else 0
+        val progress = when {
+            state.firstVisibleItemIndex < first -> 0f
+            state.firstVisibleItemIndex > first -> 1f
+            else -> (state.firstVisibleItemScrollOffset / travel).coerceIn(0f, 1f)
+        }
+        return progress * progress * (3f - 2f * progress)
+    }
     Layout(
-        modifier = Modifier.clip(JournalStyle.field).clickable(onClick = pick),
+        modifier = Modifier.layout { measurable, constraints ->
+            // Move the 48dp touch target with the title, centred on its action row.
+            val child = measurable.measure(constraints)
+            val inset = (6.dp.toPx() * (1f - collapse())).roundToInt()
+            layout(child.width, child.height + inset * 2) { child.placeRelative(0, inset) }
+        }.clip(JournalStyle.field).clickable(onClick = pick),
         content = {
             Text(monthName(month), style = MaterialTheme.typography.headlineSmall,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -70,26 +86,18 @@ internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boo
         val inset = 6.dp.roundToPx()
         val room = (free.maxWidth - 3 * inset - arrow.width).coerceAtLeast(1)
         val title = parts[0].measure(free.copy(maxWidth = (room * 1.5f).roundToInt()))
-        // The timeline also has a leading gap and a date heading.
-        val first = if (timeline) 2 else 0
-        val progress = when {
-            state.firstVisibleItemIndex < first -> 0f
-            state.firstVisibleItemIndex > first -> 1f
-            else -> (state.firstVisibleItemScrollOffset / travel).coerceIn(0f, 1f)
-        }
-        val t = progress * progress * (3f - 2f * progress)
+        val t = collapse()
         val fit = room.toFloat() / title.width.coerceAtLeast(1)
         val scale = minOf(1f, fit) * (1f - .24f * t)
         val width = (title.width * scale).roundToInt()
         val baseline = maxOf(48.dp.roundToPx(), (title.height * scale).roundToInt())
-        val lift = (12.dp.toPx() * (1f - t)).roundToInt()
-        layout(minOf(free.maxWidth, width + 3 * inset + arrow.width), baseline + lift) {
-            title.placeRelativeWithLayer(inset, lift + (baseline - title.height) / 2) {
+        layout(minOf(free.maxWidth, width + 3 * inset + arrow.width), baseline) {
+            title.placeRelativeWithLayer(inset, (baseline - title.height) / 2) {
                 scaleX = scale
                 scaleY = scale
                 transformOrigin = TransformOrigin(0f, .5f)
             }
-            arrow.placeRelative(width + 2 * inset, lift + (baseline - arrow.height) / 2)
+            arrow.placeRelative(width + 2 * inset, (baseline - arrow.height) / 2)
         }
     }
 }
@@ -182,7 +190,7 @@ internal fun WeekdayRow() {
                     else "周" + "日一二三四五六"[n]
                 Text(tr(title, title, name),
                     maxLines = 1, style = MaterialTheme.typography.labelMedium,
-                    color = if (n == 0 || n == 6) JournalStyle.today
+                    color = if (n == 0 || n == 6) MaterialTheme.colorScheme.tertiary
                         else colors.onSurfaceVariant.copy(alpha = .82f),
                     fontWeight = FontWeight.SemiBold)
             }

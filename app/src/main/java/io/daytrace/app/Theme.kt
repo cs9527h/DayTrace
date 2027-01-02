@@ -25,7 +25,7 @@ internal object JournalStyle {
     val readingInset = 22.dp
     val photoGap = 4.dp
     val photoCorner = 12.dp
-    val rail = 68.dp
+    val rail = 56.dp
     val groupInsets = androidx.compose.foundation.layout.PaddingValues(
         start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp)
     val rowHeight = 54.dp

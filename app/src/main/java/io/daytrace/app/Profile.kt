@@ -303,13 +303,13 @@ internal fun Profile(
                             thickness = JournalStyle.rule,
                             color = colors.outlineVariant.copy(alpha = .55f)
                         )
-                        // 核心统计：使用天数 / 笔记，大数字双栏
+                        // 核心统计：记录天数、笔记与照片
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 18.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            StatCell(stats.daysUsed.toString(),
-                                tr("使用天数", "使用天數", "Days used"), Modifier.weight(1f))
+                            StatCell(stats.recordDays.toString(),
+                                tr("记录天数", "記錄天數", "Days written"), Modifier.weight(1f))
                             StatDivider()
                             StatCell(stats.notes.toString(),
                                 tr("笔记", "筆記", "Notes"), Modifier.weight(1f))

@@ -481,7 +481,7 @@ private fun DayHeading(day: LocalDate, today: LocalDate) {
     Text(prefix + heading,
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp),
         style = MaterialTheme.typography.titleSmall,
-        color = if (day == today) JournalStyle.today else MaterialTheme.colorScheme.onSurfaceVariant)
+        color = if (day == today) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -572,19 +572,19 @@ private fun RailEntry(
     }
     Row(Modifier.fillMaxWidth().then(group).background(colors.surface)) {
         if (dayView || (card && !firstOfDay)) {
-            Text(time, modifier = Modifier.width(56.dp).padding(start = 8.dp, top = topPad + 3.dp),
+            Text(time, modifier = Modifier.width(JournalStyle.rail).padding(start = 8.dp, top = topPad + 3.dp),
                 color = colors.onSurfaceVariant, style = type.labelSmall, maxLines = 1,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         } else {
             val showDay = tr("查看当天", "檢視當天", "Show day")
-            Column(Modifier.width(56.dp).clickable(onClickLabel = showDay, onClick = openDate)
+            Column(Modifier.width(JournalStyle.rail).clickable(onClickLabel = showDay, onClick = openDate)
                 .padding(start = 14.dp, top = topPad, bottom = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Postage(date, day.orEmpty(), store, Modifier.width(34.dp))
                 Text(date.dayOfMonth.toString(), Modifier.padding(top = 3.dp), maxLines = 1,
                     style = type.labelMedium,
                     fontWeight = if (date == today) androidx.compose.ui.text.font.FontWeight.Bold else null,
-                    color = if (date == today) JournalStyle.today else colors.onSurfaceVariant)
+                    color = if (date == today) colors.tertiary else colors.onSurfaceVariant)
             }
         }
         Box(Modifier.weight(1f)) {

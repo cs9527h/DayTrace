@@ -749,14 +749,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             }
                         }
                     }
-                    SyncGroup("") {
-                        SyncRow(
-                            tr("下一步", "下一步", "Next"),
-                            channelName(channel),
-                            enabled = !busy,
-                            actionLabel = tr("继续", "繼續", "Continue")
-                        ) { wizardStep = 1 }
-                    }
+                    Button(
+                        onClick = { wizardStep = 1 }, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = JournalStyle.pageInset, vertical = 16.dp)
+                            .heightIn(min = 48.dp)
+                    ) { Text(tr("下一步", "下一步", "Continue")) }
                     }
                     if (wizardStep == 1) {
                     SyncGroup(
@@ -780,7 +777,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         }
                         val missing = channelLoginMissing(channel, formState)
                         if (missing.isNotEmpty()) {
-                            var missingText = tr("请填写 ", "請填寫 ", "Still needed: ")
+                            var missingText = tr("还需要", "還需要", "Still needed: ")
                             for ((index, key) in missing.withIndex()) {
                                 if (index > 0) missingText += "、"
                                 missingText += loginMissingLabel(key)
@@ -795,7 +792,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             )
                         }
                     }
-                    SyncGroup("") {
+                    Spacer(Modifier.height(12.dp))
+                    SyncGroup(null) {
                         SyncRow(
                             tr("上一步", "上一步", "Back"),
                             null,
@@ -1739,9 +1737,9 @@ private fun JoinFields(
 }
 
 @Composable
-private fun SyncGroup(name: String, content: @Composable ColumnScope.() -> Unit) {
+private fun SyncGroup(name: String?, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    if (name.isEmpty()) Spacer(Modifier.height(12.dp)) else Text(
+    if (name != null) Text(
         name,
         Modifier.padding(JournalStyle.groupInsets)
             .semantics { heading() },

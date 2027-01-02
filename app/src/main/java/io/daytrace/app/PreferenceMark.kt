@@ -27,33 +27,16 @@ internal enum class PreferenceMark {
 
 @Composable
 internal fun PreferenceBadge(mark: PreferenceMark) {
-    // Soft tinted badges, one quiet hue per mark, like a well-kept
-    // settings list: colour helps scanning without shouting.
-    val ink = when (mark) {
-        PreferenceMark.Theme -> Color(0xff6a6fc0)
-        PreferenceMark.Type -> Color(0xff4a7fb5)
-        PreferenceMark.Globe -> Color(0xff2f8f83)
-        PreferenceMark.Calendar -> Color(0xff3d8b57)
-        PreferenceMark.Photo -> Color(0xffd98a2b)
-        PreferenceMark.Tag -> Color(0xffc05a7a)
-        PreferenceMark.Lock -> Color(0xffb57f2a)
-        PreferenceMark.Timer -> Color(0xff7a68b8)
-        PreferenceMark.Fingerprint -> Color(0xff2f8f83)
-        PreferenceMark.Screen -> Color(0xff5d6d7e)
-        PreferenceMark.Recent -> Color(0xff4a7fb5)
-        PreferenceMark.Archive -> Color(0xffa06a3a)
-        PreferenceMark.Restore -> Color(0xff3d8b57)
-        PreferenceMark.Import -> Color(0xff2f8f83)
-        PreferenceMark.Export -> Color(0xff4a7fb5)
-        PreferenceMark.Verify -> Color(0xff3d8b57)
-        PreferenceMark.Schedule -> Color(0xffd98a2b)
-        PreferenceMark.Sync -> Color(0xff3a8fb7)
-        PreferenceMark.Release -> Color(0xff7a68b8)
-        PreferenceMark.License -> Color(0xff5d6d7e)
-        PreferenceMark.Next -> MaterialTheme.colorScheme.outline
+    val colors = MaterialTheme.colorScheme
+    val privacy = when (mark) {
+        PreferenceMark.Lock, PreferenceMark.Timer, PreferenceMark.Fingerprint,
+        PreferenceMark.Screen, PreferenceMark.Recent -> true
+        else -> false
     }
-    Box(Modifier.size(32.dp).background(ink.copy(alpha = .13f),
-        RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+    val ink = if (privacy) colors.onTertiaryContainer else colors.onSecondaryContainer
+    val paper = if (privacy) colors.tertiaryContainer else colors.secondaryContainer
+    Box(Modifier.size(32.dp).background(paper,
+        RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
         PreferenceIcon(mark, Modifier.size(20.dp), ink)
     }
 }

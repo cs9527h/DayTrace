@@ -674,8 +674,8 @@ private fun ColumnScope.WritingField(
             .padding(horizontal = 20.dp, vertical = if (short) 2.dp else 9.dp)
             .layout { measurable, limits ->
                 val trayHeight = if (showPhotos) tray.value.toPx() else 0f
-                val folded = (122.dp.toPx() - trayHeight * .55f)
-                    .coerceIn(0f, limits.maxHeight.toFloat())
+                val folded = maxOf(122.dp.toPx() - trayHeight * .55f,
+                    limits.maxHeight - 64.dp.toPx()).coerceIn(0f, limits.maxHeight.toFloat())
                 val height = folded + (limits.maxHeight - folded) * expansion.value
                 val placeable = measurable.measure(limits.copy(
                     minHeight = height.roundToInt().coerceIn(limits.minHeight, limits.maxHeight)

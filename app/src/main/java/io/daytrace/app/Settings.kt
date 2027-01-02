@@ -436,7 +436,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                     "日記 ${p.entries} · 相片 ${p.photos}\n已有 ${p.duplicates} · 內容不同 ${p.conflicts} · 郵票 ${p.stamps}",
                     "${p.entries} entries · ${p.photos} photos\n${p.duplicates} already here · ${p.conflicts} differ · ${p.stamps} stamps"))
                 Spacer(Modifier.height(12.dp))
-                Text(tr("已有的不会重复添加，内容不同时保留本机的；邮票只补没有的日期。草稿与外观仅在日记为空时恢复。","已有的不會重複新增，內容不同時保留本機的；郵票只補沒有的日期。草稿與外觀僅在日記為空時還原。","Nothing already here is added twice; where entries differ, yours stay. Stamps fill only days without one. Draft and appearance restore only when the journal is empty."))
+                Text(tr("导入前会自动备份。已有日记保留本机版本，只补缺少的邮票。日记为空时才恢复草稿和外观。","匯入前會自動備份。已有日記保留本機版本，只補缺少的郵票。草稿與外觀僅在日記為空時還原。","A backup is made first. Existing entries stay unchanged. Stamps fill only days without one. Draft and appearance restore only when the journal is empty."))
             }},confirmButton={TextButton({
                 if (job.submit { tick -> addedFormat.replace("%d", store.restore(uri,p,tick).toString()) })
                     job.preview=null
