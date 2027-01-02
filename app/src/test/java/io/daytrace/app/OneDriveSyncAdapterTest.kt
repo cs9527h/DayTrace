@@ -1,5 +1,8 @@
 package io.daytrace.app
 
+import io.daytrace.app.sync.EntryPayload
+import io.daytrace.app.sync.SyncReplica
+import io.daytrace.app.sync.SyncEngine
 import io.daytrace.app.sync.HttpSyncPolicy
 import io.daytrace.app.sync.HttpSyncResult
 import io.daytrace.app.sync.OneDriveConfig
@@ -70,6 +73,7 @@ class OneDriveSyncAdapterTest {
         var missingList = false
         var expireAfter416 = false
         var badReceipt = false
+        var truncateDownload = false
         var rootReads = 0
         var listCalls = 0
         var illegalPaths = 0
@@ -145,7 +149,7 @@ class OneDriveSyncAdapterTest {
             val stored = files[key] ?: return error(404, "itemNotFound")
             val range = headers["Range"]
             if (range == null) {
-                return HttpSyncResult(200, emptyMap(), stored.bytes.copyOf())
+                return HttpSyncResult(200, emptyMap(), if (truncateDownload) stored.bytes.copyOf(123) else stored.bytes.copyOf())
             }
             val match = Regex("bytes=(\\d+)-(\\d+)").matchEntire(range)
                 ?: return error(416, "invalidRange")
@@ -568,6 +572,48 @@ class OneDriveSyncAdapterTest {
         assertFalse(adapter.putIfAbsent("blobs/big", bytes))
         assertArrayEquals(bytes, adapter.get("blobs/big")!!.bytes)
         assertFalse(fake.chunkSawAuthorization)
+    }
+
+    @Test fun plainEngineRoundTripsOriginalAndSkipsItOnIdleSync() {
+        val fake = FakeGraph()
+        val drive = adapter(fake)
+        drive.probeCapabilities()
+        val source = SyncReplica.inMemory("first")
+        val photo = ByteArray(5 * 1024 * 1024 + 33) { (it % 239).toByte() }
+        val hash = source.putBlob(photo)
+        source.upsertEntry("synthetic", EntryPayload(text = "测试", epochMilli = 42,
+            zoneId = "UTC", photoHashes = listOf(hash)))
+        val engine = SyncEngine(source)
+        val upload = engine.sync(drive)
+        assertTrue(upload.toString(), upload.succeeded)
+        assertEquals(1, upload.blobsUploaded)
+        val other = SyncReplica.inMemory("second")
+        val result = SyncEngine(other).pull(adapter(fake))
+        assertTrue(result.toString(), result.succeeded)
+        assertArrayEquals(photo, other.getBlob(hash))
+        val originals = fake.files.mapValues { it.value.version }
+        val idle = engine.sync(drive)
+        assertTrue(idle.succeeded)
+        assertEquals(0, idle.blobsUploaded + idle.blobsDownloaded + idle.pushed + idle.pulled)
+        assertEquals(originals, fake.files.mapValues { it.value.version })
+        assertEquals(0, fake.sessionSeq)
+    }
+
+    @Test fun streamedPhotoRejectsTruncatedDownloadAndNeverLeaksToken() {
+        val fake = FakeGraph()
+        val drive = adapter(fake)
+        drive.probeCapabilities()
+        val photo = ByteArray(5 * 1024 * 1024 + 139) { (it % 127).toByte() }
+        val key = "blobs/stream"
+        assertTrue(drive.putStreamIfAbsent(key, photo.size.toLong()) { photo.inputStream() })
+        assertFalse(drive.putStreamIfAbsent(key, photo.size.toLong()) { photo.inputStream() })
+        assertArrayEquals(photo, drive.openStream(key)!!.use { it.readBytes() })
+        fake.truncateDownload = true
+        assertThrows(SyncException.Integrity::class.java) {
+            drive.openStream(key)!!.use { it.readBytes() }
+        }
+        assertFalse(fake.downloadSawAuthorization)
+        assertEquals(0, fake.sessionSeq)
     }
 
     @Test

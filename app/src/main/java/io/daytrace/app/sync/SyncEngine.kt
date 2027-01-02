@@ -94,8 +94,8 @@ data class SyncProgress(
  */
 class SyncEngine(
     private val replica: SyncReplica,
-    private val transform: ByteTransform = { _, bytes -> bytes },
-    private val inverseTransform: ByteTransform = { _, bytes -> bytes },
+    private val transform: ByteTransform = IDENTITY,
+    private val inverseTransform: ByteTransform = IDENTITY,
     private val requireMultiDeviceSafety: Boolean = true,
     private val expectedSpaceId: String? = null,
     dataKey: ByteArray? = null,
@@ -956,6 +956,19 @@ class SyncEngine(
                 refs += BlobRef(objectId, digest, size)
                 continue
             }
+            if (streamPlain(adapter) && localSize > CHUNKED_BLOB_THRESHOLD_BYTES) {
+                fun openLocal() = replica.openBlobStream(hash)
+                    ?: throw SyncException.Permanent("本地缺少照片原图")
+                val (_, actualSize) = plainDigest(openLocal(), hash, "本地")
+                if (actualSize != localSize) throw SyncException.Integrity("本地原图大小已改变")
+                val digest = putStreamIfAbsentVerified(
+                    adapter, key, localSize, ::openLocal,
+                    onUploaded = { counters.blobsUploaded.incrementAndGet() }
+                ) { readBlobObjectVerified(adapter, key, hash).first }
+                refs += BlobRef(objectId, digest, actualSize)
+                uploadPreview(adapter, hash)
+                continue
+            }
             if (dataKey == null || localSize <= CHUNKED_BLOB_THRESHOLD_BYTES) {
                 val local = replica.getBlob(hash)
                     ?: throw SyncException.Permanent("本地缺少附件本体，暂不推送变更: $hash")
@@ -1059,6 +1072,22 @@ class SyncEngine(
         }
     }
 
+    private fun streamPlain(adapter: SyncAdapter) =
+        adapter is OneDriveSyncAdapter && dataKeyCopy == null &&
+            transform === IDENTITY && inverseTransform === IDENTITY
+
+    private fun plainDigest(
+        input: java.io.InputStream, expectedHash: String, source: String
+    ): Pair<String, Long> {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val count = java.security.DigestInputStream(input, digest).use {
+            it.copyTo(DISCARD, 64 * 1024)
+        }
+        val hash = digest.digest().joinToString("") { "%02x".format(it) }
+        if (hash != expectedHash) throw SyncException.Integrity("${source}附件内容不符")
+        return hash to count
+    }
+
     /**
      * 流式读回校验远端附件对象：边读边算密文摘要、边解密边算
      * 明文哈希（含上一世代回退），不全量载入内存。
@@ -1079,6 +1108,11 @@ class SyncEngine(
         var lastFailure: SyncCrypto.SyncCryptoException? = null
         val keys = listOfNotNull(dataKeyCopy, previousDataKeyCopy)
         if (keys.isEmpty()) {
+            if (streamPlain(adapter)) {
+                val input = streaming.openStream(key)
+                    ?: throw SyncException.Transient("远端缺少附件本体")
+                return plainDigest(input, expectedHash, "远端")
+            }
             val stored = adapter.get(key)
                 ?: throw SyncException.Transient("远端附件对象读取不到: $key")
             verifyBlobObject(key, stored.bytes, expectedHash)
@@ -1645,6 +1679,14 @@ class SyncEngine(
         expectedHash: String
     ) {
         val streaming = adapter as? StreamingSyncAdapter
+        if (streaming != null && streamPlain(adapter)) {
+            if (ref != null && ref.objectDigest != expectedHash)
+                throw SyncException.Integrity("附件对象摘要与索引不一致")
+            val input = streaming.openStream(key)
+                ?: throw SyncException.Transient("远端缺少附件本体")
+            input.use { replica.putBlobStream(it, expectedHash) }
+            return
+        }
         // 索引已登记对象大小，不再先 HEAD 再 GET 多花一轮往返。
         if (streaming == null || dataKeyCopy == null ||
             (ref?.sizeBytes ?: 0L) <= CHUNKED_BLOB_THRESHOLD_BYTES
@@ -2486,6 +2528,11 @@ class SyncEngine(
         private const val MAX_CAS_ATTEMPTS = 8
 
         /** 大附件分片加密阈值：超过此大小走分片容器 + 流式传输。 */
+        private val DISCARD = object : java.io.OutputStream() {
+            override fun write(b: Int) = Unit
+            override fun write(b: ByteArray, off: Int, len: Int) = Unit
+        }
+        private val IDENTITY: ByteTransform = { _, bytes -> bytes }
         const val CHUNKED_BLOB_THRESHOLD_BYTES: Long = 1024L * 1024L
 
         /** 检查点对象键：只含序号，不泄露内容信息。 */

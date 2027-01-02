@@ -39,7 +39,8 @@ import org.w3c.dom.Node
 internal class HttpSyncResult(
     val status: Int,
     val headers: Map<String, List<String>>,
-    val body: ByteArray
+    val body: ByteArray,
+    val stream: java.io.InputStream? = null
 ) {
     fun header(name: String): String? = headers[name.lowercase(Locale.US)]?.firstOrNull()
 
@@ -272,17 +273,29 @@ internal fun httpSyncRequest(
     url: URL,
     headers: Map<String, String> = emptyMap(),
     body: ByteArray? = null
+): HttpSyncResult = httpSyncTransfer(policy, method, url, headers, body?.toRequestBody())
+
+/** Only callers requesting a 200 download stream take ownership of the response.
+ * Status/error bodies remain bounded, including redirects and token refreshes. */
+internal fun httpSyncTransfer(
+    policy: HttpSyncPolicy, method: String, url: URL, headers: Map<String, String>,
+    body: okhttp3.RequestBody?, streamResponse: Boolean = false
 ): HttpSyncResult {
     val transport = client.newBuilder()
         .connectTimeout(policy.connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(policy.readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .writeTimeout(policy.readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .build()
-    val payload = body ?: if (method == "POST" || method == "PUT") ByteArray(0) else null
+    val payload = body ?: if (method == "POST" || method == "PUT") ByteArray(0).toRequestBody() else null
     val builder = Request.Builder().url(url).header("Accept-Encoding", "identity")
     for ((name, value) in headers) builder.header(name, value)
-    val request = builder.method(method, payload?.toRequestBody()).build()
-    transport.newCall(request).execute().use { response ->
+    val request = builder.method(method, payload).build()
+    val received = transport.newCall(request).execute()
+    if (streamResponse && received.code == 200 && received.body != null) {
+        return HttpSyncResult(200, received.headers.toMultimap(), ByteArray(0),
+            checkNotNull(received.body).byteStream())
+    }
+    received.use { response ->
         val status = response.code
         val limit = if (status >= 300) 1024L * 1024 else maxBufferedObjectBytes
         val declared = response.header("Content-Length")?.toLongOrNull()

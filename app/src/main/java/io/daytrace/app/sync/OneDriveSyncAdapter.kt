@@ -1,6 +1,8 @@
 package io.daytrace.app.sync
 
 import java.net.URL
+import java.io.InputStream
+import okio.source
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -102,10 +104,21 @@ internal fun interface OneDriveTransport {
         headers: Map<String, String>,
         body: ByteArray?
     ): HttpSyncResult
+
+    fun transfer(policy: HttpSyncPolicy, method: String, url: URL, headers: Map<String, String>,
+                 upload: okhttp3.RequestBody?, streaming: Boolean): HttpSyncResult {
+        val bytes = upload?.let { okio.Buffer().apply { it.writeTo(this) }.readByteArray() }
+        return execute(policy, method, url, headers, bytes)
+    }
 }
 
-internal val defaultOneDriveTransport = OneDriveTransport { policy, method, url, headers, body ->
-    httpSyncRequest(policy, method, url, headers, body)
+internal val defaultOneDriveTransport: OneDriveTransport = object : OneDriveTransport {
+    override fun execute(policy: HttpSyncPolicy, method: String, url: URL, headers: Map<String, String>,
+                         body: ByteArray?) = httpSyncRequest(policy, method, url, headers, body)
+
+    override fun transfer(policy: HttpSyncPolicy, method: String, url: URL, headers: Map<String, String>,
+                          upload: okhttp3.RequestBody?, streaming: Boolean) =
+        httpSyncTransfer(policy, method, url, headers, upload, streaming)
 }
 
 /**
@@ -339,7 +352,7 @@ class OneDriveSyncAdapter internal constructor(
     private val tokenProvider: OneDriveTokenProvider,
     private val transport: OneDriveTransport = defaultOneDriveTransport,
     private val sleeper: (Long) -> Unit = { Thread.sleep(it) }
-) : SyncAdapter {
+) : StreamingSyncAdapter {
 
     constructor(
         config: OneDriveConfig,
@@ -397,6 +410,47 @@ class OneDriveSyncAdapter internal constructor(
         validateSyncKey(key)
         checkSize(bytes)
         return createObjectRaw(key, bytes) != STATUS_CONFLICT
+    }
+
+    override fun putStreamIfAbsent(key: String, sizeBytes: Long, openInput: () -> InputStream): Boolean {
+        checkWriter()
+        validateSyncKey(key)
+        if (sizeBytes !in 1L..SIMPLE_UPLOAD_MAX_BYTES) {
+            throw SyncException.Capability("OneDrive PUT 单文件上限 64 MiB")
+        }
+        val upload = object : okhttp3.RequestBody() {
+            override fun contentType(): okhttp3.MediaType? = null
+            override fun contentLength() = sizeBytes
+            override fun writeTo(sink: okio.BufferedSink) {
+                val written = openInput().source().use { sink.writeAll(it) }
+                if (written != sizeBytes) throw java.io.IOException("原图大小已改变")
+            }
+        }
+        return createObjectRaw(key, ByteArray(0), upload) != STATUS_CONFLICT
+    }
+
+    override fun openStream(key: String): InputStream? {
+        validateSyncKey(key)
+        return withHeal("OneDrive GET(content)") {
+            val item = metadata(key) ?: return@withHeal null
+            if (item.sizeBytes !in 1L..SIMPLE_UPLOAD_MAX_BYTES)
+                throw SyncException.Capability("OneDrive GET 单文件上限 64 MiB")
+            val response = downloadResponse(item, emptyMap(), streaming = true)
+            ensureSuccess("OneDrive GET(content)", response)
+            if (response.status != 200) throw SyncException.Integrity("OneDrive GET 原图响应不完整")
+            val source = response.stream ?: response.body.inputStream()
+            object : java.io.FilterInputStream(source) {
+                private var remaining = item.sizeBytes
+                private fun checked(n: Int): Int {
+                    if (n > 0) remaining -= n
+                    if (remaining < 0 || (n < 0 && remaining != 0L))
+                        throw SyncException.Integrity("OneDrive GET 原图大小不符")
+                    return n
+                }
+                override fun read(): Int = super.read().also { checked(if (it < 0) -1 else 1) }
+                override fun read(b: ByteArray, off: Int, len: Int) = checked(super.read(b, off, len))
+            }
+        }
     }
 
     override fun get(key: String): StoredObject? {
@@ -737,16 +791,15 @@ class OneDriveSyncAdapter internal constructor(
         method: String,
         url: URL,
         headers: Map<String, String> = emptyMap(),
-        body: ByteArray? = null
+        body: ByteArray? = null, streaming: Boolean = false, upload: okhttp3.RequestBody? = null
     ): HttpSyncResult {
         var refreshed = false
         while (true) {
             val result = httpSyncWithRetry(policy, op, sleeper) {
-                transport.execute(
-                    policy, method, url,
-                    headers + ("Authorization" to "Bearer " + tokenProvider.accessToken()),
-                    body
-                )
+                val authenticated = headers + ("Authorization" to "Bearer " + tokenProvider.accessToken())
+                if (streaming || upload != null)
+                    transport.transfer(policy, method, url, authenticated, upload, streaming)
+                else transport.execute(policy, method, url, authenticated, body)
             }
             if (result.status != 401 || refreshed) return result
             tokenProvider.accessToken(forceRefresh = true)
@@ -760,11 +813,12 @@ class OneDriveSyncAdapter internal constructor(
         method: String,
         url: URL,
         headers: Map<String, String> = emptyMap(),
-        body: ByteArray? = null
+        body: ByteArray? = null, streaming: Boolean = false
     ): HttpSyncResult {
         requireHttps(url, op)
         return httpSyncWithRetry(policy, op, sleeper) {
-            transport.execute(policy, method, url, headers, body)
+            if (streaming) transport.transfer(policy, method, url, headers, null, true)
+            else transport.execute(policy, method, url, headers, body)
         }
     }
 
@@ -988,26 +1042,7 @@ class OneDriveSyncAdapter internal constructor(
             mapOf("Range" to "bytes=${range.first}-${range.first + range.second - 1}")
         }
         val entry = metadata(key) ?: return null
-        val id = entry.id
-            ?: throw SyncException.Integrity("OneDrive 对象缺少 id，已暂停同步")
-        val first = executeGraph(
-            "OneDrive GET(content)", "GET",
-            URL("$GRAPH_ITEMS/${percentEncode(id)}/content")
-        )
-        if (first.status == 404) throw ParentMissing()
-        val result = if (first.status in REDIRECT_STATUSES) {
-            val location = first.header("location")
-                ?: throw SyncException.Integrity("OneDrive 下载跳转缺少 Location")
-            val target = try {
-                URL(location)
-            } catch (e: Exception) {
-                throw SyncException.Integrity("OneDrive 下载跳转地址非法", e)
-            }
-            executePreauth("OneDrive GET(download)", "GET", target, rangeHeaders)
-        } else {
-            first
-        }
-        if (result.status == 404) throw ParentMissing()
+        val result = downloadResponse(entry, rangeHeaders)
         if (range != null && result.status == 416) return ByteArray(0)
         ensureSuccess("OneDrive GET(content)", result)
         if (range == null) {
@@ -1029,6 +1064,31 @@ class OneDriveSyncAdapter internal constructor(
         val from = range.first.toInt()
         val to = minOf(result.body.size.toLong(), range.first + range.second).toInt()
         return result.body.copyOfRange(from, to)
+    }
+
+    private fun downloadResponse(entry: GraphEntry, rangeHeaders: Map<String, String>,
+                                 streaming: Boolean = false): HttpSyncResult {
+        val id = entry.id
+            ?: throw SyncException.Integrity("OneDrive 对象缺少 id，已暂停同步")
+        val first = executeGraph(
+            "OneDrive GET(content)", "GET",
+            URL("$GRAPH_ITEMS/${percentEncode(id)}/content"), streaming = streaming
+        )
+        if (first.status == 404) throw ParentMissing()
+        val result = if (first.status in REDIRECT_STATUSES) {
+            val location = first.header("location")
+                ?: throw SyncException.Integrity("OneDrive 下载跳转缺少 Location")
+            val target = try {
+                URL(location)
+            } catch (e: Exception) {
+                throw SyncException.Integrity("OneDrive 下载跳转地址非法", e)
+            }
+            executePreauth("OneDrive GET(download)", "GET", target, rangeHeaders, streaming = streaming)
+        } else {
+            first
+        }
+        if (result.status == 404) throw ParentMissing()
+        return result
     }
 
     private fun ensureParentDirs(key: String): String =
@@ -1094,10 +1154,11 @@ class OneDriveSyncAdapter internal constructor(
      * 且未覆盖），其他失败分类抛异常。小对象简单上传带
      * conflictBehavior=fail；大对象上传会话带 conflictBehavior=fail。
      */
-    private fun createObjectRaw(key: String, bytes: ByteArray): Int =
+    private fun createObjectRaw(key: String, bytes: ByteArray, upload: okhttp3.RequestBody? = null): Int =
         withHeal("OneDrive PUT(create)") {
             val parentId = ensureParentDirs(key)
-            if (bytes.size.toLong() <= SIMPLE_UPLOAD_MAX_BYTES) {
+            val size = upload?.contentLength() ?: bytes.size.toLong()
+            if (size <= SIMPLE_UPLOAD_MAX_BYTES) {
                 val fileName = key.substringAfterLast('/')
                 val url = URL(
                     "$GRAPH_ITEMS/${percentEncode(parentId)}" +
@@ -1106,7 +1167,7 @@ class OneDriveSyncAdapter internal constructor(
                 )
                 val result = executeGraph(
                     "OneDrive PUT(create)", "PUT", url,
-                    mapOf("Content-Type" to "application/octet-stream"), bytes
+                    mapOf("Content-Type" to "application/octet-stream"), bytes, upload = upload
                 )
                 invalidateChildren(parentId)
                 when {
@@ -1114,7 +1175,7 @@ class OneDriveSyncAdapter internal constructor(
                     result.status == 404 -> throw ParentMissing()
                     else -> {
                         ensureSuccess("OneDrive PUT(create)", result)
-                        fileIds[key] = verifyCommit(result, key.substringAfterLast('/'), bytes.size)
+                        fileIds[key] = verifyCommit(result, key.substringAfterLast('/'), size.toInt())
                         result.status
                     }
                 }

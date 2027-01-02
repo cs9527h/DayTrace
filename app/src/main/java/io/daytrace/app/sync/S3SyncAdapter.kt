@@ -753,10 +753,10 @@ class S3SyncAdapter(
             "OperationAborted", "ConditionalRequestConflict" ->
                 SyncException.Transient("$op: 服务端瞬时失败 (HTTP $status code=$code)，已退避重试")
             "RequestTimeTooSkewed" -> SyncException.Permanent(
-                "$op: 设备时间与服务端偏差过大 (code=$code)，请校准系统时间"
+                "$op: 设备时间与服务端偏差过大 (HTTP $status code=$code)，请校准系统时间"
             )
             "NoSuchBucket" -> SyncException.Permanent(
-                "$op: 桶不存在 (code=$code)，请检查 bucket 与 endpoint 配置"
+                "$op: 桶不存在 (HTTP $status code=$code)，请检查 bucket 与 endpoint 配置"
             )
             "InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied",
             "InvalidObjectState", "EntityTooLarge" ->
