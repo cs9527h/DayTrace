@@ -154,10 +154,15 @@ fun Journal(
     fun share(entry: Entry) = shareEntry(context, store, entry, shareTitle, shareFailed)
     // Keep the browsing index alive across tabs and search. Replacing it with an
     // empty list first would clamp LazyListState and lose the reading position.
-    val browsing = produceState<JournalIndex?>(null, entries) {
+    // A small journal can be grouped by date before the first composition. Never
+    // expose a tappable empty date while a large initial index is still loading.
+    fun buildIndex() = indexEntries(entries, Section.Home, today, today, ReviewPeriod.Day, "", "", null, null)
+    val ready = remember(entries) { if (entries.size <= 64) buildIndex() else null }
+    val browsing = produceState<JournalIndex?>(ready, entries) {
         val old = value
+        if (ready != null && old === ready) return@produceState
         val (next, added) = withContext(Dispatchers.Default) {
-            val next = indexEntries(entries, Section.Home, today, today, ReviewPeriod.Day, "", "", null, null)
+            val next = ready ?: buildIndex()
             val inserted = if (old != null && next.count == old.count + 1) {
                 val known = old.days.values.asSequence().flatten().mapTo(hashSetOf()) { it.id }
                 next.days.values.asSequence().flatten().firstOrNull { it.id !in known }
@@ -188,7 +193,7 @@ fun Journal(
     val days = index?.days.orEmpty()
     val rows = index?.rows.orEmpty()
     // Leave the index alive to locate a newly saved entry, but dispose all page content.
-    if (!visible) return
+    if (!visible || (main && index == null)) return
     // Wait for the new tab to own its scroll state before changing position.
     LaunchedEffect(page, pendingMonth, index != null) {
         val target = pendingMonth ?: return@LaunchedEffect
