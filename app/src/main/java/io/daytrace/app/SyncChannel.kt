@@ -504,9 +504,7 @@ internal object SyncChannels {
         val caps = probe(channel, adapter)
         val (strategy, deadProps) = (adapter as? WebDavSyncAdapter)?.probeState
             ?: ("" to null)
-        val resolved = if (adapter is S3SyncAdapter) params.copy(
-            s3Region = adapter.effectiveRegion, s3PathStyle = adapter.effectivePathStyle
-        ) else params
+        val resolved = params.withRoute(adapter)
         config.probeCacheKey = resolved.fingerprint(channel, spaceId, treeUri) + ":" +
             sha256Hex(account.toByteArray(Charsets.UTF_8)).take(16)
         config.probeCacheValue = listOf(
@@ -811,6 +809,9 @@ internal fun syncProblemText(error: Exception, channel: SyncChannel? = null): St
         ?: Regex("\\b(404|409|412|416)\\b").find(reason)?.value
     val stage = Regex("阶段:([a-z-]+)").find(reason)?.groupValues?.get(1)
     val code = Regex("code=([A-Za-z]+)").find(reason)?.groupValues?.get(1)
+        ?.takeIf { it in setOf("itemNotFound", "invalidRequest", "accessDenied",
+            "InvalidAccessKeyId", "AccessDenied", "NoSuchBucket", "SignatureDoesNotMatch",
+            "AuthorizationHeaderMalformed", "InvalidRegion", "RequestTimeTooSkewed") }
     val parts = listOfNotNull(stage, diag, status?.let { "HTTP $it" }, code).distinct()
     return if (parts.isEmpty()) text
     else text + "（诊断 " + parts.joinToString(" ") + "）"

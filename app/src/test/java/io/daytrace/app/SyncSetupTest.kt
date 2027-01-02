@@ -65,6 +65,26 @@ class SyncSetupTest {
         }
     }
 
+    @Test fun onlyCompletedSpacesAreDiscoverableAndExistingMarkersAreNotOverwritten() {
+        val directory = MemoryAdapter()
+        val id = "space-" + java.util.UUID.randomUUID()
+        val params = SyncChannelParams()
+        assertNull(SyncSpaceDirectory.newest(directory))
+        for (channel in syncWizardChannels) {
+            assertFalse(SyncSpaceDirectory.matches(params, channel, id))
+            val joined = params.atFolder(channel, SyncSpaceDirectory.folder(id))
+            assertTrue(SyncSpaceDirectory.matches(joined, channel, id))
+        }
+        SyncSpaceDirectory.publish(directory, id)
+        SyncSpaceDirectory.publish(directory, id)
+        assertEquals(id, SyncSpaceDirectory.newest(directory))
+        assertTrue(directory.delete(id))
+        assertTrue(directory.putIfAbsent(id, "other".toByteArray()))
+        assertThrows(SyncException.Integrity::class.java) { SyncSpaceDirectory.publish(directory, id) }
+        assertThrows(SyncException.Integrity::class.java) { SyncSpaceDirectory.newest(directory) }
+        assertEquals("other", directory.get(id)!!.bytes.decodeToString())
+    }
+
     @Test fun diagnosticOnlyContainsProtocolLabels() {
         val reason = SyncException.Permanent("阶段:new-upload OneDrive PUT(create) HTTP 404 https://invalid/private?token=secret")
         val label = syncProblemText(reason, SyncChannel.ONEDRIVE)

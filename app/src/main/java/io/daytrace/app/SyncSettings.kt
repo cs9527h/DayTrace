@@ -338,11 +338,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    /**
-     * 明文开启同步：登录网盘后自动判断——已有同步数据就合并拉取，
-     * 没有就新建；旧版数据能读则迁移转明文，读不了如实提示且
-     * 不落配置、不覆盖远端。用户不填任何额外信息。
-     */
+    /** 空白加入总用新目录。合并先核对已完成的空间，再拉取和上传。 */
     fun setupObjectChannel(target: SyncChannel, confirmMerge: Boolean) {
         run {
           var stage = "probe"
@@ -359,24 +355,33 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     val missing = store.remoteOnlyPhotoIds()
                     if (missing.isNotEmpty()) SyncRunner.fetchOriginals(context, missing)
                 }
+                var selectedId: String? = null
                 if (fresh) {
                     usedFresh = true
-                    val prefix = "daytrace/plain-" + java.util.UUID.randomUUID().toString()
-                    params = when (target) {
-                        SyncChannel.ONEDRIVE -> params.copy(oneDrivePrefix = prefix)
-                        SyncChannel.S3 -> params.copy(s3Prefix = prefix)
-                        SyncChannel.WEBDAV -> params.copy(davPrefix = prefix)
-                        else -> throw SyncException.Capability("不支持的网盘")
-                    }
+                    selectedId = "space-" + java.util.UUID.randomUUID()
+                    params = params.atFolder(target, SyncSpaceDirectory.folder(selectedId))
                 }
                 stage = if (fresh) "new-probe" else "probe"
-                val adapter = SyncChannels.buildAdapter(context, target, params, credentials, null, null)
-                val caps = SyncChannels.probeCached(config, target, params, credentials,
-                    null, null, adapter, force = true)
-                SyncChannels.requireWritable(caps)
-                if (adapter is io.daytrace.app.sync.S3SyncAdapter) {
-                    params = params.copy(s3Region = adapter.effectiveRegion,
-                        s3PathStyle = adapter.effectivePathStyle)
+                fun connect(): io.daytrace.app.sync.SyncAdapter {
+                    credentials = credentialSource(target, credentials)
+                    val adapter = SyncChannels.buildAdapter(context, target, params, credentials, null, null)
+                    val caps = SyncChannels.probeCached(config, target, params, credentials,
+                        null, null, adapter, force = true)
+                    SyncChannels.requireWritable(caps)
+                    params = params.withRoute(adapter)
+                    return adapter
+                }
+                var adapter = connect()
+                if (!fresh && params == params.atFolder(target, "daytrace/v1")) {
+                    stage = "find-space"
+                    credentials = credentialSource(target, credentials)
+                    selectedId = SyncSpaceDirectory.newest(SyncSpaceDirectory.adapter(
+                        context, target, params, credentials, null, adapter
+                    ))
+                    if (selectedId != null) {
+                        params = params.atFolder(target, SyncSpaceDirectory.folder(selectedId))
+                        adapter = connect()
+                    }
                 }
                 stage = "read-meta"
                 val meta = if (fresh) null else try {
@@ -388,16 +393,20 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     if (!io.daytrace.app.sync.SyncProblem.from(e).incompleteRemote) throw e
                     throw IncompleteSpace(e)
                 }
-                val id = meta?.spaceId ?: ("space-" + java.util.UUID.randomUUID())
+                if (!fresh && selectedId != null) {
+                    if (meta == null) throw IncompleteSpace()
+                    if (meta.spaceId != selectedId) throw SyncException.Permanent("同步空间编号不一致")
+                }
+                val id = selectedId ?: meta?.spaceId ?: ("space-" + java.util.UUID.randomUUID())
                 stage = "join"
                 if (fresh) store.rebindSyncFresh(id)
                 else store.joinSync(id, appearanceSync = false, confirmMergeExisting = true)
                 credentials = credentialSource(target, credentials)
+                config.lastSyncAt = 0L
                 saveChannelConfig(target, id, params, credentials, null)
                 previousSpace = id
                 if (target == SyncChannel.ONEDRIVE) OneDriveAuthStaging.clearStagedTokens(context)
-                withContext(Dispatchers.Main) { formState.clearSecrets() }
-                config.lastSyncAt = 0L
+                withContext(Dispatchers.Main) { formState.connected(params) }
             }, synchronize = { mergeFirst ->
                 stage = if (mergeFirst) "merge" else "new-upload"
                 SyncRunner.runOnce(context, mergeFirst)
@@ -559,7 +568,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     )
                 }
             }
-            config.putChannelParams(params.toMap())
+            val resolved = params.withRoute(adapter)
+            config.putChannelParams(resolved.toMap())
             // 保存前重读凭据来源：探测中 OneDrive 令牌可能已刷新轮换。
             val latest = formState.credentials(
                 currentChannel, credentialSource(currentChannel, credentials)
@@ -572,7 +582,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 OneDriveAuthStaging.clearStagedTokens(context)
             }
             withContext(Dispatchers.Main) {
-                formState.clearSecrets()
+                formState.connected(resolved)
                 testMessage = null
             }
             "已保存。"

@@ -105,6 +105,15 @@ internal class ChannelFormState(initial: SyncChannelParams) {
         return merged
     }
 
+    fun connected(params: SyncChannelParams) {
+        oneDrivePrefix = params.oneDrivePrefix
+        davPrefix = params.davPrefix
+        s3Prefix = params.s3Prefix
+        s3Region = params.s3Region
+        s3PathStyle = params.s3PathStyle
+        clearSecrets()
+    }
+
     fun clearSecrets() {
         s3AccessKeyId = ""
         s3Secret = ""

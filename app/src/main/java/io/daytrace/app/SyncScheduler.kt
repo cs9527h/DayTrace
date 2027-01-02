@@ -57,7 +57,7 @@ internal object SyncRunner {
         val spaceId = config.spaceId
         if (!config.enabled || spaceId == null) return@withContext null
         val channel = SyncChannel.fromId(config.channelId)
-        val params = SyncChannelParams.fromConfig(config)
+        var params = SyncChannelParams.fromConfig(config)
         val store = Store.get(context)
         val status = store.syncStatus()
         if (!status.joined || status.spaceId != spaceId) {
@@ -74,6 +74,11 @@ internal object SyncRunner {
                 config.treeUri, adapter
             )
             SyncChannels.requireWritable(caps)
+            val resolved = params.withRoute(adapter)
+            if (resolved != params) {
+                params = resolved
+                config.putChannelParams(params.toMap())
+            }
             // 旧版加密空间先转明文（能读才转，读不了如实提示不作废）。
             // 已确认明文的空间跳过重复读元数据，无变化同步少一轮请求。
             val plaintextMark = channel.id + ":" +
@@ -114,16 +119,21 @@ internal object SyncRunner {
                         conflicts = initial.conflicts + result.conflicts)
                 }
             if (report.succeeded && report.conflicts == 0) {
-                // 照片本地缓存收尾（不影响同步成败判定）：
-                // 仅预览清已同步原图缓存、补传旧数据缩略图；
-                // 自动下载补齐本地缺失原图。失败下轮再试。
-                runCatching {
-                    if (previewOnly) {
-                        store.clearOriginalCache()
-                        uploadMissingThumbs(context, store, adapter)
-                    } else {
-                        fetchMissingOriginals(context, store, adapter)
-                    }
+                if (!previewOnly && objectChannel) {
+                    fetchMissingOriginals(store, adapter)
+                }
+                if (objectChannel && config.lastSyncAt == 0L &&
+                    SyncSpaceDirectory.matches(params, channel, spaceId)) {
+                    val directory = SyncSpaceDirectory.adapter(
+                        context, channel, params, SyncCredentialStore(context).load(spaceId, channel),
+                        spaceId, adapter
+                    )
+                    SyncSpaceDirectory.publish(directory, spaceId)
+                }
+                if (previewOnly) {
+                    // 可重建的本地缓存维护单独重试，不吞掉原图或空间发布错误。
+                    runCatching { store.clearOriginalCache() }
+                    runCatching { uploadMissingThumbs(context, store, adapter) }
                 }
             }
             when {
@@ -285,7 +295,6 @@ internal object SyncRunner {
 
     /** 自动下载模式：补齐本地缺失的原图（逐张校验，失败抛错）。 */
     private suspend fun fetchMissingOriginals(
-        context: Context,
         store: Store,
         adapter: SyncAdapter
     ) {
