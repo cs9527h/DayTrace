@@ -119,6 +119,25 @@ class SyncWizardTest {
             SyncChannel.S3
         )
         assertTrue(bucket.contains("换一个桶名"))
+        val od401 = syncProblemText(
+            io.daytrace.app.sync.SyncException.Permanent(
+                "OneDrive GET: OneDrive 登录已失效，请重新登录 (HTTP 401)"),
+            SyncChannel.ONEDRIVE
+        )
+        assertTrue(od401.contains("重新登录"))
+        val odCap = syncProblemText(
+            io.daytrace.app.sync.SyncException.Capability("conditionalWrite=false"),
+            SyncChannel.ONEDRIVE
+        )
+        assertTrue(odCap.contains("OneDrive"))
+        assertTrue(odCap.contains("本机日记不受影响"))
+        assertFalse(odCap.contains("conditionalWrite"))
+        val odQuota = syncProblemText(
+            io.daytrace.app.sync.SyncException.Permanent(
+                "OneDrive PUT: OneDrive 存储空间不足 (HTTP 507)"),
+            SyncChannel.ONEDRIVE
+        )
+        assertTrue(odQuota.contains("空间不足"))
     }
 
     @Test

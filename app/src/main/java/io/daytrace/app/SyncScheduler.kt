@@ -74,8 +74,14 @@ internal object SyncRunner {
             )
             SyncChannels.requireWritable(caps)
             // 旧版加密空间先转明文（能读才转，读不了如实提示不作废）。
-            SyncPlaintext.ensurePlaintext(context, adapter, store, spaceId) {
-                SyncProgressBus.state.value = it
+            // 已确认明文的空间跳过重复读元数据，无变化同步少一轮请求。
+            val plaintextMark = channel.id + ":" +
+                params.fingerprint(channel, spaceId, config.treeUri) + ":" + spaceId
+            if (config.plaintextVerifiedFor != plaintextMark) {
+                SyncPlaintext.ensurePlaintext(context, adapter, store, spaceId) {
+                    SyncProgressBus.state.value = it
+                }
+                config.plaintextVerifiedFor = plaintextMark
             }
             val replica = store.openSyncReplica()
             val engine = SyncEngine(
@@ -183,7 +189,12 @@ internal object SyncRunner {
             context, channel, params, credentials, spaceId, config.treeUri
         )
         // 旧版加密空间先转明文，原图键才与明文哈希一致。
-        SyncPlaintext.ensurePlaintext(context, adapter, store, spaceId)
+        val plaintextMark = channel.id + ":" +
+            params.fingerprint(channel, spaceId, config.treeUri) + ":" + spaceId
+        if (config.plaintextVerifiedFor != plaintextMark) {
+            SyncPlaintext.ensurePlaintext(context, adapter, store, spaceId)
+            config.plaintextVerifiedFor = plaintextMark
+        }
         return adapter to spaceId
     }
 

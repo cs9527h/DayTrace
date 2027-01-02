@@ -361,6 +361,13 @@ class OneDriveSyncAdapter internal constructor(
     // 404 自愈时整表清空重解析。目录解析串行化防并发重复建目录。
     private val dirIds = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val fileIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    // 会话内目录列表缓存（parentId -> 子条目）：一轮同步多次
+    // 按目录解析 meta/index/changes/blobs，重复列同一目录是
+    // OneDrive 无变化同步慢的主因。写入/删除/建目录时失效对应
+    // 父目录，404 自愈整表清空重解析，不拿旧列表冒充最新。
+    private val childrenCache =
+        java.util.concurrent.ConcurrentHashMap<String, List<GraphEntry>>()
     private val dirLock = Any()
 
     /**
@@ -442,7 +449,7 @@ class OneDriveSyncAdapter internal constructor(
         while (pending.isNotEmpty()) {
             val dir = pending.removeFirst()
             if (!visited.add(dir)) continue
-            for (entry in children(dir)) {
+            for (entry in children(dir, fresh = true)) {
                 if (entry.isFolder) {
                     pending.add(entry.key)
                 } else if (entry.key.startsWith(prefix)) {
@@ -478,6 +485,8 @@ class OneDriveSyncAdapter internal constructor(
         ensureSuccess("OneDrive DELETE", result)
         if (result.status != 204) throw SyncException.Integrity("OneDrive 未确认删除")
         fileIds.remove(key)
+        dirIds[remoteDir(key.substringBeforeLast('/', ""))]
+            ?.let { invalidateChildren(it) }
         return true
     }
 
@@ -694,6 +703,7 @@ class OneDriveSyncAdapter internal constructor(
             approotId = null
             dirIds.clear()
             fileIds.clear()
+            childrenCache.clear()
             try {
                 block()
             } catch (e2: ParentMissing) {
@@ -877,7 +887,13 @@ class OneDriveSyncAdapter internal constructor(
      * 按父目录 item id 列举子条目（分页跟随 nextLink）；
      * 已解析出 ID 后的 404 不能当作空目录，必须丢弃整批后重新解析。
      */
-    private fun childrenById(parentId: String, dirKey: String): List<GraphEntry> {
+    private fun childrenById(
+        parentId: String,
+        dirKey: String,
+        fresh: Boolean = false
+    ): List<GraphEntry> {
+        // dirKey 决定条目逻辑键前缀，缓存键须含 dirKey 防串扰。
+        if (!fresh) childrenCache["$parentId\n$dirKey"]?.let { return it }
         val result = mutableListOf<GraphEntry>()
         var url: URL? = URL(
             "$GRAPH_ITEMS/${percentEncode(parentId)}/children" +
@@ -922,13 +938,20 @@ class OneDriveSyncAdapter internal constructor(
                 parsed
             }
         }
+        childrenCache["$parentId\n$dirKey"] = result
         return result
     }
 
-    /** 目录子条目；目录不存在返回空表。 */
-    private fun children(dir: String): List<GraphEntry> {
+    /** 写入后失效父目录列表缓存，下次解析重新列举。 */
+    private fun invalidateChildren(parentId: String?) {
+        if (parentId == null) return
+        childrenCache.keys.removeAll { it.startsWith("$parentId\n") }
+    }
+
+    /** 目录子条目；目录不存在返回空表。[fresh] 时绕过列表缓存。 */
+    private fun children(dir: String, fresh: Boolean = false): List<GraphEntry> {
         val parentId = walkRemoteDir(remoteDir(dir)) ?: return emptyList()
-        return childrenById(parentId, dir).also { entries ->
+        return childrenById(parentId, dir, fresh).also { entries ->
             entries.forEach { entry ->
                 entry.id?.let { id ->
                     if (entry.isFolder) dirIds[remoteDir(entry.key)] = id
@@ -1002,6 +1025,7 @@ class OneDriveSyncAdapter internal constructor(
             mapOf("Content-Type" to "application/json"),
             """{"name":${jsonString(name)},"folder":{}$extra}""".toByteArray()
         )
+        invalidateChildren(parent)
         var response = mkdir(",\"@microsoft.graph.conflictBehavior\":\"fail\"")
         if (response.status == 400) response = mkdir("")
         if (response.status == 404) throw ParentMissing()
@@ -1069,6 +1093,7 @@ class OneDriveSyncAdapter internal constructor(
                     "OneDrive PUT(create)", "PUT", url,
                     mapOf("Content-Type" to "application/octet-stream"), bytes
                 )
+                invalidateChildren(parentId)
                 when {
                     result.status == 409 || result.status == 412 -> STATUS_CONFLICT
                     result.status == 404 -> throw ParentMissing()
@@ -1081,7 +1106,9 @@ class OneDriveSyncAdapter internal constructor(
             } else {
                 val handle = createUploadSession(key, "fail", null, parentId, null)
                     ?: return@withHeal STATUS_CONFLICT
-                uploadToSession(handle, bytes, key)
+                uploadToSession(handle, bytes, key).also {
+                    invalidateChildren(parentId)
+                }
             }
         }
 
@@ -1094,6 +1121,9 @@ class OneDriveSyncAdapter internal constructor(
     private fun updateObjectRaw(key: String, bytes: ByteArray, serverEtag: String): Int =
         withHeal("OneDrive PUT(update)") {
             val entry = metadata(key) ?: return@withHeal STATUS_CONFLICT
+            // 更新后大小/eTag 变化，父目录列表缓存失效。
+            dirIds[remoteDir(key.substringBeforeLast('/', ""))]
+                ?.let { invalidateChildren(it) }
             val id = entry.id
                 ?: throw SyncException.Integrity("OneDrive 对象缺少 id，已暂停同步")
             if (bytes.size.toLong() <= SIMPLE_UPLOAD_MAX_BYTES) {

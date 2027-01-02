@@ -208,9 +208,9 @@ class SyncEngine(
         try {
             reportProgress(SyncProgressStage.PREPARING)
             setState(SyncState.PUSHING)
-            pushPhase(adapter, counters)
+            val reusable = pushPhase(adapter, counters)
             setState(SyncState.PULLING)
-            pullPhase(adapter, counters)
+            pullPhase(adapter, counters, reusable)
             reportProgress(SyncProgressStage.FINISHING)
             // 设备确认尽力而为：只在本轮确有传输时写，避免无变化
             // 同步多花两次请求；失败只推迟墓碑回收。
@@ -659,12 +659,18 @@ class SyncEngine(
 
     // ---- 推送 ----
 
-    private fun pushPhase(adapter: SyncAdapter, counters: Counters) {
+    /**
+     * 推送阶段。返回可供拉取复用的预检快照：仅当本轮没有向
+     * 远端写任何对象（无待推送、无墓碑发布、索引已存在）时，
+     * 拉取不必再读一遍元数据+索引，无变化/只拉取同步少一半
+     * 请求。有写入时返回 null，拉取重新预检拿最新索引。
+     */
+    private fun pushPhase(adapter: SyncAdapter, counters: Counters): Preflight? {
         val pre = try {
             preflight(adapter, forWrite = true)
         } catch (e: SyncException) {
             counters.recordFailure(e)
-            return
+            return null
         }
         counters.lastSpaceId = pre.meta.spaceId
         counters.lastIndexGeneration = pre.index?.generation ?: 0L
@@ -722,7 +728,7 @@ class SyncEngine(
         }
         val needsGenesis = index == null
         if (preparedEntries.isEmpty() && collectedToPublish.isEmpty() && !needsGenesis) {
-            return
+            return pre
         }
         try {
             val committed = casIndex(
@@ -781,6 +787,7 @@ class SyncEngine(
             counters.recordFailure(e)
             // 未确认提交：全部保留在 outbox，未完成提交对拉取方不可见。
         }
+        return null
     }
 
     /** 与已回收墓碑冲突、须暂缓推送的实体集合。 */
@@ -1367,8 +1374,12 @@ class SyncEngine(
 
     // ---- 拉取 ----
 
-    private fun pullPhase(adapter: SyncAdapter, counters: Counters) {
-        val pre = try {
+    private fun pullPhase(
+        adapter: SyncAdapter,
+        counters: Counters,
+        cachedPreflight: Preflight? = null
+    ) {
+        val pre = cachedPreflight ?: try {
             preflight(adapter, forWrite = false)
         } catch (e: SyncException) {
             counters.recordFailure(e)

@@ -477,7 +477,12 @@ internal object SyncChannels {
         val account = when (channel) {
             SyncChannel.S3 -> credentials[SyncCredentialKeys.S3_ACCESS_KEY_ID].orEmpty()
             SyncChannel.WEBDAV -> params.davUsername
-            SyncChannel.ONEDRIVE -> spaceId.orEmpty()
+            // OneDrive 不用 spaceId 作账号标识：开启同步时探测在
+            // spaceId 确定前跑，首次同步 spaceId 已落配置，两边
+            // 键不一致会重复全量探针（约 20 次请求）拖慢首次合并
+            // 且多一次失败机会。登录开启时 force 实测，换账号靠
+            // 该实测 + 空间元数据校验拦截；同步失败会失效缓存重探。
+            SyncChannel.ONEDRIVE -> ""
             SyncChannel.SERVER -> params.serverUsername
             else -> ""
         }
@@ -769,9 +774,17 @@ internal fun syncProblemText(error: Exception, channel: SyncChannel? = null): St
         }
         "404" in reason ->
             "网盘里的数据没读完整，已停止同步，本机日记不受影响。请稍后重试。"
-        "409" in reason ->
-            "网盘文件夹对不上，请确认地址指向已存在的文件夹后重试。"
+        "413" in reason || "单文件上限" in reason ->
+            "有文件超过网盘单文件上限，已暂停同步。压缩照片后重试，或改用其他网盘。"
+        "409" in reason -> when (channel) {
+            SyncChannel.ONEDRIVE ->
+                "OneDrive 里有同名文件冲突，已暂停同步，本机日记不受影响。请稍后重试。"
+            else -> "网盘文件夹对不上，请确认地址指向已存在的文件夹后重试。"
+        }
         error is SyncException.Capability -> when (channel) {
+            SyncChannel.ONEDRIVE ->
+                "OneDrive 暂时无法保证多台设备安全写入，已暂停同步，本机日记不受影响。" +
+                    "请确认用个人 Microsoft 账号登录并已授权应用文件夹，稍后重试。"
             SyncChannel.WEBDAV ->
                 "这个 WebDAV 服务不支持防覆盖写入，多台设备同时同步可能互相覆盖，已暂停。" +
                     "可换坚果云、Nextcloud 或 NAS 的 WebDAV 再试。"

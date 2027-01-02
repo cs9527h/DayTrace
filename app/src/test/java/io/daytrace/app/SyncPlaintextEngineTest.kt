@@ -232,7 +232,7 @@ class SyncPlaintextEngineTest {
         val idle = SyncEngine(a, dataKey = null).sync(counting)
         assertTrue(idle.succeeded)
         println("plaintext idle sync: requests=${counting.total}")
-        assertTrue("idle requests=${counting.total}", counting.total <= 6)
+        assertTrue("idle requests=${counting.total}", counting.total <= 3)
         assertEquals(0, counting.puts.get())
 
         a.upsertEntry("e-new", entry("增量一条"))

@@ -165,26 +165,6 @@ fun Viewer(
         }
     }
 
-    fun downloadOriginal(id: String, thenSave: Boolean = false) {
-        if (id in downloading) return
-        downloading = downloading + id
-        scope.launch {
-            try {
-                withContext(NonCancellable) {
-                    SyncRunner.fetchOriginal(context, id)
-                }
-                downloaded = downloaded + id
-                if (thenSave) saveToGallery(id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Toast.makeText(context, downloadFailed, Toast.LENGTH_LONG).show()
-            } finally {
-                downloading = downloading - id
-            }
-        }
-    }
-
     fun saveToGallery(id: String) {
         if (saving) return
         saving = true
@@ -219,6 +199,26 @@ fun Viewer(
                 onError(e)
             } finally {
                 saving = false
+            }
+        }
+    }
+
+    fun downloadOriginal(id: String, thenSave: Boolean = false) {
+        if (id in downloading) return
+        downloading = downloading + id
+        scope.launch {
+            try {
+                withContext(NonCancellable) {
+                    SyncRunner.fetchOriginal(context, id)
+                }
+                downloaded = downloaded + id
+                if (thenSave) saveToGallery(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, downloadFailed, Toast.LENGTH_LONG).show()
+            } finally {
+                downloading = downloading - id
             }
         }
     }

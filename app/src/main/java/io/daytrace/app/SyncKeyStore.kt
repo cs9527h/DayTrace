@@ -238,6 +238,16 @@ internal class SyncExperimentConfig(context: Context) {
         remove("probe_cache_key"); remove("probe_cache_value")
     }
 
+    /**
+     * 已确认明文的空间指纹（渠道+位置+spaceId）：确认后每轮
+     * 同步不再多读一次空间元数据查旧版加密，无变化同步更快。
+     * 位置/空间变化指纹即变，自动重新核对；远端若被换成旧版
+     * 数据，引擎预检仍会拒绝并提示，不会误写。
+     */
+    var plaintextVerifiedFor: String?
+        get() = prefs.getString("plaintext_verified_for", null)
+        set(value) = prefs.edit { putString("plaintext_verified_for", value) }
+
     fun clearSpace() = prefs.edit {
         remove("space_id"); remove("tree_uri")
         putBoolean("enabled", false)

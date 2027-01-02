@@ -499,23 +499,25 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                 )
             },
             confirmButton = {
+                val clearedOriginalTemplate = tr(
+                    "已清除 %d 张原图缓存，释放 %s。原图还在网盘，点开图片可重新下载。",
+                    "已清除 %d 張原圖快取，釋放 %s。原圖還在網盤，點開圖片可重新下載。",
+                    "Cleared %d cached originals, freed %s. Originals stay in the cloud; tap a photo to download again."
+                )
+                val clearedThumbTemplate = tr(
+                    "已清除缩略图缓存，释放 %s。",
+                    "已清除縮略圖快取，釋放 %s。",
+                    "Cleared thumbnail cache, freed %s."
+                )
                 TextButton(onClick = {
                     clearConfirm = null
                     job.submit {
                         if (kind == "original") {
                             val (count, freed) = store.clearOriginalCache()
-                            tr(
-                                "已清除 $count 张原图缓存，释放 ${formatBytes(freed)}。原图还在网盘，点开图片可重新下载。",
-                                "已清除 $count 張原圖快取，釋放 ${formatBytes(freed)}。原圖還在網盤，點開圖片可重新下載。",
-                                "Cleared $count cached originals, freed ${formatBytes(freed)}. Originals stay in the cloud; tap a photo to download again."
-                            )
+                            clearedOriginalTemplate.format(count, formatBytes(freed))
                         } else {
                             val freed = store.clearThumbCache()
-                            tr(
-                                "已清除缩略图缓存，释放 ${formatBytes(freed)}。",
-                                "已清除縮略圖快取，釋放 ${formatBytes(freed)}。",
-                                "Cleared thumbnail cache, freed ${formatBytes(freed)}."
-                            )
+                            clearedThumbTemplate.format(formatBytes(freed))
                         }
                     }
                 }) { Text(tr("清除", "清除", "Clear")) }

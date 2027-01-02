@@ -71,6 +71,7 @@ class OneDriveSyncAdapterTest {
         var expireAfter416 = false
         var badReceipt = false
         var rootReads = 0
+        var listCalls = 0
         var illegalPaths = 0
 
         private fun result(
@@ -260,6 +261,7 @@ class OneDriveSyncAdapterTest {
             fun dirOf(id: String) = if (id == "approot-id") "" else id.removePrefix("id:")
             fun parentExists(dir: String) = dir.isEmpty() || dir in folders
             fun listChildren(dir: String): HttpSyncResult {
+                listCalls++
                 if (missingList) return error(404, "itemNotFound")
                 if (!parentExists(dir)) return error(404, "itemNotFound")
                 val entries = mutableListOf<String>()
@@ -697,5 +699,30 @@ class OneDriveSyncAdapterTest {
         fake.missingList = true
         assertThrows(SyncException.Permanent::class.java) { drive.list("") }
         assertEquals(roots + 1, fake.rootReads)
+    }
+
+    @Test fun emptyRemoteAutoCreatesDirsAndRepeatedGetsReuseListCache() {
+        val fake = FakeGraph()
+        val drive = adapter(fake)
+        // 空网盘：读不到返回 null（上层据此新建），不报错。
+        assertNull(drive.get("meta/space.sync"))
+        assertTrue(drive.list("meta/").isEmpty())
+        drive.probeCapabilities()
+        // 写入自动新建 daytrace/v1/meta 目录链。
+        val meta = "space-meta".toByteArray()
+        assertTrue(drive.putIfAbsent("meta/space.sync", meta))
+        assertTrue(fake.folders.contains("daytrace/v1/meta"))
+        assertArrayEquals(meta, drive.get("meta/space.sync")!!.bytes)
+        // 同目录重复读复用列表缓存，不再逐次列目录。
+        val listsBefore = fake.listCalls
+        repeat(3) {
+            assertArrayEquals(meta, drive.get("meta/space.sync")!!.bytes)
+            assertEquals(meta.size.toLong(), drive.head("meta/space.sync")!!.sizeBytes)
+        }
+        assertEquals(listsBefore, fake.listCalls)
+        // list 接口绕过缓存拿最新：外部新增文件立即可见。
+        fake.files["daytrace/v1/meta/other.sync"] =
+            FakeGraph.Stored("x".toByteArray(), 1)
+        assertTrue(drive.list("meta/").any { it.key == "meta/other.sync" })
     }
 }
