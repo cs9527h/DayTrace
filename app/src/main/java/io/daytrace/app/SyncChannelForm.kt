@@ -223,7 +223,7 @@ internal fun ChannelForm(
                 FormField(
                     tr("区域", "區域", "Region"),
                     state.s3Region, { state.s3Region = it }, enabled,
-                    tr("如 us-east-1；R2 用 auto", "如 us-east-1；R2 用 auto", "e.g. us-east-1; R2 uses auto")
+                    tr("如 us-east-1；缤纷云 cn-east-1，R2 用 auto", "如 us-east-1；繽紛雲 cn-east-1，R2 用 auto", "e.g. us-east-1; Bitiful cn-east-1, R2 auto")
                 )
                 FormField(
                     tr("存储桶", "儲存桶", "Bucket"),

@@ -370,6 +370,14 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     force = true
                 )
                 SyncChannels.requireWritable(caps)
+                // S3 探针自动纠正的区域/寻址回写配置，后续同步
+                // 直接用对的，不每轮翻转。
+                if (adapter is io.daytrace.app.sync.S3SyncAdapter) {
+                    params = params.copy(
+                        s3Region = adapter.effectiveRegion,
+                        s3PathStyle = adapter.effectivePathStyle
+                    )
+                }
             }
             fun incomplete(e: Exception): Boolean {
                 val m = e.message.orEmpty()

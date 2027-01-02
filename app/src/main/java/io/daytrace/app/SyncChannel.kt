@@ -805,7 +805,8 @@ internal fun syncProblemText(error: Exception, channel: SyncChannel? = null): St
     val status = Regex("HTTP (\\d{3})").find(reason)?.groupValues?.get(1)
         ?: Regex("\\b(404|409|412|416)\\b").find(reason)?.value
     val stage = Regex("阶段:([a-z-]+)").find(reason)?.groupValues?.get(1)
-    val parts = listOfNotNull(stage, diag, status).distinct()
+    val code = Regex("code=([A-Za-z]+)").find(reason)?.groupValues?.get(1)
+    val parts = listOfNotNull(stage, diag, status, code).distinct()
     return if (parts.isEmpty()) text
     else text + "（诊断 " + parts.joinToString(" ") + "）"
 }

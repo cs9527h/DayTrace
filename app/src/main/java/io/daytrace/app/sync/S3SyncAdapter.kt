@@ -165,8 +165,39 @@ class S3SyncAdapter(
     private val sleeper: (Long) -> Unit = { Thread.sleep(it) }
 ) : SyncAdapter {
 
-    private val endpointUrl: URL =
-        requireSecureEndpoint(config.endpoint, config.allowInsecureLocalhost, "S3 endpoint")
+    // 端点规范化：没写协议补 https；填了桶域名
+    // （bucket.s3.bitiful.net）剥掉桶名前缀，避免虚拟主机式
+    // 拼成 bucket.bucket.host。
+    private val endpointUrl: URL = run {
+        var raw = config.endpoint.trim().trimEnd('/')
+        if (!raw.contains("://")) raw = "https://$raw"
+        val parsed = requireSecureEndpoint(
+            raw, config.allowInsecureLocalhost, "S3 endpoint"
+        )
+        val bucketPrefix = config.bucket.lowercase(Locale.US) + "."
+        if (parsed.host.lowercase(Locale.US).startsWith(bucketPrefix)) {
+            URL(
+                parsed.protocol, parsed.host.substring(bucketPrefix.length),
+                parsed.port, parsed.path
+            )
+        } else parsed
+    }
+
+    /**
+     * 已知服务商区域纠正：缤纷云只有 cn-east-1，填 us-east-1
+     * 签名必错（其他软件多自动纠正）；R2 用 auto。
+     */
+    val effectiveRegion: String = when {
+        endpointUrl.host.lowercase(Locale.US).endsWith("bitiful.net") ->
+            "cn-east-1"
+        endpointUrl.host.lowercase(Locale.US)
+            .endsWith("r2.cloudflarestorage.com") -> "auto"
+        else -> config.region.trim()
+    }
+
+    /** 实际寻址方式；探针失败时自动翻转重试一次并记住。 */
+    @Volatile var effectivePathStyle: Boolean = config.pathStyle
+        private set
     private val prefix: String = normalizeSyncPrefix(config.prefix)
     private val policy = HttpSyncPolicy(
         connectTimeoutMs = config.connectTimeoutMs,
@@ -383,6 +414,23 @@ class S3SyncAdapter(
 
     @Synchronized
     fun probeCapabilities(): Capabilities {
+        return try {
+            probeOnce()
+        } catch (e: SyncException) {
+            // 寻址方式不匹配（虚拟主机/path-style）自动翻转重试：
+            // 用户不用懂两种寻址，探针实测哪种通记哪种。
+            if (e is SyncException.Capability) throw e
+            effectivePathStyle = !effectivePathStyle
+            try {
+                probeOnce()
+            } catch (e2: SyncException) {
+                effectivePathStyle = !effectivePathStyle
+                throw e2
+            }
+        }
+    }
+
+    private fun probeOnce(): Capabilities {
         blocked = true
         capabilities = Capabilities(false, false, false, maxObjectBytes = maxBufferedObjectBytes)
         completionVerified = false
@@ -449,15 +497,19 @@ class S3SyncAdapter(
     fun ensureBucket() {
         val head = execute("S3 HEAD(bucket)", "HEAD", null)
         if (head.status in 200..299) return
-        if (head.status != 404 && head.status != 403) {
+        // 403 多为桶存在但子账户无 HeadBucket 权限（缤纷云等）：
+        // 不误建桶，继续探针读写验证。
+        if (head.status == 403) return
+        if (head.status != 404) {
             ensureSuccess("S3 HEAD(bucket)", head)
         }
         // us-east-1 与 R2 的 auto 不带 LocationConstraint，其余区域必须带。
-        val body = if (config.region == "us-east-1" || config.region == "auto") {
+        val body = if (effectiveRegion == "us-east-1" || effectiveRegion == "auto" ||
+            effectiveRegion == "cn-east-1") {
             ByteArray(0)
         } else {
             ("<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" +
-                "<LocationConstraint>" + xmlEscape(config.region) +
+                "<LocationConstraint>" + xmlEscape(effectiveRegion) +
                 "</LocationConstraint></CreateBucketConfiguration>")
                 .toByteArray(StandardCharsets.UTF_8)
         }
@@ -522,6 +574,10 @@ class S3SyncAdapter(
                 extraRetryable = setOf(409)
             )
             if (result.status == STATUS_PRECONDITION_FAILED) return result.status
+            // 部分兼容服务（缤纷云等）条件冲突回 409 而非 412。
+            if (result.status == 409 && conditionalHeaders.isNotEmpty()) {
+                return STATUS_PRECONDITION_FAILED
+            }
             ensureSuccess("S3 PUT", result)
             result.status
         }
@@ -609,9 +665,11 @@ class S3SyncAdapter(
                 body = completeBody,
                 extraRetryable = setOf(409)
             )
-            if (complete.status == STATUS_PRECONDITION_FAILED) {
+            if (complete.status == STATUS_PRECONDITION_FAILED ||
+                (complete.status == 409 && conditionalHeaders.isNotEmpty())
+            ) {
                 abortMultipart(remoteKey, uploadId)
-                return complete.status
+                return STATUS_PRECONDITION_FAILED
             }
             if (complete.status == 404) {
                 // Complete 已成功但响应丢失时重试会得到 NoSuchUpload(404)：
@@ -731,7 +789,7 @@ class S3SyncAdapter(
                 payloadHashHex = payloadHash,
                 accessKeyId = config.accessKeyId,
                 secretAccessKey = config.secretAccessKey,
-                region = config.region,
+                region = effectiveRegion,
                 amzDate = amzDate
             )
             val wireHeaders = signedHeaders.toMutableMap()
@@ -746,14 +804,14 @@ class S3SyncAdapter(
         val basePath = endpointUrl.path.trimEnd('/')
         val segments = mutableListOf<String>()
         if (basePath.isNotEmpty()) segments += basePath.trimStart('/')
-        if (config.pathStyle) segments += config.bucket
+        if (effectivePathStyle) segments += config.bucket
         if (remoteKey != null) segments += remoteKey
         if (segments.isEmpty()) return "/"
         return "/" + percentEncode(segments.joinToString("/"), keepSlash = true)
     }
 
     private fun hostHeader(): String {
-        val host = if (config.pathStyle) {
+        val host = if (effectivePathStyle) {
             endpointUrl.host
         } else {
             config.bucket + "." + endpointUrl.host

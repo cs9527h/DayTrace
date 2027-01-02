@@ -261,6 +261,19 @@ class SyncNetworkAdapterTest {
         assertFalse(davConfig.toString().contains("app-password-value"))
     }
 
+    @Test
+    fun bitifulEndpointRegionAutoCorrected() {
+        // 缤纷云只有 cn-east-1：填 us-east-1/无协议/桶域名都纠正。
+        val adapter = S3SyncAdapter(
+            S3Config(
+                endpoint = "reeden66.s3.bitiful.net", region = "us-east-1",
+                bucket = "reeden66", accessKeyId = "ak",
+                secretAccessKey = "sk"
+            )
+        )
+        assertEquals("cn-east-1", adapter.effectiveRegion)
+    }
+
     // ---- 共享契约（与 SyncAdapterContractTest 同语义子集） ----
 
     private fun runNetworkContract(adapter: SyncAdapter) {
