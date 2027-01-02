@@ -63,10 +63,16 @@ def snap(phone,label):
     remote = '/data/local/tmp/daytrace-' + label + '.png'
     image = out / (phone + '-' + label + '.png')
     try:
-        adb(phone, 'shell', 'screencap', '-p', remote)
-        adb(phone, 'pull', remote, str(image))
-        data = image.read_bytes()
-        assert data.startswith(b'\x89PNG\r\n\x1a\n') and data.endswith(b'IEND\xaeB`\x82'), 'Invalid display capture'
+        # 模拟器首帧偶发截到不完整 PNG：重试几次再判定失败。
+        for attempt in range(4):
+            adb(phone, 'shell', 'screencap', '-p', remote)
+            adb(phone, 'pull', remote, str(image))
+            data = image.read_bytes()
+            if data.startswith(b'\x89PNG\r\n\x1a\n') and data.endswith(b'IEND\xaeB`\x82'):
+                break
+            time.sleep(2)
+        else:
+            raise AssertionError('Invalid display capture')
     finally:
         adb(phone, 'shell', 'rm', '-f', remote)
     adb(phone,'shell','am','force-stop',app)
