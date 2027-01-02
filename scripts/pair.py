@@ -72,6 +72,7 @@ def snap(phone,label):
                 break
             time.sleep(2)
         else:
+            print(f"::error title=pair snap diag::len={len(data)} head={data[:16].hex()} tail={data[-16:].hex()}", flush=True)
             raise AssertionError('Invalid display capture')
     finally:
         adb(phone, 'shell', 'rm', '-f', remote)
