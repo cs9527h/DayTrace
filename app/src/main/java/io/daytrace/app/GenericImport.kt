@@ -650,17 +650,6 @@ internal fun parseCsvImport(text: String, fallbackZone: String? = null): ParsedI
 
 // ------------------------------------------------------------- Store 入口
 
-/** 导入前自动备份当前库到应用私有目录；只保留最近 5 份自动备份，
- *  备份失败抛错中止导入。 */
-internal suspend fun Store.writePreImportBackup(tag: String) {
-    val dir = File(context.filesDir, "pre-import-backups").apply { mkdirs() }
-    val backup = File(dir, "pre-$tag-${System.currentTimeMillis()}.zip")
-    backup.outputStream().buffered().use { zip(snapshot(), it) {} }
-    dir.listFiles { file -> file.name.startsWith("pre-") && file.name.endsWith(".zip") }
-        ?.sortedByDescending { it.lastModified() }
-        ?.drop(5)?.forEach { it.delete() }
-}
-
 private fun decodeText(bytes: ByteArray): String =
     runCatching { bytes.decodeToString(throwOnInvalidSequence = true) }
         .getOrElse { String(bytes, Charset.forName("GB18030")) }
@@ -893,7 +882,6 @@ private suspend fun Store.finishImport(
     }
     currentCoroutineContext().ensureActive()
     val inserted = if (expected != null) {
-        writePreImportBackup(parsed.format.name.lowercase())
         merge(data, prepared, expected.preview)
     } else 0
     progress(100)

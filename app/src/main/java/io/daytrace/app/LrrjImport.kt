@@ -135,8 +135,6 @@ internal suspend fun Store.processLrrjZip(
         // merge 同事务
         // 写入并产生同步变更，重复/冲突跳过，重复导入幂等。
         val inserted = if (expected != null) {
-            // 导入前自动备份当前库，失败则中止导入。
-            writePreImportBackup("lrrj")
             merge(data, prepared, expected)
         } else 0
         progress(100)

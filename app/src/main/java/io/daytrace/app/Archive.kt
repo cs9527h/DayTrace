@@ -81,13 +81,35 @@ private fun Snapshot.json(): ByteArray {
 private fun ByteArray.digest() = MessageDigest.getInstance("SHA-256").digest(this)
     .joinToString("") { "%02x".format(it) }
 
-internal fun Store.zip(data: Snapshot, stream: OutputStream, progress: (Int) -> Unit) {
+/** Only publish a complete backup. A failed write must leave the previous five intact. */
+internal fun Store.writePreImportBackup(before: Snapshot, images: Map<String, Prepared>) {
+    val directory = File(context.filesDir, "pre-import-backups")
+    check(directory.mkdirs() || directory.isDirectory) { "无法创建导入前备份" }
+    val pending = File.createTempFile("pre-", ".part", directory)
+    val backup = File(directory, pending.nameWithoutExtension + ".zip")
+    try {
+        pending.outputStream().buffered().use { zip(before, it, {}, images) }
+        check(pending.renameTo(backup)) { "无法保存导入前备份" }
+    } finally {
+        pending.delete()
+    }
+    directory.listFiles { f -> f != backup && f.name.startsWith("pre-") && f.extension == "zip" }
+        ?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() }
+}
+
+private fun Store.zip(
+    data: Snapshot, stream: OutputStream, progress: (Int) -> Unit,
+    images: Map<String, Prepared> = emptyMap()
+) {
+    // A restore can repair a missing original. Only bytes matching the existing
+    // record's SHA-256 can enter its backup, including any staged replacement.
+    fun original(id: String): File = images[id]?.original ?: file(id)
     val bytes = data.json()
     val rows = data.entries + listOfNotNull(data.draft)
     val nodes = 11 + rows.sumOf { 11 + it.photos.size } + data.hashes.size + data.stamps.size
     require(nodes <= 800000 && bytes.size <= JSON_LIMIT && data.hashes.size <= PHOTO_COUNT &&
         data.entries.size <= 50000 && data.stamps.size <= 50000 &&
-        data.hashes.keys.sumOf { file(it).length() } + bytes.size <= TOTAL_LIMIT) {
+        data.hashes.keys.sumOf { original(it).length() } + bytes.size <= TOTAL_LIMIT) {
         "Backup exceeds import limits"
     }
     ZipOutputStream(stream).use { zip ->
@@ -99,7 +121,7 @@ internal fun Store.zip(data: Snapshot, stream: OutputStream, progress: (Int) -> 
         zip.closeEntry()
         data.hashes.entries.forEachIndexed { index, (id, sha) ->
             zip.putNextEntry(ZipEntry("images/$id"))
-            require(file(id).inputStream().use { it.transfer(zip, PHOTO_LIMIT) } == sha) { "Damaged photo" }
+            require(original(id).inputStream().use { it.transfer(zip, PHOTO_LIMIT) } == sha) { "Damaged photo" }
             zip.closeEntry()
             progress((index + 1) * 99 / data.hashes.size)
         }

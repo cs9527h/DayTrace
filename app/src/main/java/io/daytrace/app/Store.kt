@@ -540,6 +540,11 @@ class Store internal constructor(context: Context) {
             val localHashes = hashes()
             val before = Snapshot(local, draft, localHashes, stampMarksDb(), appearanceValuesDb())
             require(snapshot.compare(before, expected.digest) == expected) { "Preview changed" }
+            // All import formats, including native restores, use this same checked
+            // snapshot while holding the store lock. Do not include unlinked media.
+            val linked = (local + listOfNotNull(draft)).flatMapTo(mutableSetOf()) { it.photos }
+            check(localHashes.keys.containsAll(linked)) { "Missing attachment metadata" }
+            writePreImportBackup(before.copy(hashes = localHashes.filterKeys { it in linked }), images)
             val existing = local.mapTo(mutableSetOf()) { it.id }
             val additions = snapshot.entries.filterNot { it.id in existing || it.id == draft?.id }
             val newDraft = snapshot.draft?.takeIf { expected.emptyTarget }

@@ -120,6 +120,35 @@ class StoreTest {
         assertNull(store.draft())
     }
 
+    @Test fun nativeRestoreRequiresAnIntactBackupOfTheLocalJournal() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        val incoming = Entry(text = "归档记录")
+        store.save(incoming)
+        val archive = uri(document("import.zip"))
+        store.export(archive)
+        store.trash(setOf(incoming.id), true)
+        store.purge(setOf(incoming.id))
+        val local = Entry(text = "原有记录")
+        store.save(local)
+        val preview = store.preview(archive)
+        val dir = File(context.filesDir, "pre-import-backups")
+        check(!dir.exists())
+        dir.writeText("blocked")
+        assertTrue(runCatching { store.restore(archive, preview) }.isFailure)
+        assertEquals(listOf(local), store.entries.first())
+        check(dir.delete())
+        assertEquals(1, store.restore(archive, preview))
+        val copy = document("before.zip")
+        dir.listFiles()!!.single().copyTo(copy, overwrite = true)
+        val before = store.preview(uri(copy))
+        assertEquals(1, before.entries)
+        assertEquals(1, before.duplicates)
+        ZipFile(copy).use { zip ->
+            val json = JSONObject(zip.getInputStream(zip.getEntry("journal.json")).bufferedReader().readText())
+            assertEquals(local.id, json.getJSONArray("entries").getJSONObject(0).getString("id"))
+        }
+    }
+
     @Test fun backupMergeConflictsAndPublicFormats() = runBlocking(Dispatchers.IO) {
         val store = Store(context)
         val first = Entry(text = "=cmd\n<script>\n中文🐈\n\"word\"", tags = "猫", favorite = true)
