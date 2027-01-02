@@ -162,9 +162,12 @@ internal fun sha256Hex(bytes: ByteArray): String =
  * 应用备份整体关闭（allowBackup=false + extraction 排除全部域），
  * 凭据不进备份。默认全部关闭，未启用时不启动任何后台任务。
  */
-internal class SyncExperimentConfig(context: Context) {
+internal class SyncExperimentConfig(context: Context, targetId: String? = null) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("sync_experiment", Context.MODE_PRIVATE)
+        context.getSharedPreferences(
+            targetId?.let { "sync_" + sha256Hex(it.toByteArray()) } ?: "sync_experiment",
+            Context.MODE_PRIVATE
+        )
 
     var enabled: Boolean
         get() = BuildConfig.SYNC_AVAILABLE && prefs.getBoolean("enabled", false)
@@ -198,6 +201,10 @@ internal class SyncExperimentConfig(context: Context) {
     var singleWriterAckFor: String?
         get() = prefs.getString("single_writer_ack_for", null)
         set(value) = prefs.edit { putString("single_writer_ack_for", value) }
+    var mergePending: Boolean
+        get() = prefs.getBoolean("merge_pending", false)
+        set(value) = prefs.edit { putBoolean("merge_pending", value) }
+
     var autoSync: Boolean
         get() = prefs.getBoolean("auto", true)
         set(value) = prefs.edit { putBoolean("auto", value) }
@@ -256,7 +263,7 @@ internal class SyncExperimentConfig(context: Context) {
     fun targets(): List<SyncTarget> {
         val raw = prefs.getString("targets_v1", null)
         val parsed = raw?.lines()?.mapNotNull { SyncTarget.decode(it) } ?: emptyList()
-        if (parsed.isNotEmpty()) return parsed
+        if (raw != null) return parsed
         val space = spaceId ?: return emptyList()
         val migrated = SyncTarget(
             id = SyncTarget.idOf(channelId, space), channelId = channelId,
@@ -276,11 +283,14 @@ internal class SyncExperimentConfig(context: Context) {
     var activeTargetId: String?
         get() = prefs.getString("active_target", null)
         set(value) = prefs.edit { putString("active_target", value) }
-    fun upsertTarget(target: SyncTarget) {
+    fun updateTarget(id: String, update: (SyncTarget) -> SyncTarget) = synchronized(prefs) {
+        saveTargets(targets().map { if (it.id == id) update(it) else it })
+    }
+    fun upsertTarget(target: SyncTarget) = synchronized(prefs) {
         val list = targets().filter { it.id != target.id } + target
         saveTargets(list)
     }
-    fun removeTarget(id: String) {
+    fun removeTarget(id: String) = synchronized(prefs) {
         saveTargets(targets().filter { it.id != id })
         if (activeTargetId == id) activeTargetId = targets().firstOrNull()?.id
     }

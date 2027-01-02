@@ -79,9 +79,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     var selectedChannel by rememberSaveable {
         mutableStateOf(syncWizardChannel(config.channelId).id)
     }
-    val formState = remember {
-        ChannelFormState(SyncChannelParams.fromConfig(config))
-    }
+    var formState by remember { mutableStateOf(ChannelFormState(SyncChannelParams.fromConfig(config))) }
+    var more by rememberSaveable { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var joinOpen by rememberSaveable { mutableStateOf(false) }
     var joinSpaceId by rememberSaveable { mutableStateOf("") }
@@ -119,10 +118,26 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
     LaunchedEffect(store) { refresh() }
-    BackHandler {
-        if (busy) return@BackHandler
-        if (config.spaceId == null && wizardStep > 0) wizardStep-- else close()
+    DisposableEffect(context) {
+        val prefs = context.getSharedPreferences("sync_experiment", android.content.Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "targets_v1") refresh()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
+    fun goBack() {
+        if (busy) return
+        when {
+            (config.spaceId == null || addingChannel) && wizardStep > 0 -> wizardStep--
+            addingChannel -> {
+                formState = ChannelFormState(SyncChannelParams.fromConfig(config))
+                addingChannel = false
+            }
+            else -> close()
+        }
+    }
+    BackHandler { goBack() }
 
     fun run(action: suspend () -> String?) {
         if (busy) return
@@ -355,8 +370,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     fun setupObjectChannel(target: SyncChannel, confirmMerge: Boolean) {
         run {
           var stage = "probe"
-          // 添加新网盘前保存当前目标状态快照，旧网盘继续并行同步。
-          config.activeTargetId?.let { store.saveSyncTargetSnapshot(it) }
+
           try {
             var params = formState.toParams()
             var credentials = formState.credentials(target, credentialSource(target, emptyMap()))
@@ -376,9 +390,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 }
                 var selectedId: String? = null
                 if (fresh) {
-                    if (previousSpace == null && store.remoteOnlyPhotoIds().isNotEmpty()) {
-                        throw SyncException.Permanent("本机仍有照片只有预览")
-                    }
                     usedFresh = true
                     selectedId = "space-" + java.util.UUID.randomUUID()
                     params = params.atFolder(target, SyncSpaceDirectory.folder(selectedId))
@@ -426,25 +437,39 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 }
                 val id = selectedId ?: meta?.spaceId ?: ("space-" + java.util.UUID.randomUUID())
                 stage = "join"
-                if (fresh) store.rebindSyncFresh(id)
-                else if (config.spaceId != null && config.spaceId != id) {
-                    // 多网盘并行：已绑定其他网盘时 joinSync 会以
-                    // WRONG_SPACE 拒绝。改走该目标独立状态激活
-                    // （有快照恢复锚点/队列，无快照以本机数据为
-                    // 基线），旧网盘快照已在开始时保存，不受影响。
-                    store.activateSyncTarget(
-                        SyncTarget.idOf(target.id, id), id
-                    )
-                } else store.joinSync(id, appearanceSync = false, confirmMergeExisting = true)
-                credentials = credentialSource(target, credentials)
-                config.lastSyncAt = 0L
-                saveChannelConfig(target, id, params, credentials, null)
+                SyncRunner.exclusive {
+                    config.targets()
+                    val oldId = config.activeTargetId
+                    if (oldId != null && config.spaceId != id) {
+                        stage = "originals"
+                        SyncRunner.retrieve(context, store.remoteOnlyPhotoIds())
+                        store.saveSyncTargetSnapshot(oldId)
+                    }
+                    stage = "join"
+                    val targetId = SyncTarget.idOf(target.id, id)
+                    if (fresh) store.rebindSyncFresh(id)
+                    else if (store.syncStatus().spaceId?.let { it != id } == true) {
+                        store.activateSyncTarget(targetId, id)
+                    } else store.joinSync(id, appearanceSync = true, confirmMergeExisting = true)
+                    credentials = credentialSource(target, credentials)
+                    config.lastSyncAt = 0L
+                    config.plaintextVerifiedFor = null
+                    saveChannelConfig(target, id, params, credentials, null)
+                    // 同一账号和目录刚实测过，绑定空间后复用本次能力结果。
+                    val scoped = SyncExperimentConfig(context, targetId)
+                    scoped.mergePending = !fresh
+                    scoped.probeCacheKey = config.probeCacheKey?.let {
+                        params.fingerprint(target, id, null) + ":" + it.substringAfterLast(':')
+                    }
+                    scoped.probeCacheValue = config.probeCacheValue
+                    if (previousSpace != null && oldId != null && oldId != targetId) config.removeTarget(oldId)
+                }
                 previousSpace = id
                 if (target == SyncChannel.ONEDRIVE) OneDriveAuthStaging.clearStagedTokens(context)
                 withContext(Dispatchers.Main) { formState.connected(params) }
             }, synchronize = { mergeFirst ->
                 stage = if (mergeFirst) "merge" else "new-upload"
-                SyncRunner.runOnce(context, mergeFirst)
+                SyncRunner.runOnce(context, mergeFirst, config.activeTargetId)
             })
             withContext(Dispatchers.Main) { addingChannel = false }
             when {
@@ -608,6 +633,10 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             }
             val resolved = params.withRoute(adapter)
             config.putChannelParams(resolved.toMap())
+            config.activeTargetId?.let { id ->
+                config.updateTarget(id) { it.copy(params = resolved.toMap(), plaintextVerifiedFor = null) }
+                SyncExperimentConfig(context, id).clearProbeCache()
+            }
             // 保存前重读凭据来源：探测中 OneDrive 令牌可能已刷新轮换。
             val latest = formState.credentials(
                 currentChannel, credentialSource(currentChannel, credentials)
@@ -703,13 +732,13 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             ).widthIn(max = 640.dp).fillMaxSize()
         ) {
             PreferencesHeader(tr("网盘同步", "網盤同步", "Cloud sync")) {
-                if (!busy) { if (!joined && wizardStep > 0) wizardStep-- else close() }
+                goBack()
             }
             Column(
                 Modifier.fillMaxWidth().weight(1f).clipToBounds().verticalScroll(key(joined, wizardStep) { rememberScrollState() })
                     .padding(bottom = 40.dp)
             ) {
-                Text(
+                if (!joined || addingChannel) Text(
                     tr(
                         "日记和照片以明文保存在网盘，请保护好账号。",
                         "日記和照片以明文儲存在網盤，請保護好帳號。",
@@ -719,81 +748,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 21.dp, vertical = 10.dp)
                 )
-                if (joined) SyncGroup(tr("状态", "狀態", "Status")) {
-                    SyncRow(
-                        tr("同步开关", "同步開關", "Sync"),
-                        when {
-                            !joined -> tr("尚未加入同步空间", "尚未加入同步空間", "No sync space yet")
-                            config.pausedForKey -> tr("已暂停", "已暫停", "Paused")
-                            config.enabled -> tr("已开启", "已開啟", "On")
-                            else -> tr("已暂停", "已暫停", "Paused")
-                        },
-                        checked = config.enabled,
-                        enabled = joined && !busy
-                    ) {
-                        config.enabled = !config.enabled
-                        if (config.enabled) {
-                            SyncScheduler.updatePeriodic(context)
-                            SyncScheduler.enqueueManual(context)
-                        } else {
-                            SyncScheduler.cancelAll(context)
-                        }
-                        revision++
-                    }
-                    if (joined) {
-                        val last = config.lastSyncAt
-                        SyncRow(
-                            channelName(currentChannel),
-                            (if (last == 0L) tr("尚未同步", "尚未同步", "Not synced yet")
-                            else tr("上次同步 ", "上次同步 ", "Last synced ") +
-                                DateFormat.getDateTimeInstance().format(Date(last))) +
-                                if ((status?.pendingCount ?: 0) > 0)
-                                    tr(" · ${status?.pendingCount} 项待同步",
-                                        " · ${status?.pendingCount} 項待同步",
-                                        " · ${status?.pendingCount} waiting")
-                                else "",
-                            enabled = false
-                        ) {}
-                        config.lastError?.let { error ->
-                            SyncRow(
-                                tr("最近失败", "最近失敗", "Last failure"),
-                                error,
-                                enabled = false
-                            ) {}
-                        }
-                        if (currentChannel == SyncChannel.LOCAL &&
-                            !SafSyncAdapter.hasPersistable(context, config.treeUri)
-                        ) {
-                            SyncRow(
-                                tr("目录授权已失效", "目錄授權已失效", "Folder access revoked"),
-                                tr("在渠道设置中重新选择目录", "在渠道設定中重新選擇目錄", "Re-choose the folder in channel settings"),
-                                enabled = false
-                            ) {}
-                        }
-                        SyncRow(
-                            tr("立即同步", "立即同步", "Sync now"),
-                            if (busy) tr("同步中…", "同步中…", "Syncing…") else null,
-                            enabled = config.enabled && !busy
-                        ) {
-                            run {
-                                val report = SyncRunner.runOnce(context)
-                                when {
-                                    report == null -> "同步未开启"
-                                    report.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
-                                    report.succeeded && report.pushed + report.pulled +
-                                        report.blobsUploaded + report.blobsDownloaded == 0 -> "日记已是最新。"
-                                    report.succeeded && report.backgroundPending ->
-                                        "已同步一批，剩余 ${report.remaining} 项后台继续。"
-                                    report.succeeded ->
-                                        "同步完成。上传 ${report.pushed} 条，下载 ${report.pulled} 条。"
-                                    else -> config.lastError ?: "同步未完成，请检查网盘后重试。"
-                                }
-                            }
-                        }
-                    }
-                }
                 if (joined && !addingChannel) {
-                    SyncGroup(tr("已启用网盘", "已啟用網盤", "Enabled clouds")) {
+                    SyncGroup(tr("我的网盘", "我的網盤", "My clouds")) {
                         config.targets().forEach { target ->
                             SyncRow(
                                 channelName(SyncChannel.fromId(target.channelId)),
@@ -805,10 +761,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 checked = target.enabled,
                                 enabled = !busy
                             ) {
-                                config.saveTargets(config.targets().map {
-                                    if (it.id == target.id)
-                                        it.copy(enabled = !it.enabled) else it
-                                })
+                                config.updateTarget(target.id) { it.copy(enabled = !it.enabled) }
                                 config.enabled =
                                     config.targets().any { it.enabled }
                                 if (config.enabled) {
@@ -819,14 +772,30 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             }
                         }
                         SyncRow(
-                            tr("添加网盘", "新增網盤", "Add cloud"),
-                            tr("多个网盘同时同步", "多個網盤同時同步",
-                                "Sync to several clouds at once"),
+                            tr("立即同步", "立即同步", "Sync now"),
+                            if (busy) tr("同步中…", "同步中…", "Syncing…") else null,
+                            enabled = config.enabled && !busy
+                        ) {
+                            run {
+                                val report = SyncRunner.runOnce(context)
+                                when {
+                                    report == null -> "请先开启一个网盘"
+                                    !report.succeeded -> "部分数据未同步，请查看各网盘状态。"
+                                    report.conflicts > 0 -> "有不同版本的日记需要确认。"
+                                    report.backgroundPending -> "剩余 ${report.remaining} 项在后台同步。"
+                                    report.pushed + report.pulled == 0 -> "日记已是最新。"
+                                    else -> "同步完成。上传 ${report.pushed} 条，下载 ${report.pulled} 条。"
+                                }
+                            }
+                        }
+                        SyncRow(
+                            tr("添加网盘", "新增網盤", "Add cloud"), null,
                             enabled = !busy
                         ) {
                             selectedChannel = syncWizardChannels.first {
                                 it != currentChannel
                             }.id
+                            formState = ChannelFormState(SyncChannelParams())
                             wizardStep = 0
                             addingChannel = true
                         }
@@ -916,7 +885,32 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                 }
                 if (joined && !addingChannel) {
-                    SyncGroup(tr("自动同步", "自動同步", "Automatic sync")) {
+                    SyncRow(tr("更多设置", "更多設定", "More settings"),
+                        if (more) tr("收起", "收起", "Collapse") else null) { more = !more }
+                }
+                if (joined && !addingChannel && more) {
+                    if (config.targets().size > 1) SyncGroup(tr("管理账号", "管理帳號", "Manage account")) {
+                        config.targets().forEach { target ->
+                            ChannelChoiceRow(channelName(SyncChannel.fromId(target.channelId)), null,
+                                target.id == config.activeTargetId, !busy) {
+                                run {
+                                    SyncRunner.exclusive {
+                                        if (target.id != config.activeTargetId) {
+                                            config.activeTargetId?.let { store.saveSyncTargetSnapshot(it) }
+                                            store.activateSyncTarget(target.id, target.spaceId)
+                                            config.applyTarget(config.targets().first { it.id == target.id })
+                                            withContext(Dispatchers.Main) {
+                                                formState = ChannelFormState(SyncChannelParams.fromConfig(config))
+                                                editOpen = false
+                                            }
+                                        }
+                                    }
+                                    null
+                                }
+                            }
+                        }
+                    }
+                    SyncGroup(tr("同步偏好", "同步偏好", "Preferences")) {
                         SyncRow(
                             tr("自动同步", "自動同步", "Automatic sync"),
                             tr("数据变化立刻同步", "資料變化立刻同步", "Syncs as soon as data changes"),
@@ -1155,12 +1149,22 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 context, config.treeUri
                             )
                         }
-                        config.clearSpace()
+                        SyncRunner.exclusive {
+                            config.activeTargetId?.let { store.saveSyncTargetSnapshot(it) }
+                            val next = config.targets().firstOrNull { it.id != config.activeTargetId }
+                            if (next != null) store.activateSyncTarget(next.id, next.spaceId)
+                            config.clearSpace()
+                            if (next != null) {
+                                config.applyTarget(next)
+                                config.enabled = config.targets().any { it.enabled }
+                                SyncScheduler.updatePeriodic(context)
+                            }
+                        }
                         withContext(Dispatchers.Main) {
                             devices = emptyList()
                             serverDevices = emptyList()
                             devicesLoaded = false
-                            formState.clearSecrets()
+                            formState = ChannelFormState(SyncChannelParams.fromConfig(config))
                             formState.oneDriveLoggedIn = false
                             // 回到向导第一步；server / local 退出后
                             // 净化为默认网盘渠道，不再显示其入口，

@@ -30,6 +30,7 @@ class Session : ViewModel() {
     var editing by mutableStateOf<Entry?>(null)
     var settings by mutableStateOf(false)
     var profile by mutableStateOf(false)
+    var wallDay by mutableStateOf(false)
     // 邮票墙点选的日期：关个人页后由日记页打开当天，消费后清空。
     var pendingDay by mutableStateOf<java.time.LocalDate?>(null)
     var viewer by mutableStateOf<Pair<List<String>,Int>?>(null)
@@ -80,6 +81,13 @@ class MainActivity : FragmentActivity() {
             // （旧版迁移也在此触发）；变更先落事务表再更新镜像。
             var config by remember { mutableStateOf(Appearance.fromPrefs(prefs)) }
             val scope = rememberCoroutineScope()
+            androidx.compose.runtime.DisposableEffect(prefs) {
+                val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                    config = Appearance.fromPrefs(prefs)
+                }
+                prefs.registerOnSharedPreferenceChangeListener(listener)
+                onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+            }
             LaunchedEffect(store) { config = store.appearance(); SyncScheduler.checkOnStartup(applicationContext) }
             val holder = rememberSaveableStateHolder()
             JournalTheme(config) { dark ->
@@ -161,15 +169,19 @@ private fun Diary(
                 { session.profile = true }, view, fail,
                 visible = !session.profile && !session.settings && session.editing == null && session.viewer == null,
                 pendingDay = session.pendingDay,
-                onPendingDayConsumed = { session.pendingDay = null })
+                onPendingDayConsumed = {
+                    session.wallDay = true
+                    session.pendingDay = null
+                    session.profile = false
+                })
         }
         // 覆盖页叠层：个人在下、设置在上。关设置时整页推出，
         // 直接露出个人页（滚动位置保留），不重演入场、不透叠。
         // 日记页 visible=false 时已自行退出组合，不保留懒布局。
-        if (entries != null) OverlayPage(session.profile) {
+        if (entries != null) OverlayPage(session.profile, reverse = session.wallDay) {
             pages.SaveableStateProvider("profile") {
-                Profile(entries!!, store, { session.profile = false }, { session.settings = true }, fail,
-                    onOpenDay = { day -> session.pendingDay = day; session.profile = false },
+                Profile(entries!!, store, { session.wallDay = false; session.profile = false }, { session.settings = true }, fail,
+                    onOpenDay = { day -> session.pendingDay = day },
                     covered = session.settings)
             }
         }

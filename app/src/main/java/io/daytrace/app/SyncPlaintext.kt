@@ -79,6 +79,7 @@ internal object SyncPlaintext {
         adapter: SyncAdapter,
         store: Store,
         spaceId: String,
+        targetReplica: io.daytrace.app.sync.SyncReplica? = null,
         onProgress: ((SyncProgress) -> Unit)? = null
     ) {
         val meta = remoteMeta(adapter) ?: return
@@ -89,7 +90,7 @@ internal object SyncPlaintext {
         val keys = legacyKeys(context, adapter, spaceId)
         try {
             val engine = SyncEngine(
-                replica = store.openSyncReplica(),
+                replica = targetReplica ?: store.openSyncReplica(),
                 requireMultiDeviceSafety = true,
                 expectedSpaceId = spaceId,
                 dataKey = null

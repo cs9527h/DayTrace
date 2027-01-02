@@ -147,14 +147,14 @@ internal fun Modifier.pageMotion(place: Place, instant: Boolean = false): Modifi
  * 退出保留的是同一实例（邮票墙懒列表亦然），不绘制已脱离的旧页。
  */
 @Composable
-internal fun OverlayPage(visible: Boolean, content: @Composable () -> Unit) {
+internal fun OverlayPage(visible: Boolean, reverse: Boolean = false, content: @Composable () -> Unit) {
     val reduced = rememberReducedMotion()
     AnimatedVisibility(
         visible = visible,
         enter = if (reduced) EnterTransition.None
-            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it },
+            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { if (reverse) -it else it },
         exit = if (reduced) ExitTransition.None
-            else slideOutHorizontally(tween(Motion.Exit, easing = Motion.Ease)) { it }
+            else slideOutHorizontally(tween(Motion.Exit, easing = Motion.Ease)) { if (reverse) -it else it }
     ) {
         Box(
             Modifier.fillMaxSize()

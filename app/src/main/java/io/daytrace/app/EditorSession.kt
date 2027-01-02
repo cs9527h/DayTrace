@@ -39,6 +39,9 @@ internal class EditorSession(
 ) {
     var entry by mutableStateOf(initial)
         private set
+    // 正文仅由输入框读取。工具栏、照片和日期只观察非文字字段。
+    var metadata by mutableStateOf(initial.copy(text = ""))
+        private set
     var body by mutableStateOf(TextFieldValue(initial.text, TextRange(initial.text.length)))
         private set
     var importing by mutableStateOf<Pair<Int, Int>?>(null)
@@ -130,12 +133,17 @@ internal class EditorSession(
 
     private fun applyBody(value: TextFieldValue) {
         body = value
-        if (value.text != entry.text) update(entry.copy(text = value.text))
+        if (value.text != entry.text) {
+            entry = entry.copy(text = value.text)
+            changed = true
+            persist()
+        }
     }
 
     fun update(value: Entry) {
         if (finishing != null || entry == value) return
         entry = value
+        metadata = value.copy(text = "")
         changed = true
         persist()
     }
@@ -248,8 +256,7 @@ internal class EditorSession(
                                 forceSave = false
                                 when (outcome) {
                                     DraftSaveOutcome.SAVED,
-                                    DraftSaveOutcome.ALREADY_CURRENT ->
-                                        SyncScheduler.enqueueAfterSave(store.context)
+                                    DraftSaveOutcome.ALREADY_CURRENT -> Unit
                                     DraftSaveOutcome.CONFLICT_PRESERVED ->
                                         conflict = true
                                     DraftSaveOutcome.CONFLICT_DRAFT_KEPT ->

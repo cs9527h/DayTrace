@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import io.daytrace.app.sync.EntityKind
+import io.daytrace.app.sync.MemoryAdapter
+import io.daytrace.app.sync.ProfilePayload
+import io.daytrace.app.sync.SyncEngine
 import io.daytrace.app.sync.EntryPayload
 import io.daytrace.app.sync.JoinClassification
 import io.daytrace.app.sync.StampPayload
@@ -576,4 +579,54 @@ class StoreSyncTest {
             )
             assertEquals(hash, Store(context).photoHash(photoId))
         }
+
+    @Test fun independentTargetsPersistProgressAndRelayWithoutChangingActiveSpace() = runBlocking(Dispatchers.IO) {
+        val store = Store(context)
+        store.rebindSyncFresh("cloud-a")
+        val local = Entry(text = "本机合成记录")
+        store.save(local)
+        val target = SyncTarget("s3:cloud-b", "s3", "cloud-b", emptyMap(), null, true, 0, null, null)
+        val secondary = store.openTargetReplica(target, false)
+        val remote = MemoryAdapter()
+        val sender = SyncReplica.inMemory("remote")
+        val remoteId = UUID.randomUUID().toString()
+        sender.upsertEntry(remoteId, EntryPayload("另一台设备", 1767225600000L, "Asia/Shanghai"))
+        assertTrue(SyncEngine(sender, expectedSpaceId = target.spaceId).sync(remote).succeeded)
+        val transferred = SyncEngine(secondary.replica).sync(remote)
+        assertTrue(transferred.errors.toString(), transferred.succeeded)
+        assertEquals(1, transferred.pushed)
+        assertEquals(1, transferred.pulled)
+        assertEquals(1, store.entries.first().size)
+        secondary.commit()
+        assertEquals("cloud-a", store.syncStatus().spaceId)
+        assertEquals(setOf(local.id, remoteId), store.entries.first().map { it.id }.toSet())
+        assertEquals(2, store.syncStatus().pendingCount)
+        val again = store.openTargetReplica(target, false).replica
+        assertTrue(again.pendingChanges().isEmpty())
+        assertEquals("cloud-b", again.boundSpaceId())
+        assertNull(store.openSyncReplica().indexAnchor())
+        assertTrue(again.indexAnchor() != null)
+    }
+
+    @Test fun freshPhoneRestoresAppearanceAndProfileWithoutPublishingDefaults() = runBlocking(Dispatchers.IO) {
+        val remote = MemoryAdapter()
+        val sender = SyncReplica.inMemory("remote")
+        val profile = ProfilePayload("合成昵称",
+            java.util.Base64.getEncoder().encodeToString(pngFile("sample-avatar.png", 22).readBytes()))
+        val appearance = Appearance(2, 1.15f, true, false, "zh-CN")
+        sender.localUpsert(SyncReplica.PROFILE_ENTITY_ID, EntityKind.PROFILE, profile)
+        sender.localUpsert(SyncReplica.APPEARANCE_ENTITY_ID, EntityKind.APPEARANCE,
+            io.daytrace.app.sync.appearancePayload(appearance.values()))
+        assertTrue(SyncEngine(sender, expectedSpaceId = "cloud").sync(remote).succeeded)
+        val store = Store(context)
+        store.rebindSyncFresh("cloud")
+        assertEquals(0, store.syncStatus().pendingCount)
+        val pulled = SyncEngine(store.openSyncReplica()).pull(remote)
+        assertTrue(pulled.errors.toString(), pulled.succeeded)
+        assertEquals(2, pulled.pulled)
+        assertEquals(profile, Store(context).profilePayload())
+        assertEquals(appearance, Store(context).appearance())
+        assertTrue(File(context.filesDir, "profile/avatar.img").length() > 0)
+        assertEquals(0, store.syncStatus().pendingCount)
+    }
 }

@@ -373,6 +373,7 @@ class Store internal constructor(context: Context) {
         }
         if (newState != null) lastSyncState = newState
         revision.value += 1
+        if (outcome == DraftSaveOutcome.SAVED) SyncScheduler.enqueueAfterSave(context)
         outcome
     }
 
@@ -609,6 +610,7 @@ class Store internal constructor(context: Context) {
             if (stampsChanged) stampsFlow.value = stampMarksDb()
             if (appearanceChanged) mirrorAppearancePrefs()
             revision.value += 1
+            if (additions.isNotEmpty() || stampsChanged || appearanceChanged) SyncScheduler.enqueueAfterSave(context)
             additions.size
         }
 }

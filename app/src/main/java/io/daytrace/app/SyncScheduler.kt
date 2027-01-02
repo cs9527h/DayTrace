@@ -19,6 +19,9 @@ import io.daytrace.app.sync.SyncException
 import io.daytrace.app.sync.SyncReport
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -46,108 +49,123 @@ import java.util.concurrent.TimeUnit
  */
 internal object SyncRunner {
     private val sessionLock = Mutex()
-    private var oneDriveHeads: OneDriveSyncAdapter.HeadCache? = null
+    private val oneDriveHeads = java.util.concurrent.ConcurrentHashMap<String, OneDriveSyncAdapter.HeadCache>()
 
-    /**
-     * 执行一轮同步。未启用/未配置时直接返回 null 且不做任何 IO。
-     */
-    suspend fun runOnce(context: Context, mergeFirst: Boolean = false): SyncReport? =
-        sessionLock.withLock { runAllTargets(context, mergeFirst) }
+    suspend fun <T> exclusive(action: suspend () -> T): T = sessionLock.withLock { action() }
 
-    /**
-     * 多网盘并行：每个已启用目标各跑一轮，状态快照逐个换入，
-     * 一个网盘失败不挡其他网盘；汇总报告返回。mergeFirst 只
-     * 适用于刚加入的当前目标，其余目标正常增量同步。
-     */
-    private suspend fun runAllTargets(
-        context: Context, mergeFirst: Boolean
-    ): SyncReport? {
-        val config = SyncExperimentConfig(context)
-        if (!config.enabled) return null
-        val targets = config.targets().filter { it.enabled }
-        if (targets.isEmpty()) return null
-        val store = Store.get(context)
-        var aggregate: SyncReport? = null
-        var firstError: Exception? = null
-        for (target in targets) {
+    suspend fun runOnce(
+        context: Context, mergeFirst: Boolean = false, onlyTarget: String? = null
+    ): SyncReport? = exclusive {
+        withContext(Dispatchers.IO) {
+            val root = SyncExperimentConfig(context)
+            if (!root.enabled) return@withContext null
+            val all = root.targets()
+            val targets = all.filter { it.enabled && (onlyTarget == null || it.id == onlyTarget) }
+            if (targets.isEmpty()) return@withContext null
+            val store = Store.get(context)
+            if (!store.syncStatus().appearanceSync && targets.any { it.channelId != "local" && it.channelId != "server" }) {
+                store.setAppearanceSync(true)
+            }
+            val active = root.activeTargetId
+            val multi = all.count { it.enabled } > 1
             try {
-                config.activeTargetId?.takeIf { it != target.id }?.let {
-                    store.saveSyncTargetSnapshot(it)
+                val results = runParallel(targets) { target ->
+                    val scoped = SyncExperimentConfig(context, target.id).apply {
+                        applyTarget(target)
+                        enabled = true
+                        previewOnlyPhotos = root.previewOnlyPhotos
+                    }
+                    val primary = target.id == active
+                    val session = store.openTargetReplica(target, primary)
+                    val report = runLocked(context, mergeFirst && primary, scoped, session.replica,
+                        primary, multi, onlyTarget != null)
+                    Triple(scoped, session, report)
                 }
-                // 当前目标的 DB 状态最新（本地编辑已入队），
-                // 不用旧快照覆盖；只有切换目标才换入快照对账。
-                val alreadyActive = config.activeTargetId == target.id &&
-                    store.syncStatus().spaceId == target.spaceId
-                if (!alreadyActive) {
-                    store.activateSyncTarget(target.id, target.spaceId)
+                // 先完成主库网络轮次，再串行提交其余网盘，避免互相使游标失效。
+                val reports = targets.zip(results).map { (target, result) ->
+                    try {
+                        val (config, session, report) = result.getOrThrow()
+                        session.commit()
+                        root.updateTarget(target.id) {
+                            it.copy(params = SyncChannelParams.fromConfig(config).toMap(),
+                                lastSyncAt = config.lastSyncAt, lastError = config.lastError,
+                                plaintextVerifiedFor = config.plaintextVerifiedFor)
+                        }
+                        if (active == target.id) {
+                            root.putChannelParams(SyncChannelParams.fromConfig(config).toMap())
+                            root.lastSyncAt = config.lastSyncAt
+                            root.lastError = config.lastError
+                            root.plaintextVerifiedFor = config.plaintextVerifiedFor
+                        }
+                        report
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val message = syncProblemText(e, SyncChannel.fromId(target.channelId))
+                        root.updateTarget(target.id) { it.copy(lastError = message) }
+                        if (active == target.id) root.lastError = message
+                        if (targets.size == 1) throw e
+                        SyncReport(failures = 1, errors = listOf(message),
+                            problem = io.daytrace.app.sync.SyncProblem.from(e))
+                    }
                 }
-                config.applyTarget(target)
-                val report = runLocked(
-                    context, mergeFirst && target.id == targets.last().id
-                )
-                config.captureActiveTarget()
-                store.saveSyncTargetSnapshot(target.id)
-                if (report != null) {
-                    aggregate = aggregate?.let { a ->
-                        a.copy(
-                            pushed = a.pushed + report.pushed,
-                            pulled = a.pulled + report.pulled,
-                            conflicts = a.conflicts + report.conflicts,
-                            failures = a.failures + report.failures,
-                            blobsUploaded = a.blobsUploaded + report.blobsUploaded,
-                            blobsDownloaded = a.blobsDownloaded + report.blobsDownloaded,
-                            duplicatesSkipped = a.duplicatesSkipped + report.duplicatesSkipped,
-                            staleSkipped = a.staleSkipped + report.staleSkipped,
-                            state = if (report.conflicts > 0) report.state else a.state,
-                            errors = a.errors + report.errors,
-                            problem = a.problem ?: report.problem,
-                            backgroundPending = a.backgroundPending || report.backgroundPending,
-                            remaining = a.remaining + report.remaining
-                        )
-                    } ?: report
+                val merged = reports.reduce { a, b ->
+                    a.copy(pushed = a.pushed + b.pushed, pulled = a.pulled + b.pulled,
+                        conflicts = a.conflicts + b.conflicts, failures = a.failures + b.failures,
+                        blobsUploaded = a.blobsUploaded + b.blobsUploaded,
+                        blobsDownloaded = a.blobsDownloaded + b.blobsDownloaded,
+                        duplicatesSkipped = a.duplicatesSkipped + b.duplicatesSkipped,
+                        staleSkipped = a.staleSkipped + b.staleSkipped,
+                        state = if (b.conflicts > 0 || !b.succeeded) b.state else a.state,
+                        errors = a.errors + b.errors, problem = a.problem ?: b.problem,
+                        backgroundPending = a.backgroundPending || b.backgroundPending,
+                        remaining = a.remaining + b.remaining)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // 单个网盘失败记录后继续其他网盘，不整轮陪葬。
-                config.captureActiveTarget()
-                runCatching { store.saveSyncTargetSnapshot(target.id) }
-                if (firstError == null) firstError = e
-                aggregate = (aggregate ?: SyncReport()).let { a ->
-                    a.copy(failures = a.failures + 1,
-                        errors = a.errors + (e.message ?: "同步失败"))
+                val relay = multi && merged.pulled > 0
+                if (relay || reports.any { it.succeeded && it.backgroundPending }) {
+                    SyncScheduler.enqueueContinuation(context)
+                } else if (merged.succeeded && merged.conflicts == 0 && root.previewOnlyPhotos &&
+                    onlyTarget == null && targets.any { it.id == active }) {
                 }
+                merged
+            } finally {
+                SyncProgressBus.state.value = null
             }
         }
-        // 全部失败才抛错让调用方提示；部分成功返回汇总。
-        if (aggregate != null && aggregate.pushed + aggregate.pulled == 0 &&
-            aggregate.failures >= targets.size && firstError != null &&
-            targets.size == 1) throw firstError
-        return aggregate
     }
 
-    private suspend fun runLocked(context: Context, mergeFirst: Boolean): SyncReport? = withContext(Dispatchers.IO) {
-        val config = SyncExperimentConfig(context)
-        val spaceId = config.spaceId
-        if (!config.enabled || spaceId == null) return@withContext null
+    internal suspend fun <T, R> runParallel(
+        targets: List<T>, action: suspend (T) -> R
+    ): List<Result<R>> = supervisorScope {
+        targets.map { target ->
+            async(Dispatchers.IO) {
+                try {
+                    Result.success(action(target))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+        }.awaitAll()
+    }
+
+    private suspend fun runLocked(
+        context: Context, mergeFirst: Boolean, config: SyncExperimentConfig,
+        replica: io.daytrace.app.sync.SyncReplica, primary: Boolean, multi: Boolean, first: Boolean
+    ): SyncReport {
+        val spaceId = checkNotNull(config.spaceId)
         val channel = SyncChannel.fromId(config.channelId)
         var params = SyncChannelParams.fromConfig(config)
         val store = Store.get(context)
-        val status = store.syncStatus()
-        if (!status.joined || status.spaceId != spaceId) {
-            throw SyncException.Permanent("本机尚未加入该同步空间")
-        }
         try {
             val credentials = SyncCredentialStore(context).load(spaceId, channel)
             val adapter = SyncChannels.buildAdapter(
                 context, channel, params, credentials, spaceId, config.treeUri
             )
             if (adapter is OneDriveSyncAdapter) {
-                val heads = oneDriveHeads?.takeIf { it.spaceId == spaceId }
-                    ?: OneDriveSyncAdapter.HeadCache(spaceId)
-                adapter.heads = heads
-                oneDriveHeads = heads
-            } else oneDriveHeads = null
+                adapter.heads = oneDriveHeads.getOrPut(spaceId) { OneDriveSyncAdapter.HeadCache(spaceId) }
+            }
             // 探针结果缓存：账号/位置不变不重探，失败后失效重探。
             val caps = SyncChannels.probeCached(
                 config, channel, params, credentials, spaceId,
@@ -169,8 +187,8 @@ internal object SyncRunner {
                 SyncChannel.ONEDRIVE, SyncChannel.S3, SyncChannel.WEBDAV
             )
             if (!objectChannel || config.plaintextVerifiedFor != plaintextMark) {
-                SyncPlaintext.ensurePlaintext(context, adapter, store, spaceId) {
-                    SyncProgressBus.state.value = it
+                SyncPlaintext.ensurePlaintext(context, adapter, store, spaceId, replica) {
+                    if (primary) SyncProgressBus.state.value = it
                 }
                 if (objectChannel) config.plaintextVerifiedFor = plaintextMark
             }
@@ -180,25 +198,28 @@ internal object SyncRunner {
             val previewOnly = config.previewOnlyPhotos && channel in setOf(
                 SyncChannel.ONEDRIVE, SyncChannel.S3, SyncChannel.WEBDAV
             )
-            val replica = store.openSyncReplica()
             val engine = SyncEngine(
                 replica = replica,
                 requireMultiDeviceSafety = true,
                 expectedSpaceId = spaceId,
                 dataKey = null,
-                previewOnlyPhotos = previewOnly,
+                previewOnlyPhotos = previewOnly && !multi,
                 // 所有渠道同一逻辑：只传变化，每轮限批，首次全量
                 // 后台慢慢续传，不阻塞设置页与日记使用。
-                pushBatchLimit = 20,
-                pullBatchLimit = 40,
+                pushBatchLimit = if (first) 4 else 20,
+                pullBatchLimit = if (first) 8 else 40,
                 migrationBatchLimit = 8
             )
-            engine.onProgress = { SyncProgressBus.state.value = it }
+            engine.onProgress = { if (primary) SyncProgressBus.state.value = it }
             // On joining an existing space read its history before publishing local
             // entries. A broken remote must not receive local changes during fallback.
-            val initial = if (mergeFirst) engine.pull(adapter) else null
-            val report = if (initial == null) engine.sync(adapter)
-                else if (!initial.succeeded) initial
+            if (mergeFirst) config.mergePending = true
+            val initial = if (config.mergePending) engine.pull(adapter) else null
+            if (initial != null && initial.succeeded && !initial.backgroundPending) {
+                config.mergePending = false
+            }
+            var report = if (initial == null) engine.sync(adapter)
+                else if (!initial.succeeded || initial.backgroundPending || initial.conflicts > 0) initial
                 else engine.sync(adapter).let { result ->
                     result.copy(pulled = initial.pulled + result.pulled,
                         conflicts = initial.conflicts + result.conflicts)
@@ -209,7 +230,9 @@ internal object SyncRunner {
                     // 自动下载原图也限批后台续传，不拖住本轮同步。
                     val missing = store.remoteOnlyPhotoIds()
                     missing.take(8).forEach { fetchOneOriginal(store, adapter, it) }
-                    if (missing.size > 8) SyncScheduler.enqueueContinuation(context)
+                    if (missing.size > 8) report = report.copy(
+                        backgroundPending = true, remaining = report.remaining + missing.size - 8
+                    )
                 }
                 if (objectChannel && !report.backgroundPending && config.lastSyncAt == 0L &&
                     SyncSpaceDirectory.matches(params, channel, spaceId)) {
@@ -221,8 +244,7 @@ internal object SyncRunner {
                 }
                 if (previewOnly) {
                     // 可重建的本地缓存维护单独重试，不吞掉原图或空间发布错误。
-                    runCatching { store.clearOriginalCache() }
-                    runCatching { uploadMissingThumbs(context, store, adapter) }
+                    runCatching { uploadMissingThumbs(context, store, adapter, spaceId) }
                 }
             }
             when {
@@ -231,7 +253,6 @@ internal object SyncRunner {
                 report.succeeded && report.backgroundPending -> {
                     config.lastError = null
                     config.pausedForKey = false
-                    SyncScheduler.enqueueContinuation(context)
                 }
                 report.succeeded -> {
                     config.lastSyncAt = System.currentTimeMillis()
@@ -244,7 +265,7 @@ internal object SyncRunner {
                     SyncChannels.invalidateProbeCache(config)
                 }
             }
-            report
+            return report
         } catch (e: IOException) {
             val failure = SyncException.Transient("原图读写中断", e)
             config.lastError = syncProblemText(failure, channel)
@@ -253,8 +274,6 @@ internal object SyncRunner {
             SyncChannels.invalidateProbeCache(config)
             config.lastError = syncProblemText(e, channel)
             throw e
-        } finally {
-            SyncProgressBus.state.value = null
         }
     }
 
@@ -263,68 +282,56 @@ internal object SyncRunner {
      * 本地直接返回；未开启同步/网盘没有原图时抛人话错误，
      * 预览与日记文字不受影响。与同步共用会话锁，不并发写文件。
      */
-    suspend fun fetchOriginal(context: Context, photoId: String): File =
-        sessionLock.withLock {
-            withContext(Dispatchers.IO) {
-                val store = Store.get(context)
-                if (store.originalPresent(photoId)) {
-                    return@withContext store.file(photoId)
-                }
-                val (adapter, _) = adapterFor(context, store)
-                fetchOneOriginal(store, adapter, photoId)
-                store.file(photoId)
-            }
-        }
-
-    /** 批量补齐原图（备份导出前用）；任一失败抛错，不假装完整。 */
-    suspend fun fetchOriginals(context: Context, photoIds: Collection<String>) {
-        val missing = photoIds.distinct().filter {
-            !Store.get(context).originalPresent(it)
-        }
-        if (missing.isEmpty()) return
-        sessionLock.withLock {
-            withContext(Dispatchers.IO) {
-                val store = Store.get(context)
-                val (adapter, _) = adapterFor(context, store)
-                missing.forEach { id ->
-                    if (!store.originalPresent(id)) {
-                        fetchOneOriginal(store, adapter, id)
-                    }
-                }
-            }
-        }
+    suspend fun fetchOriginal(context: Context, photoId: String): File {
+        fetchOriginals(context, listOf(photoId))
+        return Store.get(context).file(photoId)
     }
 
-    /** 当前同步渠道适配器（下载原图用，不做能力探针，点开要快）。 */
-    private suspend fun adapterFor(
-        context: Context,
-        store: Store
-    ): Pair<SyncAdapter, String> {
-        val config = SyncExperimentConfig(context)
-        val spaceId = config.spaceId
-        if (!config.enabled || spaceId == null) {
-            throw SyncException.Permanent(
-                "原图在网盘里，先开启网盘同步再下载"
-            )
+    /** 每个目标只建立一次连接。某个网盘不可达时继续尝试其他已启用网盘。 */
+    suspend fun fetchOriginals(context: Context, photoIds: Collection<String>) {
+        if (photoIds.isEmpty()) return
+        exclusive { withContext(Dispatchers.IO) { retrieve(context, photoIds) } }
+    }
+
+    internal suspend fun retrieve(context: Context, photoIds: Collection<String>) {
+        val store = Store.get(context)
+        val missing = photoIds.filterNot { store.originalPresent(it) }.toMutableSet()
+        if (missing.isEmpty()) return
+        val root = SyncExperimentConfig(context)
+        if (!root.enabled) throw SyncException.Permanent("请先开启网盘同步")
+        var failure: Exception? = null
+        for (target in root.targets().filter { it.enabled }.sortedByDescending { it.id == root.activeTargetId }) {
+            try {
+                val config = SyncExperimentConfig(context, target.id).apply { applyTarget(target) }
+                val channel = SyncChannel.fromId(target.channelId)
+                val params = SyncChannelParams.fromConfig(config)
+                val credentials = SyncCredentialStore(context).load(target.spaceId, channel)
+                val adapter = SyncChannels.buildAdapter(context, channel, params, credentials,
+                    target.spaceId, target.treeUri)
+                if (target.plaintextVerifiedFor == null) {
+                    val meta = SyncPlaintext.remoteMeta(adapter)
+                    if (meta == null || meta.spaceId != target.spaceId || SyncPlaintext.isLegacyEncrypted(meta)) {
+                        throw SyncException.Permanent("请先在此网盘完成一次同步")
+                    }
+                }
+                for (id in missing.toList()) {
+                    try {
+                        fetchOneOriginal(store, adapter, id)
+                        missing.remove(id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failure = e
+                    }
+                }
+                if (missing.isEmpty()) return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure = e
+            }
         }
-        val status = store.syncStatus()
-        if (!status.joined || status.spaceId != spaceId) {
-            throw SyncException.Permanent("本机尚未加入该同步空间")
-        }
-        val channel = SyncChannel.fromId(config.channelId)
-        val params = SyncChannelParams.fromConfig(config)
-        val credentials = SyncCredentialStore(context).load(spaceId, channel)
-        val adapter = SyncChannels.buildAdapter(
-            context, channel, params, credentials, spaceId, config.treeUri
-        )
-        // 旧版加密空间先转明文，原图键才与明文哈希一致。
-        val plaintextMark = channel.id + ":" +
-            params.fingerprint(channel, spaceId, config.treeUri) + ":" + spaceId
-        if (config.plaintextVerifiedFor != plaintextMark) {
-            SyncPlaintext.ensurePlaintext(context, adapter, store, spaceId)
-            config.plaintextVerifiedFor = plaintextMark
-        }
-        return adapter to spaceId
+        throw failure ?: SyncException.Permanent("未找到原图，请检查网盘")
     }
 
     /** 从网盘下载一张原图，校验哈希后原子落本地缓存并补预览。 */
@@ -404,14 +411,15 @@ internal object SyncRunner {
     private suspend fun uploadMissingThumbs(
         context: Context,
         store: Store,
-        adapter: SyncAdapter
+        adapter: SyncAdapter,
+        spaceId: String
     ) {
         val hashes = store.database { hashes() }
         // 本地标记已补传过的缩略图（按空间隔离），每张只传一次，
         // 不拖慢后续增量同步。
         val prefs = context.getSharedPreferences("sync_experiment", Context.MODE_PRIVATE)
         val markerKey = "thumbs_uploaded_" +
-            sha256Hex((SyncExperimentConfig(context).spaceId ?: "").toByteArray())
+            sha256Hex(spaceId.toByteArray())
                 .take(16)
         val done = prefs.getStringSet(markerKey, emptySet())?.toMutableSet()
             ?: mutableSetOf()
@@ -502,7 +510,7 @@ internal object SyncScheduler {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
             .build()
         WorkManager.getInstance(context)
-            .enqueueUniqueWork(CONTINUATION, ExistingWorkPolicy.REPLACE, request)
+            .enqueueUniqueWork(CONTINUATION, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
     }
 
     /** 数据变化后立刻同步；正在跑时排一轮在后面，不丢最新变化。 */

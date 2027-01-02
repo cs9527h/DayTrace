@@ -648,7 +648,7 @@ internal class SyncTx(private val store: Store, private val db: SQLiteDatabase) 
         }
         if (db.syncMeta("appearance_sync") == "1" &&
             replica.record(SyncReplica.APPEARANCE_ENTITY_ID) == null &&
-            db.appearanceValuesDb().isNotEmpty()
+            Appearance.explicitValues(db.appearanceValuesDb()).isNotEmpty()
         ) {
             // 无显式外观值时不建基线：空白设备应直接采用远端外观，
             // 而不是以空载荷与远端并发冲突。
@@ -706,7 +706,7 @@ internal class SyncTx(private val store: Store, private val db: SQLiteDatabase) 
         val replica = replica ?: return
         if (db.syncMeta("appearance_sync") != "1") return
         if (replica.record(SyncReplica.APPEARANCE_ENTITY_ID) == null &&
-            db.appearanceValuesDb().isEmpty()
+            Appearance.explicitValues(db.appearanceValuesDb()).isEmpty()
         ) return
         recordLocalChange(
             replica, SyncReplica.APPEARANCE_ENTITY_ID, EntityKind.APPEARANCE,
@@ -984,27 +984,13 @@ internal fun SQLiteDatabase.materializeBusiness(
                     else record.payload as ProfilePayload
                 if (profilePayloadDb() != payload) {
                     replaceProfileDb(payload)
-                    // 镜像到界面读取的 prefs 与头像文件。
-                    store.context.getSharedPreferences("profile", Context.MODE_PRIVATE)
-                        .edit { putString("nickname", payload.nickname) }
-                    val avatarFile = java.io.File(store.context.filesDir, "profile/avatar.img")
-                    if (payload.avatarBase64.isEmpty()) {
-                        avatarFile.delete()
-                    } else {
-                        val bytes = runCatching {
-                            android.util.Base64.decode(payload.avatarBase64, android.util.Base64.DEFAULT)
-                        }.getOrNull()
-                        val bounds = android.graphics.BitmapFactory.Options()
-                            .apply { inJustDecodeBounds = true }
-                        if (bytes != null) android.graphics.BitmapFactory
-                            .decodeByteArray(bytes, 0, bytes.size, bounds)
-                        if (bytes == null || bounds.outWidth <= 0) {
+                    if (payload.avatarBase64.isNotEmpty()) {
+                        val bytes = android.util.Base64.decode(payload.avatarBase64, android.util.Base64.DEFAULT)
+                        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                             throw SyncException.Integrity("远端头像损坏，拒绝应用")
                         }
-                        avatarFile.parentFile?.mkdirs()
-                        val tmp = java.io.File(avatarFile.parentFile, "avatar.tmp")
-                        tmp.writeBytes(bytes)
-                        check(tmp.renameTo(avatarFile)) { "无法保存同步头像" }
                     }
                 }
             }
@@ -1078,7 +1064,7 @@ internal suspend fun Store.joinSync(
             val state = loadReplicaState()
                 ?: throw SyncException.Integrity("旧参与设备同步状态缺失")
             val replica = SyncReplica.fromState(state)
-            if (appearanceSync && appearanceValuesDb().isNotEmpty()) {
+            if (appearanceSync && Appearance.explicitValues(appearanceValuesDb()).isNotEmpty()) {
                 recordLocalChange(
                     replica, SyncReplica.APPEARANCE_ENTITY_ID, EntityKind.APPEARANCE,
                     appearancePayload(appearanceValuesDb())
@@ -1107,7 +1093,7 @@ internal suspend fun Store.joinSync(
             }?.let {
                 recordLocalChange(replica, SyncReplica.PROFILE_ENTITY_ID, EntityKind.PROFILE, it)
             }
-            if (appearanceSync && appearanceValuesDb().isNotEmpty()) {
+            if (appearanceSync && Appearance.explicitValues(appearanceValuesDb()).isNotEmpty()) {
                 recordLocalChange(
                     replica, SyncReplica.APPEARANCE_ENTITY_ID, EntityKind.APPEARANCE,
                     appearancePayload(appearanceValuesDb())
@@ -1148,7 +1134,12 @@ internal suspend fun Store.rebindSyncFresh(spaceId: String) = database {
         }?.let {
             recordLocalChange(replica, SyncReplica.PROFILE_ENTITY_ID, EntityKind.PROFILE, it)
         }
-        putSyncMeta("appearance_sync", "0")
+        putSyncMeta("appearance_sync", "1")
+        val settings = Appearance.explicitValues(appearanceValuesDb())
+        if (settings.isNotEmpty()) {
+            recordLocalChange(replica, SyncReplica.APPEARANCE_ENTITY_ID,
+                EntityKind.APPEARANCE, appearancePayload(settings))
+        }
         putSyncMeta("sync_enabled", "1")
         val state = replica.exportState()
         writeReplicaState(state, null)
@@ -1207,6 +1198,7 @@ internal suspend fun Store.resolveSyncConflict(
         throw SyncException.Transient("待解决的版本已变更，请刷新后重新选择")
     }
     replica.resolveConflict(entityId, payload)
+    SyncScheduler.enqueueAfterSave(context)
 }
 
 /** 引擎后端：状态落盘 = sync 表差分 + 业务物化，同一事务。 */
@@ -1221,6 +1213,9 @@ internal class StoreReplicaBackend(
         store.lock.lock()
         try {
             val db = store.helper.writableDatabase
+            val contentChanged = state.entities != lastPersisted.entities
+            val profileChanged = state.entities[SyncReplica.PROFILE_ENTITY_ID] !=
+                lastPersisted.entities[SyncReplica.PROFILE_ENTITY_ID]
             var markers: List<String> = emptyList()
             db.transaction {
                 // 网络请求不持锁，期间保存、导入、另一轮同步都可能推进版本。
@@ -1228,12 +1223,14 @@ internal class StoreReplicaBackend(
                 if (store.lastSyncState !== lastPersisted) {
                     throw SyncException.Transient("本地同步状态已更新，请重新同步")
                 }
-                markers = db.materializeBusiness(store, state, lastPersisted)
+                if (contentChanged) markers = db.materializeBusiness(store, state, lastPersisted)
                 db.writeReplicaState(state, lastPersisted)
             }
             store.lastSyncState = state
             lastPersisted = state
+            if (!contentChanged) return
             markers.forEach { store.marker(it).delete() }
+            if (profileChanged) store.mirrorProfile(db.profilePayloadDb())
             store.stampsFlow.value = db.stampMarksDb()
             store.revision.value += 1
             store.mirrorAppearancePrefs()
@@ -1484,6 +1481,23 @@ internal suspend fun Store.setAppearance(appearance: Appearance) {
         if (newState != null) lastSyncState = newState
     }
     mirrorAppearancePrefs()
+    SyncScheduler.enqueueAfterSave(context)
+}
+
+/** 仅在业务事务成功后更新界面缓存。 */
+internal fun Store.mirrorProfile(payload: ProfilePayload) {
+    val avatar = File(context.filesDir, "profile/avatar.img")
+    if (payload.avatarBase64.isEmpty()) {
+        if (avatar.exists()) check(avatar.delete())
+    } else {
+        val bytes = android.util.Base64.decode(payload.avatarBase64, android.util.Base64.DEFAULT)
+        avatar.parentFile?.mkdirs()
+        val temp = File(avatar.parentFile, "sync-avatar.tmp")
+        temp.writeBytes(bytes)
+        check(temp.renameTo(avatar)) { "无法保存同步头像" }
+    }
+    context.getSharedPreferences("profile", Context.MODE_PRIVATE)
+        .edit { putString("nickname", payload.nickname) }
 }
 
 /** 当前个人资料（昵称+头像 Base64）。 */
@@ -1518,7 +1532,7 @@ private fun Store.syncTargetDir(targetId: String): File =
 /** 保存当前 DB 同步状态为该目标快照。未加入空间时无操作。 */
 internal suspend fun Store.saveSyncTargetSnapshot(targetId: String) = database {
     val state = lastSyncState ?: loadReplicaState() ?: return@database
-    if (state.boundSpaceId == null) return@database
+    if (state.boundSpaceId == null || !targetId.endsWith(":" + state.boundSpaceId)) return@database
     FileReplicaBackend(syncTargetDir(targetId)).persist(state)
 }
 
@@ -1527,70 +1541,90 @@ internal suspend fun Store.saveSyncTargetSnapshot(targetId: String) = database {
  * 已绑定同一空间则沿用；否则以当前业务数据为基线新建。
  */
 internal suspend fun Store.activateSyncTarget(targetId: String, spaceId: String) {
-    val snapshot = runCatching {
-        FileReplicaBackend(syncTargetDir(targetId)).load()
-    }.getOrNull()
-    if (snapshot == null || snapshot.boundSpaceId != spaceId) {
-        val currentSpace = database { syncMeta("space_id") }
-        if (currentSpace == spaceId) return
-        rebindSyncFresh(spaceId)
+    val snapshot = FileReplicaBackend(syncTargetDir(targetId)).load()
+    if (snapshot == null) {
+        if (database { syncMeta("space_id") } != spaceId) rebindSyncFresh(spaceId)
         return
     }
+    if (snapshot.boundSpaceId != spaceId) throw SyncException.Integrity("本地快照空间不一致")
     database {
-        var newState: ReplicaState? = null
+        val live = lastSyncState ?: loadReplicaState()
+            ?: throw SyncException.Integrity("本地同步状态缺失")
+        val updated = reconcileTarget(snapshot, live)
         transaction {
-            val replica = SyncReplica.fromState(snapshot)
-            // 业务表当前载荷与快照记录对账：差异补变更入队。
-            val entryIds = rawQuery(
-                "SELECT slot FROM records WHERE slot!='draft'", null
-            ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
-            for (id in entryIds) {
-                entryPayloadDb(id)?.let { payload ->
-                    runCatching {
-                        recordLocalChange(replica, id, EntityKind.ENTRY, payload)
-                    }
-                }
-            }
-            val stamps = stampMarksDb()
-            for ((day, stampId) in stamps) {
-                val date = stampDateOrNull(day) ?: continue
-                runCatching {
-                    recordLocalChange(replica, day, EntityKind.STAMP,
-                        stampPayload(date, stampId))
-                }
-            }
-            val profile = profilePayloadDb()
-            if (profile.nickname.isNotEmpty() || profile.avatarBase64.isNotEmpty() ||
-                replica.record(SyncReplica.PROFILE_ENTITY_ID) != null) {
-                runCatching {
-                    recordLocalChange(replica, SyncReplica.PROFILE_ENTITY_ID,
-                        EntityKind.PROFILE, profile)
-                }
-            }
-            if (syncMeta("appearance_sync") == "1") {
-                runCatching {
-                    recordLocalChange(replica, SyncReplica.APPEARANCE_ENTITY_ID,
-                        EntityKind.APPEARANCE, appearancePayload(appearanceValuesDb()))
-                }
-            }
-            // 快照里有、业务表已无的实体 = 在其他网盘/本地删掉，
-            // 补墓碑传播到本目标；冲突实体不动，等用户确认。
-            for (record in snapshot.entities.values) {
-                if (record.isTombstone) continue
-                val gone = when (record.kind) {
-                    EntityKind.ENTRY -> record.entityId !in entryIds
-                    EntityKind.STAMP -> record.entityId !in stamps
-                    else -> false
-                }
-                if (gone) runCatching {
-                    recordLocalChange(replica, record.entityId, record.kind, null)
-                }
-            }
-            val state = replica.exportState()
-            writeReplicaState(state, null)
-            newState = state
+            putSyncMeta("appearance_sync", "1")
+            writeReplicaState(updated, null)
         }
         syncJoined = true
-        lastSyncState = newState
+        lastSyncState = updated
+    }
+}
+
+/** 只复制业务变化。各网盘独立维护设备时钟、队列、冲突与索引。 */
+internal fun reconcileTarget(snapshot: ReplicaState, live: ReplicaState): ReplicaState {
+    val replica = SyncReplica.fromState(snapshot)
+    for ((id, record) in live.entities) {
+        if (id in live.conflicts || id in snapshot.conflicts) continue
+        if (record.isTombstone && id !in snapshot.entities) continue
+        recordLocalChange(replica, id, record.kind, record.payload)
+    }
+    for ((id, record) in snapshot.entities) {
+        if (id !in live.entities && id !in snapshot.conflicts && !record.isTombstone &&
+            (record.kind == EntityKind.ENTRY || record.kind == EntityKind.STAMP)) {
+            recordLocalChange(replica, id, record.kind, null)
+        }
+    }
+    return replica.exportState()
+}
+
+internal class TargetReplica(
+    val replica: SyncReplica,
+    val commit: suspend () -> Unit = {}
+)
+
+/**
+ * 当前网盘直接使用 SQLite 日志。其他网盘在独立快照上联网，下载的文件
+ * 按内容寻址。先保存待上传队列保证重启幂等，再在主库事务成功后推进游标。
+ */
+internal suspend fun Store.openTargetReplica(target: SyncTarget, primary: Boolean): TargetReplica {
+    if (primary) {
+        val replica = openSyncReplica()
+        if (replica.boundSpaceId() != target.spaceId) throw SyncException.Integrity("本机同步空间不一致")
+        return TargetReplica(replica)
+    }
+    val disk = FileReplicaBackend(syncTargetDir(target.id))
+    val baseline = database {
+        lastSyncState ?: loadReplicaState()?.also { lastSyncState = it }
+            ?: throw SyncException.Integrity("本地同步状态缺失")
+    }
+    val prior = disk.load() ?: ReplicaState(baseline.deviceId, boundSpaceId = target.spaceId)
+    if (prior.boundSpaceId != target.spaceId) throw SyncException.Integrity("本地快照空间不一致")
+    val start = reconcileTarget(prior, baseline)
+    if (start != prior) disk.persist(start)
+    val staged = object : ReplicaBackend by StoreReplicaBackend(this, baseline) {
+        override fun persist(state: ReplicaState) = Unit // 本轮结束时原子提交
+    }
+    val replica = SyncReplica.fromState(start, staged)
+    return TargetReplica(replica) {
+        val end = replica.exportState()
+        val changes = end.entities.values.filter {
+            it != start.entities[it.entityId] && it.entityId !in end.conflicts
+        }
+        if (changes.isNotEmpty()) database {
+            val live = lastSyncState ?: throw SyncException.Transient("本地同步状态已更新")
+            val merged = SyncReplica.fromState(live)
+            for (record in changes) {
+                val id = record.entityId
+                val current = live.entities[id]
+                if (live.boundSpaceId != baseline.boundSpaceId || id in live.conflicts ||
+                    (current != baseline.entities[id] && current?.payload != record.payload)) {
+                    throw SyncException.Transient("本机有新修改，请重试")
+                }
+                recordLocalChange(merged, id, record.kind, record.payload)
+            }
+            val updated = merged.exportState()
+            if (updated != live) StoreReplicaBackend(this@openTargetReplica, live).persist(updated)
+        }
+        if (end != start) disk.persist(end)
     }
 }
