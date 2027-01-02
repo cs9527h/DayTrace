@@ -30,6 +30,11 @@ class ScreenTest {
     private fun await(matcher: SemanticsMatcher) {
         ui.waitUntil(20000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
     }
+    // Overlay pages slide out over the previous page, so the old page's nodes
+    // legitimately exist until the exit animation finishes.
+    private fun awaitGone(matcher: SemanticsMatcher) {
+        ui.waitUntil(20000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isEmpty() }
+    }
     private lateinit var activity: MainActivity
     private fun capture(name:String) {
         ui.waitForIdle()
@@ -143,7 +148,7 @@ class ScreenTest {
             val record = ui.onNodeWithText("傍晚，沿着河岸走了一段。")
             record.performClick()
             await(hasContentDescription("编辑"))
-            ui.onNodeWithContentDescription("时间轴").assertDoesNotExist()
+            awaitGone(hasContentDescription("时间轴"))
             ui.onAllNodesWithText("傍晚，沿着河岸走了一段。").assertCountEquals(1)
             capture("detail")
             ui.onNodeWithContentDescription("返回").performClick()
@@ -151,7 +156,7 @@ class ScreenTest {
             await(hasText("移入回收站"))
             ui.onNodeWithText("分享").assertIsDisplayed()
             ui.onNodeWithText("收藏").performClick()
-            ui.onNodeWithText("移入回收站").assertDoesNotExist()
+            awaitGone(hasText("移入回收站"))
             ui.onNodeWithContentDescription("搜索").performClick()
             await(hasText("关键词、日期或标签"))
             capture("search-empty")
@@ -165,7 +170,7 @@ class ScreenTest {
             ui.onNodeWithContentDescription("更多").performClick()
             ui.onNodeWithText("个人").performClick()
             await(hasText("年度邮票墙"))
-            ui.onNodeWithContentDescription("时间轴").assertDoesNotExist()
+            awaitGone(hasContentDescription("时间轴"))
             capture("profile")
             // 邮票墙入口整卡可点：进年度邮票墙页，返回回个人页。
             ui.onNodeWithText("年度邮票墙").performScrollTo().performClick()
@@ -175,8 +180,8 @@ class ScreenTest {
             await(hasText("年度邮票墙"))
             ui.onNodeWithText("设置").performScrollTo().performClick()
             await(hasText("主题"))
-            ui.onNodeWithText("年度邮票墙").assertDoesNotExist()
-            ui.onNodeWithContentDescription("更多").assertDoesNotExist()
+            awaitGone(hasText("年度邮票墙"))
+            awaitGone(hasContentDescription("更多"))
             capture("settings")
             ui.onNodeWithText("导入日记").performScrollTo().assertIsDisplayed()
             capture("data")
@@ -189,27 +194,27 @@ class ScreenTest {
             await(hasText("导入这份备份？"))
             ui.onNodeWithText("已有 2 · 内容不同 1", substring = true).assertIsDisplayed()
             ui.onNodeWithText("取消").performClick()
-            ui.onNodeWithText("导入这份备份？").assertDoesNotExist()
+            awaitGone(hasText("导入这份备份？"))
             ui.runOnIdle {
                 transfer.importPreview = uri to ImportPreview(ImportFormat.CSV, summary, 1, 2)
             }
             await(hasText("导入日记？"))
             ui.onNodeWithText("缺失照片 2 张", substring = true).assertIsDisplayed()
             ui.onNodeWithText("取消").performClick()
-            ui.onNodeWithText("导入日记？").assertDoesNotExist()
+            awaitGone(hasText("导入日记？"))
             if (BuildConfig.SYNC_AVAILABLE) {
                 ui.onNodeWithText("网盘同步").performScrollTo().performClick()
                 await(hasText("选择网盘"))
-                ui.onNodeWithText("导入日记").assertDoesNotExist()
+                awaitGone(hasText("导入日记"))
                 ui.onNodeWithText("OneDrive").assertIsDisplayed()
                 capture("cloud")
                 ui.onNodeWithText("下一步").performClick()
                 await(hasText("尚未登录"))
-                ui.onNodeWithText("选择网盘").assertDoesNotExist()
+                awaitGone(hasText("选择网盘"))
                 ui.onNodeWithText("登录 Microsoft 账号").assertIsDisplayed()
                 capture("cloud-login")
                 ui.onNodeWithText("上一步").performScrollTo().performClick()
-                ui.onNodeWithText("尚未登录").assertDoesNotExist()
+                awaitGone(hasText("尚未登录"))
                 ui.onNodeWithContentDescription("返回").performClick()
             }
             ui.onNodeWithText("主题").performScrollTo()
