@@ -29,7 +29,9 @@ def adb(phone, *args, data=None):
 def send(phone, data):
     adb(phone,'shell','-T',f'run-as {app} sh -c "mkdir -p files && cat > files/handoff"',data=data)
 
+current = ['boot']
 def step(phone, stage):
+    current[0] = f'{phone} {stage}'
     begin = time.monotonic()
     result = adb(phone,'shell','am','instrument','-w','-e','class',
                  'io.daytrace.app.PairedSyncTest','-e','stage',stage,
@@ -50,9 +52,11 @@ def step(phone, stage):
     return identity, state, image
 
 def equal(one, two):
+    current[0] = 'equal ' + current[0]
     assert one[0] != two[0] and one[1:] == two[1:], 'Device identity or database mismatch'
 
 def snap(phone,label):
+    current[0] = f'snap {phone} {label}'
     adb(phone,'shell','am','start','-W','-n',app+'/io.daytrace.app.MainActivity')
     time.sleep(2)
     # Keep shell diagnostics out of the PNG stream on old emulators.
@@ -68,6 +72,12 @@ def snap(phone,label):
     adb(phone,'shell','am','force-stop',app)
 
 a,b='5554','5556'
+import sys, traceback
+def _hook(exc_type, exc, tb):
+    frames = [f"{f.filename.split('/')[-1]}:{f.lineno}" for f in traceback.extract_tb(tb)]
+    print(f"::error title=pair failed at {current[0]}::{exc_type.__name__} {' '.join(frames[-6:])}", flush=True)
+    sys.__excepthook__(exc_type, exc, tb)
+sys.excepthook = _hook
 health()
 for phone,version in ((a,'26'),(b,'36')):
     for _ in range(180):
