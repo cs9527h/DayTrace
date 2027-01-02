@@ -394,7 +394,12 @@ class OneDriveSyncAdapter internal constructor(
 
     override fun get(key: String): StoredObject? {
         validateSyncKey(key)
-        val body = withHeal("OneDrive GET") { download(key, range = null) } ?: return null
+        // 找不到就是还没有：返回 null 让上层新建明文空间，不卡用户。
+        val body = try {
+            withHeal("OneDrive GET") { download(key, range = null) }
+        } catch (e: SyncException.Permanent) {
+            if ("404" in e.message.orEmpty()) null else throw e
+        } ?: return null
         return StoredObject(key, body, sha256Hex(body))
     }
 
@@ -407,16 +412,30 @@ class OneDriveSyncAdapter internal constructor(
         validateSyncKey(key)
         require(offset >= 0) { "offset 不得为负" }
         require(length > 0) { "length 必须为正数" }
-        return withHeal("OneDrive Range") { download(key, range = offset to length) }
+        return try {
+            withHeal("OneDrive Range") { download(key, range = offset to length) }
+        } catch (e: SyncException.Permanent) {
+            if ("404" in e.message.orEmpty()) null else throw e
+        }
     }
 
     override fun head(key: String): ObjectMeta? {
         validateSyncKey(key)
-        val entry = withHeal("OneDrive HEAD") { metadata(key) } ?: return null
+        val entry = try {
+            withHeal("OneDrive HEAD") { metadata(key) }
+        } catch (e: SyncException.Permanent) {
+            if ("404" in e.message.orEmpty()) null else throw e
+        } ?: return null
         return ObjectMeta(key, entry.sizeBytes, entry.eTag, entry.lastModifiedEpochMilli)
     }
 
-    override fun list(prefix: String): List<ObjectMeta> = withHeal("OneDrive LIST") {
+    override fun list(prefix: String): List<ObjectMeta> = try {
+        listHealed(prefix)
+    } catch (e: SyncException.Permanent) {
+        if ("404" in e.message.orEmpty()) emptyList() else throw e
+    }
+
+    private fun listHealed(prefix: String): List<ObjectMeta> = withHeal("OneDrive LIST") {
         val baseDir = when {
             prefix.isEmpty() -> ""
             prefix.endsWith("/") -> prefix.trimEnd('/')

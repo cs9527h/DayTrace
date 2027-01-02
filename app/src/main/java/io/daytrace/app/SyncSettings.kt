@@ -341,32 +341,50 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
      */
     fun setupObjectChannel(target: SyncChannel, confirmMerge: Boolean) {
         run {
-            val params = formState.toParams()
+            var params = formState.toParams()
             val credentials = formState.credentials(
                 target, credentialSource(target, emptyMap())
             )
-            val adapter = SyncChannels.buildAdapter(
+            var adapter = SyncChannels.buildAdapter(
                 context, target, params, credentials, null, null
             )
-            val caps = SyncChannels.probeCached(
+            var caps = SyncChannels.probeCached(
                 config, target, params, credentials, null, null, adapter,
                 force = true
             )
             SyncChannels.requireWritable(caps)
-            val meta = SyncPlaintext.remoteMeta(adapter)
-            val spaceId: String
-            if (meta != null) {
-                if (SyncPlaintext.isLegacyEncrypted(meta) &&
-                    !SyncPlaintext.canReadLegacy(context, adapter, meta)
-                ) {
-                    throw SyncException.Permanent(
-                        "请先在旧手机上同步一次，再用这台手机登录同一网盘"
-                    )
-                }
-                spaceId = meta.spaceId
-            } else {
-                spaceId = "space-" + java.util.UUID.randomUUID().toString()
+            var meta = try {
+                SyncPlaintext.remoteMeta(adapter)
+            } catch (e: Exception) {
+                if ("404" in e.message.orEmpty()) null else throw e
             }
+            // 旧数据读不了/找不到：不卡用户、不覆盖旧数据，改到新的
+            // 明文目录新建空间，把本机日记明文上传合并。
+            if (meta != null && SyncPlaintext.isLegacyEncrypted(meta) &&
+                !SyncPlaintext.canReadLegacy(context, adapter, meta)
+            ) {
+                params = when (target) {
+                    SyncChannel.ONEDRIVE -> params.copy(oneDrivePrefix = "daytrace/plain")
+                    SyncChannel.S3 -> params.copy(s3Prefix = "daytrace/plain")
+                    SyncChannel.WEBDAV -> params.copy(davPrefix = "daytrace/plain")
+                    else -> params
+                }
+                adapter = SyncChannels.buildAdapter(
+                    context, target, params, credentials, null, null
+                )
+                caps = SyncChannels.probeCached(
+                    config, target, params, credentials, null, null, adapter,
+                    force = true
+                )
+                SyncChannels.requireWritable(caps)
+                meta = try {
+                    SyncPlaintext.remoteMeta(adapter)
+                } catch (e: Exception) {
+                    if ("404" in e.message.orEmpty()) null else throw e
+                }
+            }
+            val spaceId: String = meta?.spaceId
+                ?: ("space-" + java.util.UUID.randomUUID().toString())
             store.joinSync(spaceId, appearanceSync = false, confirmMerge)
             saveChannelConfig(
                 target, spaceId, params,
@@ -1095,12 +1113,12 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
 private fun syncProblem(error: Exception): String {
     val reason = error.message.orEmpty()
     return when {
-        "旧手机" in reason -> "请先在旧手机上同步一次，再用这台手机登录同一网盘。"
-        "404" in reason -> "网盘仍找不到文件或文件夹。请确认登录的是原账号，稍后重试。"
+        "旧手机" in reason -> "旧同步数据读不了，已改用新位置同步，本机日记不会丢。"
+        "404" in reason -> "网盘里还没找到同步数据，已为你新建。稍后点立即同步再试。"
         "401" in reason || "登录" in reason -> "登录已失效，请重新登录网盘。"
         "403" in reason || "授权" in reason -> "无法读写网盘，请重新授权。"
         "507" in reason -> "网盘空间不足，请清理后重试。"
-        "密钥" in reason || "钥匙" in reason -> "请先在旧手机上同步一次，再用这台手机登录同一网盘。"
+        "密钥" in reason || "钥匙" in reason -> "旧同步数据读不了，已改用新位置同步，本机日记不会丢。"
         error is SyncException.Integrity -> "没有读到完整的同步数据，已停止同步。请稍后重试。"
         error is SyncException.Capability -> "网盘暂时无法保证安全写入，已暂停同步。"
         error is SyncException.Transient -> "连接中断，请检查网络后重试。"
