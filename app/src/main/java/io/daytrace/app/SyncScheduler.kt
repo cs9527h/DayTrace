@@ -77,11 +77,16 @@ internal object SyncRunner {
             // 已确认明文的空间跳过重复读元数据，无变化同步少一轮请求。
             val plaintextMark = channel.id + ":" +
                 params.fingerprint(channel, spaceId, config.treeUri) + ":" + spaceId
-            if (config.plaintextVerifiedFor != plaintextMark) {
+            // 明文标记只对对象网盘生效：自建服务器有密钥轮换，
+            // 轮换后远端元数据会变，每轮都必须重新核对转换。
+            val objectChannel = channel in setOf(
+                SyncChannel.ONEDRIVE, SyncChannel.S3, SyncChannel.WEBDAV
+            )
+            if (!objectChannel || config.plaintextVerifiedFor != plaintextMark) {
                 SyncPlaintext.ensurePlaintext(context, adapter, store, spaceId) {
                     SyncProgressBus.state.value = it
                 }
-                config.plaintextVerifiedFor = plaintextMark
+                if (objectChannel) config.plaintextVerifiedFor = plaintextMark
             }
             // 仅预览只适用于明文对象网盘（OneDrive/S3/WebDAV）：
             // 自建服务器/本地目录的原图下载路径不同，清掉本地原图
