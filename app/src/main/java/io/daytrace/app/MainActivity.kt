@@ -169,7 +169,8 @@ private fun Diary(
         if (entries != null) OverlayPage(session.profile) {
             pages.SaveableStateProvider("profile") {
                 Profile(entries!!, store, { session.profile = false }, { session.settings = true }, fail,
-                    onOpenDay = { day -> session.pendingDay = day; session.profile = false })
+                    onOpenDay = { day -> session.pendingDay = day; session.profile = false },
+                    covered = session.settings)
             }
         }
         OverlayPage(session.settings) {

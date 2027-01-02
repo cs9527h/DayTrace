@@ -152,7 +152,10 @@ private const val AVATAR_LIMIT = 20L * 1024 * 1024
 internal fun Profile(
     entries: List<Entry>, store: Store, back: () -> Unit,
     onSettings: () -> Unit, fail: (Throwable) -> Unit,
-    onOpenDay: (LocalDate) -> Unit = {}
+    onOpenDay: (LocalDate) -> Unit = {},
+    // 设置整页覆盖在个人页之上时，个人页常驻下层保留滚动，
+    // 但必须退出无障碍树，否则读屏与测试仍能摸到被盖住的节点。
+    covered: Boolean = false
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -233,7 +236,7 @@ internal fun Profile(
         if (uri != null) saveAvatar(uri)
     }
 
-    BackHandler { if (wallOpen) wallOpen = false else back() }
+    BackHandler(enabled = !covered) { if (wallOpen) wallOpen = false else back() }
     val displayName = nickname.ifBlank { tr("拾光者", "拾光者", "Day keeper") }
     val locale = uiLocale()
     val datePattern = tr("uuuu年M月d日", "uuuu年M月d日", "d MMM uuuu")
@@ -248,7 +251,7 @@ internal fun Profile(
                 Modifier.windowInsetsPadding(
                     WindowInsets.systemBars.union(WindowInsets.displayCutout)
                 ).widthIn(max = 640.dp).fillMaxSize()
-                    .then(if (wallOpen) Modifier.clearAndSetSemantics { } else Modifier)
+                    .then(if (wallOpen || covered) Modifier.clearAndSetSemantics { } else Modifier)
             ) {
                 PreferencesHeader(tr("个人", "個人", "Profile"), back)
                 Column(
