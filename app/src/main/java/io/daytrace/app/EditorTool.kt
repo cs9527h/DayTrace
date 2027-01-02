@@ -56,7 +56,7 @@ internal fun EditorTool(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressedScale = animateFloatAsState(
-        if (pressed) .89f else 1f, tween(Motion.Press, easing = Motion.Ease), label = "tool press"
+        if (pressed) .94f else 1f, tween(Motion.Press, easing = Motion.Ease), label = "tool press"
     )
     val ink by animateColorAsState(
         when {
@@ -80,7 +80,10 @@ internal fun EditorTool(
             Modifier.size(if (kind == Tool.Undo || kind == Tool.Redo) 20.dp else 22.dp)
         }
         // Keep a stable send target. Fast writes go straight to the checkmark;
-        // an unusually slow write also shows a ring in the same slot.
+        // an unusually slow write shows a ring in the same slot. The ring is
+        // determinate on purpose: an indeterminate indicator animates forever,
+        // so the composition never idles while a save is in flight (this timed
+        // out ScreenTest.journalAndEditor waiting for the sheet to close).
         if (sending && !saved && !reducedMotion) {
             var slow by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
@@ -88,13 +91,16 @@ internal fun EditorTool(
                 slow = true
             }
             if (slow) {
-                CircularProgressIndicator(Modifier.size(27.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(
+                    progress = { .75f },
+                    modifier = Modifier.size(27.dp), strokeWidth = 2.dp
+                )
                 return@IconButton
             }
         }
         Canvas(Modifier.graphicsLayer { scaleX = pressedScale.value; scaleY = pressedScale.value }.then(face)) {
             val unit = size.width / 24f
-            val stroke = (if (send) 1.9f else 1.7f) * unit
+            val stroke = GlyphStroke * unit
             val outline = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
             fun point(x: Int, y: Int) = Offset(x * unit, y * unit)
             fun line(x: Int, y: Int, x2: Int, y2: Int) =

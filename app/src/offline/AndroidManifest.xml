@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <!-- 实验联网同步（默认关闭）：未开启同步时应用不发起任何网络请求，
+         无默认服务器、无遥测。ACCESS_NETWORK_STATE 仅供 WorkManager
+         的网络约束判断。 -->
+    <uses-permission tools:node="remove" android:name="android.permission.INTERNET"/>
+    <uses-permission tools:node="remove" android:name="android.permission.ACCESS_NETWORK_STATE"/>
+</manifest>

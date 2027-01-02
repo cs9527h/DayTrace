@@ -8,7 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.animation.*
+import androidx.compose.foundation.background
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -16,6 +16,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.graphics.toArgb
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
@@ -26,6 +29,10 @@ import java.io.IOException
 class Session : ViewModel() {
     var editing by mutableStateOf<Entry?>(null)
     var settings by mutableStateOf(false)
+    var profile by mutableStateOf(false)
+    var wallDay by mutableStateOf(false)
+    // 邮票墙点选的日期：关个人页后由日记页打开当天，消费后清空。
+    var pendingDay by mutableStateOf<java.time.LocalDate?>(null)
     var viewer by mutableStateOf<Pair<List<String>,Int>?>(null)
     var locked by mutableStateOf(true)
     var stopped:Long? = null
@@ -36,7 +43,9 @@ class MainActivity : FragmentActivity() {
     private val guard by lazy { Guard(this) }
 
     private fun secure() {
-        val hide = guard.hide
+        // 未启用隐私锁时不隐藏最近任务截图，否则旧系统整窗
+        // FLAG_SECURE，用户正常截图也截不到内容。
+        val hide = guard.enabled && guard.hide
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!hide)
         if (guard.secure || (hide && Build.VERSION.SDK_INT < 33) || session.locked)
             window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
@@ -68,7 +77,18 @@ class MainActivity : FragmentActivity() {
         val prefs = getSharedPreferences("appearance", MODE_PRIVATE)
         val store = Store.get(applicationContext)
         setContent {
-            var config by remember { mutableStateOf(Appearance(prefs)) }
+            // 首帧用 SharedPreferences 镜像，随后以事务存储为准对账
+            // （旧版迁移也在此触发）；变更先落事务表再更新镜像。
+            var config by remember { mutableStateOf(Appearance.fromPrefs(prefs)) }
+            val scope = rememberCoroutineScope()
+            androidx.compose.runtime.DisposableEffect(prefs) {
+                val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                    config = Appearance.fromPrefs(prefs)
+                }
+                prefs.registerOnSharedPreferenceChangeListener(listener)
+                onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+            }
+            LaunchedEffect(store) { config = store.appearance(); SyncScheduler.checkOnStartup(applicationContext) }
             val holder = rememberSaveableStateHolder()
             JournalTheme(config) { dark ->
                 // API 26–28 draws a navigation scrim. Set its color and icon
@@ -83,7 +103,7 @@ class MainActivity : FragmentActivity() {
                     onDispose { }
                 }
                 SideEffect { secure() }
-                Surface(Modifier.fillMaxSize()) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     if (session.locked) Unlock(guard) {
                         // A late biometric or password callback must not unlock a stopped app.
                         if (session.stopped == null && !isFinishing && !isDestroyed &&
@@ -93,9 +113,9 @@ class MainActivity : FragmentActivity() {
                     }
                     else holder.SaveableStateProvider("journal") {
                         Diary(session, store, guard, config, {
-                            it.write(prefs)
                             config = it
-                        }, { config = Appearance(prefs) }, ::secure)
+                            scope.launch { store.setAppearance(it) }
+                        }, { scope.launch { config = store.appearance() } }, ::secure)
                     }
                 }
             }
@@ -122,30 +142,50 @@ private fun Diary(
     val view:(List<String>,Int)->Unit = { ids, index -> session.viewer = ids to index }
     val pages = rememberSaveableStateHolder()
     val reducedMotion = rememberReducedMotion()
-    Box(Modifier.fillMaxSize()) {
+    // Opening feel: content settles in with a soft fade and a barely
+    // perceptible rise, once, instead of snapping on screen.
+    val opening = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(entries != null) {
+        if (entries != null && opening.value < 1f)
+            opening.animateTo(1f, tween(360, easing = Motion.Ease))
+    }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).graphicsLayer {
+        alpha = opening.value
+        translationY = (1f - opening.value) * 4.dp.toPx()
+        scaleX = 1f - (1f - opening.value) * .004f
+        scaleY = scaleX
+    }) {
         if (entries != null) pages.SaveableStateProvider("timeline") {
             Journal(entries!!, store, appearance.calendar, draft != null,
                 { time -> drafts.read {
-                    if (!session.settings && session.editing == null && session.viewer == null)
+                    if (!session.settings && !session.profile && session.editing == null && session.viewer == null)
                         session.editing = it ?: Entry(time=time)
                 } },
                 { entry -> drafts.read {
-                    if (session.settings || session.editing != null || session.viewer != null) return@read
+                    if (session.settings || session.profile || session.editing != null || session.viewer != null) return@read
                     if (it != null && it.id != entry.id) conflict = true
                     else session.editing = it ?: entry
                 } },
-                { session.settings = true }, view, fail)
-        } else if (reducedMotion) Text(tr("加载中…", "載入中…", "Loading…"),
-            Modifier.align(Alignment.Center), style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        else CircularProgressIndicator(Modifier.align(Alignment.Center))
-        androidx.compose.animation.AnimatedVisibility(
-            visible = session.settings,
-            enter = if (reducedMotion) EnterTransition.None
-                else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } + fadeIn(tween(Motion.State)),
-            exit = if (reducedMotion) ExitTransition.None
-                else slideOutHorizontally(tween(Motion.State)) { it / 8 } + fadeOut(tween(Motion.State))
-        ) {
+                { session.profile = true }, view, fail,
+                visible = !session.profile && !session.settings && session.editing == null && session.viewer == null,
+                pendingDay = session.pendingDay,
+                onPendingDayConsumed = {
+                    session.wallDay = true
+                    session.pendingDay = null
+                    session.profile = false
+                })
+        }
+        // 覆盖页叠层：个人在下、设置在上。关设置时整页推出，
+        // 直接露出个人页（滚动位置保留），不重演入场、不透叠。
+        // 日记页 visible=false 时已自行退出组合，不保留懒布局。
+        if (entries != null) OverlayPage(session.profile, reverse = session.wallDay) {
+            pages.SaveableStateProvider("profile") {
+                Profile(entries!!, store, { session.wallDay = false; session.profile = false }, { session.settings = true }, fail,
+                    onOpenDay = { day -> session.pendingDay = day },
+                    covered = session.settings)
+            }
+        }
+        OverlayPage(session.settings) {
             Settings(store,guard,appearance,change,{
                 session.settings = false
                 reload()
@@ -155,35 +195,28 @@ private fun Diary(
         session.editing?.let { initial ->
             Editor(initial,store,appearance.compact,
                 { session.editing = null; drafts.read() },
-                { session.editing = null; draft = null },view,fail)
+                { session.editing = null; draft = null },view,fail,
+                onOpenSyncConflicts = {
+                    session.editing = null; draft = null; session.settings = true
+                })
         }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = session.viewer != null,
-            enter = if (reducedMotion) EnterTransition.None
-                else scaleIn(tween(Motion.Photo, easing = Motion.Ease), .92f) + fadeIn(tween(Motion.State)),
-            exit = if (reducedMotion) ExitTransition.None
-                else scaleOut(tween(Motion.State), .96f) + fadeOut(tween(Motion.State))
-        ) {
-            // Preserve only the IDs during exit. Disposal releases the image subtree.
-            var previous by remember { mutableStateOf(session.viewer) }
-            val target = session.viewer
-            if (target != null) SideEffect { previous = target }
-            (target ?: previous)?.let { Viewer(it.first,it.second,store,{ session.viewer=null },fail) }
+        session.viewer?.let { target ->
+            Viewer(target.first, target.second, store, { session.viewer = null }, fail)
         }
     }
     if (conflict) PaperDialog(onDismissRequest={conflict=false},
         title={ Text(tr("有一篇未完成的草稿","有一篇未完成的草稿","Unfinished draft")) },
-        text={ Text(tr("请先保存或放弃草稿，再编辑其他日记。","請先儲存或放棄草稿，再編輯其他日記。","Save or discard your draft before editing another entry.")) },
+        text={ Text(tr("先保存或放弃草稿，再编辑其他日记。","先儲存或放棄草稿，再編輯其他日記。","Save or discard the draft first.")) },
         confirmButton={TextButton({ conflict=false; session.editing=draft }) { Text(tr("继续写","繼續寫","Continue")) }})
     failure?.let { error ->
         val message = when(error) {
             is android.database.sqlite.SQLiteFullException -> tr(
-                "存储空间不足，请释放空间后重试。","儲存空間不足，請釋放空間後再試。",
-                "Storage is full. Free some space and try again.")
-            is SecurityException -> tr("请重新授予文件访问权限。","請重新授予檔案存取權限。","Select the document again to grant access.")
-            is IllegalArgumentException -> tr("请检查文件格式、版本和内容大小。","請檢查檔案格式、版本和內容大小。","Check the format, version and size.")
-            is IOException -> tr("请检查文件完整性、权限和可用空间。","請檢查檔案完整性、權限和可用空間。","Check file integrity, permissions and free space.")
-            else -> tr("请检查存储空间和数据完整性后重试。","請檢查儲存空間和資料完整性後重試。","Check storage space and data integrity, then retry.")
+                "存储空间不足，释放后重试。","儲存空間不足，釋放後再試。",
+                "Storage full. Free space and retry.")
+            is SecurityException -> tr("请重新选择文件以授予权限。","請重新選擇檔案以授予權限。","Re-select the file to grant access.")
+            is IllegalArgumentException -> tr("请检查格式、版本与大小。","請檢查格式、版本與大小。","Check format, version and size.")
+            is IOException -> tr("请检查完整性、权限与可用空间。","請檢查完整性、權限與可用空間。","Check integrity, permissions and free space.")
+            else -> tr("请检查空间与数据完整性后重试。","請檢查空間與資料完整性後重試。","Check space and data integrity, then retry.")
         }
         val close = { failure=null; if(entries==null) retry++ }
         PaperDialog(onDismissRequest=close, title={Text(tr("操作未完成","操作未完成","Couldn’t finish"))},

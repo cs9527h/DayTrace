@@ -32,6 +32,9 @@ jobs:
           ./gradlew -I scripts/inventory.gradle :app:inventory :app:compileDebugKotlin \
             :app:testDebugUnitTest :app:lint :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
           bash scripts/check-unsigned.sh app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Check complete JVM result set
+        if: always()
+        run: python3 scripts/test_summary.py app/build/test-results/testDebugUnitTest
       - name: Check declared runtime licenses and OSV advisories
         run: python3 scripts/audit.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -42,6 +45,35 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check source for private inputs
+        run: python3 scripts/check-tree.py
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Provision Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Offline release and locked sync release
+        run: |
+          ./gradlew -PdaytraceProfile=offline :app:assembleRelease
+          bash scripts/check-unsigned.sh app/build/outputs/apk/release/app-release-unsigned.apk offline
+          if ./gradlew -PdaytraceProfile=sync-release :app:help > gate.log 2>&1; then exit 1; fi
+          grep 'sync-release is locked' gate.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-unsigned
           path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
   device:
@@ -72,7 +104,17 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest
+          # DualDeviceSyncInstrumentedTest 是双实例专用验收：必须带
+          # daytrace.phase 等 instrumentation 参数并共享同一自建服务端，
+          # 由 sync-real-services.yml 显式以 class 参数运行三阶段。
+          # 通用 device job 无这些参数，纳入只会恒失败（缺 phase），
+          # 故在此明确排除该类；其余仪器测试照常全跑，不跳过。
+          script: >-
+            ./gradlew :app:connectedDebugAndroidTest
+            -Pandroid.testInstrumentationRunnerArguments.notClass=io.daytrace.app.DualDeviceSyncInstrumentedTest
+      - name: Check complete Android result set
+        if: always()
+        run: python3 scripts/test_summary.py app/build/outputs/androidTest-results/connected
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

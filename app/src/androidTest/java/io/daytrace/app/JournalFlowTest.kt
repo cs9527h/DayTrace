@@ -37,7 +37,12 @@ class JournalFlowTest {
         ui.onNodeWithContentDescription(cell).performScrollTo().performClick()
         awaitText("Hill")
         ui.onNodeWithText("Lake").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("Today").performClick()
+        // No "Today" button by design: go back to the calendar and tap
+        // today's own (empty) date cell, the path a user actually takes.
+        ui.onNodeWithContentDescription("Back").performClick()
+        val todayCell = "${today.format(DateTimeFormatter.ofPattern("EEE, d MMM uuuu", Locale.ENGLISH))} · Show day · 0"
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(todayCell).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription(todayCell).performScrollTo().performClick()
         awaitText("Write about this day")
         ui.onNodeWithText("Hill").assertDoesNotExist()
     }

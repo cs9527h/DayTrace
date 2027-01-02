@@ -1,0 +1,22 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <!-- 实验联网同步（默认关闭）：未开启同步时应用不发起任何网络请求，
+         无默认服务器、无遥测。ACCESS_NETWORK_STATE 仅供 WorkManager
+         的网络约束判断。 -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <application>
+        <!-- OneDrive OAuth 回调（msauth://io.daytrace.app/callback，
+             曹朔确认的应用注册重定向）。仅实验同步构建声明；
+             离线构建无此入口。state + PKCE 校验见 OneDriveAuth.kt。 -->
+        <activity android:name=".OneDriveAuthActivity" android:exported="true"
+            android:excludeFromRecents="true" android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="msauth" android:host="io.daytrace.app"
+                    android:path="/callback"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

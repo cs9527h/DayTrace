@@ -17,6 +17,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -34,7 +41,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalDensity
@@ -81,7 +87,8 @@ fun Editor(
     onClose: () -> Unit,
     onSaved: () -> Unit,
     onView: (List<String>, Int) -> Unit,
-    onError: (Throwable) -> Unit
+    onError: (Throwable) -> Unit,
+    onOpenSyncConflicts: () -> Unit = onClose
 ) {
     val holder = viewModel<EditorHolder>()
     val session = remember(initial.id) { holder.open(initial, store) }
@@ -90,7 +97,9 @@ fun Editor(
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember(session) { FocusRequester() }
     val reducedMotion = rememberReducedMotion()
-    val reveal = remember(session) { Animatable(if (reducedMotion) 1f else 0f) }
+    // 打开不叠入场位移：键盘升起本身就是动效，再加一层 sheet
+    // 平移只会和 imePadding 逐帧打架、显得卡。reveal 只管退出。
+    val reveal = remember(session) { Animatable(1f) }
     var expanded by rememberSaveable(session) { mutableStateOf(false) }
     val expansion = animateFloatAsState(
         if (expanded) 1f else 0f,
@@ -100,6 +109,12 @@ fun Editor(
     var options by rememberSaveable(session) { mutableStateOf(false) }
     var discard by rememberSaveable(session) { mutableStateOf(false) }
     var preparingCamera by remember(session) { mutableStateOf(false) }
+    var dragPhoto by remember(session) { mutableStateOf<String?>(null) }
+    var dragOffset by remember(session) { mutableFloatStateOf(0f) }
+    val haptics = LocalHapticFeedback.current
+    val photoLabel = tr("照片，长按拖动排序", "相片，長按拖動排序", "Photo, long-press to reorder")
+    val moveEarlier = tr("前移", "前移", "Move earlier")
+    val moveLater = tr("后移", "後移", "Move later")
     var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) {
@@ -136,10 +151,19 @@ fun Editor(
             return@LaunchedEffect
         }
         keyboard?.hide()
+        // Bound the exit even if a frame stall
+        // (or a test clock) holds the tween, the saved entry would stay
+        // trapped behind the sheet.
         if (reducedMotion) reveal.snapTo(0f)
-        else reveal.animateTo(0f, tween(Motion.State, easing = Motion.Ease))
+        else kotlinx.coroutines.withTimeoutOrNull(1_000) {
+            reveal.animateTo(0f, tween(Motion.State, easing = Motion.Ease))
+        }
         holder.release(session)
-        if (action == Finish.SAVE) onSaved() else onClose()
+        when {
+            action == Finish.SAVE -> onSaved()
+            session.openConflictsAfterClose -> onOpenSyncConflicts()
+            else -> onClose()
+        }
     }
     LaunchedEffect(session.error) {
         session.error?.let {
@@ -150,7 +174,7 @@ fun Editor(
 
     // IME composition updates belong to WritingField. A changing syllable should
     // not invalidate the photo tray, date picker and every tool in the sheet.
-    val entry by remember(session) { derivedStateOf { session.entry.copy(text = "") } }
+    val entry = session.metadata
     val canUndo by remember(session) { derivedStateOf { session.canUndo } }
     val canRedo by remember(session) { derivedStateOf { session.canRedo } }
     val canSave by remember(session) { derivedStateOf { session.canSave } }
@@ -160,9 +184,7 @@ fun Editor(
     val closeLabel = tr("返回并保留草稿", "返回並保留草稿", "Close and keep draft")
     Box(Modifier.fillMaxSize()) {
         Box(
-            Modifier.fillMaxSize().drawBehind {
-                drawRect(colors.scrim, alpha = .40f * reveal.value)
-            }
+            Modifier.fillMaxSize().background(colors.background)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null,
                     onClickLabel = closeLabel, enabled = !session.busy && !preparingCamera
@@ -199,9 +221,8 @@ fun Editor(
                     modifier = Modifier.widthIn(max = 740.dp).fillMaxWidth()
                         .graphicsLayer {
                             // Anchor the bottom edge to the system keyboard throughout the reveal.
-                            transformOrigin = TransformOrigin(.5f, 1f)
-                            scaleY = .94f + .06f * reveal.value
-                            alpha = if (session.completed != null) reveal.value else .78f + .22f * reveal.value
+                            translationY = (1f - reveal.value) * 12.dp.toPx()
+                            clip = true
                         }
                         .semantics { paneTitle = title }.testTag("editor.sheet"),
                     shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -236,17 +257,23 @@ fun Editor(
                         }
                         WritingField(session, focus, bodyLabel, entry.photos.isEmpty(),
                             short, showPhotos, tray, expansion)
-                        if (!short && (entry.photos.isEmpty() || room == WritingRoom.Full)) {
-                            val details = listOf(entry.mood, entry.weather, entry.tags).filter { it.isNotBlank() }
-                            if (details.isNotEmpty()) {
-                                Text(
-                                    details.joinToString("  ·  "), color = colors.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable(role = Role.Button) { options = true }
-                                        .padding(horizontal = 24.dp, vertical = 12.dp)
-                                )
-                            }
+                        if (!short) {
+                            // 标签入口常驻可见，不用猜工具栏图标。
+                            val details = listOf(entry.mood, entry.weather)
+                                .filter { it.isNotBlank() }
+                            val tagText = entry.tagList().joinToString("  ") { "#$it" }
+                            Text(
+                                listOf(tagText.ifBlank {
+                                    tr("# 添加标签", "# 新增標籤", "# Add tags")
+                                }, details.joinToString("  ·  "))
+                                    .filter { it.isNotBlank() }.joinToString("   "),
+                                color = if (tagText.isBlank()) colors.primary
+                                    else colors.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable(role = Role.Button) { options = true }
+                                    .padding(horizontal = 24.dp, vertical = 10.dp)
+                            )
                         }
                         if (showPhotos) {
                             LazyRow(
@@ -260,11 +287,50 @@ fun Editor(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 itemsIndexed(entry.photos, key = { _, id -> id }) { index, id ->
+                                    val dragging = dragPhoto == id
                                     Box(Modifier.animateItem(
-                                        fadeInSpec = if (reducedMotion) null else tween(Motion.Photo, easing = Motion.Ease),
+                                        fadeInSpec = null,
                                         placementSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
-                                        fadeOutSpec = if (reducedMotion) null else tween(Motion.Press)
-                                    )) {
+                                        fadeOutSpec = null
+                                    ).zIndex(if (dragging) 1f else 0f)
+                                        .graphicsLayer {
+                                            translationX = if (dragging) dragOffset else 0f
+                                            val lift = if (dragging && !reducedMotion) 1.06f else 1f
+                                            scaleX = lift; scaleY = lift
+                                        }
+                                        .semantics {
+                                            contentDescription = photoLabel
+                                            customActions = listOf(
+                                                CustomAccessibilityAction(moveEarlier) {
+                                                    movePhoto(session, id, -1)
+                                                },
+                                                CustomAccessibilityAction(moveLater) {
+                                                    movePhoto(session, id, 1)
+                                                }
+                                            )
+                                        }
+                                        .pointerInput(id, short) {
+                                            val step = size.width + 8.dp.toPx()
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = {
+                                                    dragPhoto = id; dragOffset = 0f
+                                                    haptics.performHapticFeedback(
+                                                        HapticFeedbackType.LongPress)
+                                                },
+                                                onDragEnd = { dragPhoto = null; dragOffset = 0f },
+                                                onDragCancel = { dragPhoto = null; dragOffset = 0f }
+                                            ) { change, amount ->
+                                                change.consume()
+                                                dragOffset += amount.x
+                                                // Swap once the dragged photo passes
+                                                // half its neighbour, then rebase the
+                                                // offset so it stays under the finger.
+                                                while (dragOffset > step / 2 && movePhoto(session, id, 1))
+                                                    dragOffset -= step
+                                                while (dragOffset < -step / 2 && movePhoto(session, id, -1))
+                                                    dragOffset += step
+                                            }
+                                        }) {
                                         Photo(store, id, Modifier.size(if (short) 56.dp else 74.dp).clip(RoundedCornerShape(10.dp))
                                             .clickable { keyboard?.hide(); onView(entry.photos, index) })
                                         IconButton(
@@ -348,8 +414,14 @@ fun Editor(
                                         }
                                     }
                                 }
-                                EditorTool(Tool.Tag, tr("标签、心情和天气", "標籤、心情和天氣", "Tags, mood and weather")) {
-                                    options = true
+                                if (short) {
+                                    TextButton(onClick = { options = true }) {
+                                        Text(tr("# 标签", "# 標籤", "# Tags"), maxLines = 1)
+                                    }
+                                } else {
+                                    EditorTool(Tool.Tag, tr("标签、心情和天气", "標籤、心情和天氣", "Tags, mood and weather")) {
+                                        options = true
+                                    }
                                 }
                                 VerticalDivider(
                                     Modifier.height(17.dp).padding(horizontal = 4.dp),
@@ -376,13 +448,63 @@ fun Editor(
         }
     }
     if (options) DetailsDialog(session) { options = false }
+    session.saveConflict?.let { preservedInSync ->
+        PaperDialog(
+            onDismissRequest = {
+                if (preservedInSync) session.acknowledgeSaveConflict(false)
+                else session.keepEditingAfterConflict()
+            },
+            title = {
+                Text(tr(
+                    "这篇日记在别处被改过",
+                    "這篇日記在別處被改過",
+                    "This entry changed elsewhere"
+                ))
+            },
+            text = {
+                Text(
+                    if (preservedInSync) tr(
+                        "另一台设备也改了这篇，两份都保留、未覆盖。请在 设置 → 实验性同步 → 冲突记录 中选择保留哪份。",
+                        "另一台裝置也改了這篇，兩份都保留、未覆蓋。請在 設定 → 實驗性同步 → 衝突記錄 中選擇保留哪份。",
+                        "Another device also changed this entry. Both versions are kept. Choose one in Settings → Experimental sync → Conflicts."
+                    ) else tr(
+                        "这篇已被改过。草稿已保留、未覆盖现有内容；可继续编辑、放弃，或用草稿覆盖。",
+                        "這篇已被改過。草稿已保留、未覆蓋現有內容；可繼續編輯、放棄，或用草稿覆蓋。",
+                        "This entry changed elsewhere. Your draft is kept and nothing overwritten; keep editing, discard it, or overwrite."
+                    )
+                )
+            },
+            confirmButton = {
+                if (preservedInSync) {
+                    TextButton(onClick = { session.acknowledgeSaveConflict(true) }) {
+                        Text(tr("去处理冲突", "去處理衝突", "Resolve conflict"))
+                    }
+                } else {
+                    TextButton(onClick = { session.forceSaveDraft() }) {
+                        Text(tr("用草稿覆盖", "用草稿覆蓋", "Overwrite with draft"))
+                    }
+                }
+            },
+            dismissButton = {
+                if (preservedInSync) {
+                    TextButton(onClick = { session.acknowledgeSaveConflict(false) }) {
+                        Text(tr("知道了", "知道了", "OK"))
+                    }
+                } else {
+                    TextButton(onClick = { session.keepEditingAfterConflict() }) {
+                        Text(tr("继续编辑", "繼續編輯", "Keep editing"))
+                    }
+                }
+            }
+        )
+    }
     if (discard) {
         PaperDialog(
             onDismissRequest = { discard = false },
             title = { Text(tr("放弃草稿？", "放棄草稿？", "Discard draft?")) },
             text = {
-                Text(tr("未保存的修改将被删除。已保存的内容保持不变。", "未儲存的修改將被刪除。已儲存的內容保持不變。",
-                    "Unsaved changes will be deleted. Previously saved entries are kept."))
+                Text(tr("未保存的修改将被删除，已保存内容不变。", "未儲存的修改將被刪除，已儲存內容不變。",
+                    "Unsaved changes will be deleted; saved content stays."))
             },
             confirmButton = {
                 TextButton(onClick = { discard = false; session.finish(Finish.DISCARD) }) {
@@ -566,8 +688,8 @@ private fun ColumnScope.WritingField(
             .padding(horizontal = 20.dp, vertical = if (short) 2.dp else 9.dp)
             .layout { measurable, limits ->
                 val trayHeight = if (showPhotos) tray.value.toPx() else 0f
-                val folded = (122.dp.toPx() - trayHeight * .55f)
-                    .coerceIn(0f, limits.maxHeight.toFloat())
+                val folded = maxOf(122.dp.toPx() - trayHeight * .55f,
+                    limits.maxHeight - 64.dp.toPx()).coerceIn(0f, limits.maxHeight.toFloat())
                 val height = folded + (limits.maxHeight - folded) * expansion.value
                 val placeable = measurable.measure(limits.copy(
                     minHeight = height.roundToInt().coerceIn(limits.minHeight, limits.maxHeight)
@@ -592,4 +714,16 @@ private fun ColumnScope.WritingField(
             }
         }
     )
+}
+
+/** Swap a photo with its neighbour; false when already at that end. */
+private fun movePhoto(session: EditorSession, id: String, direction: Int): Boolean {
+    val photos = session.entry.photos
+    val at = photos.indexOf(id)
+    val to = at + direction
+    if (at < 0 || to !in photos.indices) return false
+    session.update(session.entry.copy(photos = photos.toMutableList().apply {
+        val held = this[at]; this[at] = this[to]; this[to] = held
+    }))
+    return true
 }

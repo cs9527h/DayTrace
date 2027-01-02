@@ -88,8 +88,8 @@ internal fun TagManagement(
                         OutlinedTextField(dest, { dest = it }, Modifier.fillMaxWidth(), singleLine = true,
                             shape = JournalStyle.field,
                             isError = !valid, label = { Text(tr("新标签","新標籤","New tag")) },
-                            supportingText = { Text(if (valid) tr("留空仅移除标签，保留日记。",
-                                "留空只移除標籤，保留日記。","Leave blank to remove only the tag.")
+                            supportingText = { Text(if (valid) tr("留空仅移除标签",
+                                "留空只移除標籤","Blank removes only the tag")
                                 else tr("请输入单个标签","請輸入單一標籤","Enter one tag")) })
                         Button(enabled = active && valid && dest != source && n > 0 && !job.busy, onClick = {
                             val old = source
@@ -111,8 +111,8 @@ internal fun TagManagement(
                     else LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
                 else {
-                    Text(tr("不含回收站及有草稿的日记。","不含回收筒及有草稿的日記。",
-                        "Excludes trash and entries with drafts."),
+                    Text(tr("不含回收站与草稿日记","不含回收筒與草稿日記",
+                        "Excludes trash and drafts"),
                         Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     if (counts.isEmpty()) {
@@ -124,7 +124,7 @@ internal fun TagManagement(
                                 contentAlignment = Alignment.Center) {
                                 PreferenceIcon(PreferenceMark.Tag, Modifier.size(32.dp))
                             }
-                            Text(tr("暂无可整理的标签","尚無可整理的標籤","No editable tags yet"),
+                            Text(tr("暂无可整理标签","尚無可整理標籤","No tags to organize"),
                                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         }
                     } else {

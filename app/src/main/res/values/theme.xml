@@ -1,9 +1,9 @@
 <resources>
     <string name="app_name">拾光日记</string>
-    <!-- Match Theme.kt: primary #2F7D46 on background #F1F4F3. -->
-    <color name="pine">#2F7D46</color>
-    <color name="pine_night">#52BE74</color>
-    <color name="launch_paper">#F1F4F3</color>
+    <!-- Match Theme.kt: primary #2E7D4F on background #F2F4F5. -->
+    <color name="pine">#2E7D4F</color>
+    <color name="pine_night">#5CC47E</color>
+    <color name="launch_paper">#F2F4F5</color>
     <style name="JournalBase" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">@color/pine</item>

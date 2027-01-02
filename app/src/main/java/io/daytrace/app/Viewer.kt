@@ -76,7 +76,18 @@ fun Photo(store: Store, id: String, modifier: Modifier, keepAspect: Boolean = fa
         layout(width, height) { image.placeRelative(0, 0) }
     } else modifier
     Box(frame.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        if (failed) {
+        // 缩略图被清且原图在网盘：显示占位，点开在查看器里下载。
+        val previewMissing = remember(id, attempt) {
+            !store.thumb(id).isFile && !store.file(id).isFile
+        }
+        if (previewMissing) {
+            Ink(
+                Glyph.Photo,
+                tr("预览已清除，点开下载", "預覽已清除，點開下載", "Preview cleared · Tap to download"),
+                Modifier.size(26.dp),
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .55f)
+            )
+        } else if (failed) {
             TextButton(onClick = { fallback = false; failed = false; attempt++ }) {
                 Text(tr("加载失败 · 重试", "載入失敗 · 重試", "Unavailable · Retry"))
             }
@@ -122,7 +133,17 @@ fun Viewer(
     val context = LocalContext.current
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
-    val saved = tr("照片已保存", "相片已儲存", "Photo saved")
+    // 原图下载状态按照片记：下载中集合 + 已下载集合（触发重组切原图）。
+    var downloading by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var downloaded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val saved = tr("已保存到相册", "已儲存到相簿", "Saved to gallery")
+    val downloadFailed = tr(
+        "原图下载失败，检查网络和网盘后再试",
+        "原圖下載失敗，檢查網路和網盤後再試",
+        "Couldn't download the original. Check your connection and cloud."
+    )
+    // 旧系统（Android 9 以下）相册写入需存储权限，本应用不申请，
+    // 回退系统另存选择器；新系统保存到相册不跳任何外部应用。
     val destination = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = result.data?.data
         val id = pending
@@ -131,8 +152,6 @@ fun Viewer(
             saving = true
             scope.launch {
                 try {
-                    // A half-written copy is worse than a late toast:
-                    // rotation must not cancel the write midway.
                     withContext(NonCancellable) { store.savePhotoCopy(id, uri) }
                     Toast.makeText(context, saved, Toast.LENGTH_SHORT).show()
                 } catch (e: CancellationException) {
@@ -146,11 +165,82 @@ fun Viewer(
         }
     }
 
+    fun saveToGallery(id: String) {
+        if (saving) return
+        saving = true
+        scope.launch {
+            try {
+                val done = withContext(NonCancellable) {
+                    store.savePhotoToGallery(id)
+                }
+                if (done) {
+                    Toast.makeText(context, saved, Toast.LENGTH_SHORT).show()
+                } else {
+                    // 旧系统回退另存选择器。
+                    pending = id
+                    val mime = withContext(Dispatchers.IO) {
+                        val bounds = BitmapFactory.Options().apply {
+                            inJustDecodeBounds = true
+                        }
+                        BitmapFactory.decodeFile(store.file(id).path, bounds)
+                        bounds.outMimeType ?: throw IOException("Unreadable image")
+                    }
+                    val ext = MimeTypeMap.getSingleton()
+                        .getExtensionFromMimeType(mime) ?: "img"
+                    destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = mime
+                        putExtra(Intent.EXTRA_TITLE, "DayTrace-${id.take(8)}.$ext")
+                    })
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(e)
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    fun downloadOriginal(id: String, thenSave: Boolean = false) {
+        if (id in downloading) return
+        downloading = downloading + id
+        scope.launch {
+            try {
+                withContext(NonCancellable) {
+                    SyncRunner.fetchOriginal(context, id)
+                }
+                downloaded = downloaded + id
+                if (thenSave) saveToGallery(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, downloadFailed, Toast.LENGTH_LONG).show()
+            } finally {
+                downloading = downloading - id
+            }
+        }
+    }
+
     var controls by rememberSaveable(ids, index) { mutableStateOf(true) }
     val reducedMotion = rememberReducedMotion()
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(state = pager, pageSpacing = 10.dp, modifier = Modifier.fillMaxSize()) { page ->
-            ZoomPhoto(store, ids[page], page == pager.settledPage) { controls = !controls }
+            val id = ids[page]
+            val hasOriginal = id in downloaded || store.originalPresent(id)
+            if (hasOriginal) {
+                ZoomPhoto(store, id, page == pager.settledPage) { controls = !controls }
+            } else {
+                // 仅预览：全屏看缩略图，点按钮下载原图再看高清。
+                PreviewPhoto(
+                    store = store,
+                    id = id,
+                    downloading = id in downloading,
+                    toggle = { controls = !controls },
+                    download = { downloadOriginal(id) }
+                )
+            }
         }
         AnimatedVisibility(controls,
             enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(Motion.State)),
@@ -167,37 +257,104 @@ fun Viewer(
                 }
                 Text("${pager.currentPage + 1} / ${ids.size}", Modifier.weight(1f), color = Color.White,
                     textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+                val currentId = ids[pager.currentPage]
                 IconButton(
-                    enabled = pending == null && !saving,
+                    enabled = pending == null && !saving && currentId !in downloading,
                     onClick = {
-                        val id = ids[pager.currentPage]
-                        pending = id
-                        scope.launch {
-                            try {
-                                val mime = withContext(Dispatchers.IO) {
-                                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                    BitmapFactory.decodeFile(store.file(id).path, bounds)
-                                    bounds.outMimeType ?: throw IOException("Unreadable image")
-                                }
-                                val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "img"
-                                destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                                    addCategory(Intent.CATEGORY_OPENABLE)
-                                    type = mime
-                                    putExtra(Intent.EXTRA_TITLE, "DayTrace-${id.take(8)}.$ext")
-                                })
-                            } catch (e: CancellationException) {
-                                pending = null
-                                throw e
-                            } catch (e: Exception) {
-                                pending = null
-                                onError(e)
-                            }
-                        }
+                        // 保存到相册：原图不在本地先下载再保存，全程应用内。
+                        if (store.originalPresent(currentId)) saveToGallery(currentId)
+                        else downloadOriginal(currentId, thenSave = true)
                     }
                 ) {
-                    if (saving && !reducedMotion) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                    else Ink(Glyph.Save, tr("另存照片", "另存相片", "Save copy"),
-                        color = Color.White.copy(alpha = if (saving) .45f else 1f))
+                    if ((saving || currentId in downloading) && !reducedMotion) {
+                        CircularProgressIndicator(
+                            Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp
+                        )
+                    } else {
+                        Ink(
+                            Glyph.Save,
+                            tr("保存到相册", "儲存到相簿", "Save to gallery"),
+                            color = Color.White.copy(alpha = if (saving) .45f else 1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 仅预览页：缩略图全屏 + 下载原图按钮，不跳外部应用。 */
+@Composable
+private fun PreviewPhoto(
+    store: Store,
+    id: String,
+    downloading: Boolean,
+    toggle: () -> Unit,
+    download: () -> Unit
+) {
+    val reducedMotion = rememberReducedMotion()
+    Box(
+        Modifier.fillMaxSize()
+            .pointerInput(id) { detectTapGestures(onTap = { toggle() }) },
+        contentAlignment = Alignment.Center
+    ) {
+        if (store.thumb(id).isFile) {
+            AsyncImage(
+                model = localPhotoRequest(store.thumb(id), 960),
+                contentDescription = tr("照片预览", "相片預覽", "Photo preview"),
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit
+            )
+        } else {
+            Ink(
+                Glyph.Photo,
+                tr("照片预览", "相片預覽", "Photo preview"),
+                Modifier.size(44.dp),
+                Color.White.copy(alpha = .5f)
+            )
+        }
+        Column(
+            Modifier.align(Alignment.BottomCenter)
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                    )
+                )
+                .padding(bottom = 36.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                tr(
+                    "原图在网盘里，本地只有预览",
+                    "原圖在網盤裡，本機只有預覽",
+                    "Original is in the cloud; only a preview is on this phone"
+                ),
+                color = Color.White.copy(alpha = .85f),
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 32.dp)
+            )
+            Button(
+                onClick = download,
+                enabled = !downloading,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                if (downloading && !reducedMotion) {
+                    CircularProgressIndicator(
+                        Modifier.size(18.dp),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(tr("正在下载原图…", "正在下載原圖…", "Downloading original…"))
+                } else {
+                    Ink(
+                        Glyph.Save, null, Modifier.size(19.dp),
+                        MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(tr("下载原图", "下載原圖", "Download original"))
                 }
             }
         }

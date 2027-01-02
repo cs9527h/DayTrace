@@ -1,5 +1,5 @@
 <resources>
-    <color name="pine">#52BE74</color>
+    <color name="pine">#5CC47E</color>
     <color name="launch_paper">#121614</color>
     <!-- Without a dark parent, native dialogs stayed light in system dark mode. -->
     <style name="JournalBase" parent="android:style/Theme.Material.NoActionBar">

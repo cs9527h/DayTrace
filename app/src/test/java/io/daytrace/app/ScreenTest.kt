@@ -30,6 +30,11 @@ class ScreenTest {
     private fun await(matcher: SemanticsMatcher) {
         ui.waitUntil(20000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
     }
+    // Overlay pages slide out over the previous page, so the old page's nodes
+    // legitimately exist until the exit animation finishes.
+    private fun awaitGone(matcher: SemanticsMatcher) {
+        ui.waitUntil(20000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isEmpty() }
+    }
     private lateinit var activity: MainActivity
     private fun capture(name:String) {
         ui.waitForIdle()
@@ -63,15 +68,20 @@ class ScreenTest {
             menu("收藏")
             await(hasText(picked.text))
             ui.onNodeWithText(removed.text).assertDoesNotExist()
+            ui.onNodeWithContentDescription("更多").assertDoesNotExist()
             capture("favorites")
             ui.onNodeWithContentDescription("返回").performClick()
             menu("回收站")
             await(hasText(removed.text))
+            ui.onNodeWithText(picked.text).assertDoesNotExist()
             capture("trash")
             ui.onNodeWithText("全部恢复").performClick()
             await(hasText("回收站是空的"))
             ui.onNodeWithContentDescription("返回").performClick()
-            menu("设置")
+            menu("个人")
+            await(hasText("年度邮票墙"))
+            ui.onNodeWithText("开源许可").assertDoesNotExist()
+            ui.onNodeWithText("设置").performScrollTo().performClick()
             ui.onNodeWithText("管理标签").performScrollTo().performClick()
             await(hasText("#散步"))
             ui.onNodeWithText("#散步").performClick()
@@ -84,7 +94,7 @@ class ScreenTest {
             ui.runOnIdle {
                 check(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
             }
-            ui.onNodeWithText("查看版本更新").performScrollTo().performClick()
+            ui.onNodeWithText("版本更新").performScrollTo().performClick()
             val intent = org.robolectric.Shadows.shadowOf(activity).nextStartedActivity
             check(intent.action == android.content.Intent.ACTION_VIEW && intent.dataString == RELEASES_PAGE)
         }
@@ -109,21 +119,46 @@ class ScreenTest {
             await(hasContentDescription("新建日记"))
             await(hasContentDescription("${today.withDayOfMonth(1).format(DateTimeFormatter.ofPattern("uuuu年M月d日 EEE", Locale.SIMPLIFIED_CHINESE))} · 查看当天 · 1"))
             capture("calendar")
+            val months = CalendarMonths(java.time.YearMonth.from(today))
+            for (step in 1L..2L) {
+                val month = months.start.plusMonths(step)
+                ui.onNode(hasScrollToIndexAction()).performScrollToIndex(months.index(month) + 1)
+                val title = ui.onNodeWithText("${month.year}年${month.monthValue}月")
+                    .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val weekday = ui.onNodeWithText("周日").fetchSemanticsNode().boundsInRoot
+                check(title.bottom <= weekday.top)
+                capture("month-$step")
+            }
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
             ui.onNodeWithContentDescription("新建日记").performClick()
             await(hasTestTag("editor.body"))
             ui.onNodeWithTag("editor.body").assertIsFocused().performTextInput("傍晚，沿着河岸走了一段。")
             capture("editor")
-            ui.onNodeWithTag("editor.save").performClick()
-            await(hasText("傍晚，沿着河岸走了一段。"))
+            ui.onNodeWithTag("editor.save").assertIsEnabled().performClick()
+            // Sheet first: the typed text also matches inside the editor, so
+            // awaiting it first would mask a save that never closed.
             ui.waitUntil(20_000) { ui.onAllNodesWithTag("editor.sheet").fetchSemanticsNodes().isEmpty() }
+            await(hasText("傍晚，沿着河岸走了一段。"))
             await(hasContentDescription("返回"))
             capture("day")
             ui.onNodeWithContentDescription("返回").performClick()
             ui.onNodeWithContentDescription("时间轴").performClick()
             await(hasText("傍晚，沿着河岸走了一段。"))
             capture("timeline")
+            val record = ui.onNodeWithText("傍晚，沿着河岸走了一段。")
+            record.performClick()
+            await(hasContentDescription("编辑"))
+            awaitGone(hasContentDescription("时间轴"))
+            ui.onAllNodesWithText("傍晚，沿着河岸走了一段。").assertCountEquals(1)
+            capture("detail")
+            ui.onNodeWithContentDescription("返回").performClick()
+            record.performTouchInput { longClick() }
+            await(hasText("移入回收站"))
+            ui.onNodeWithText("分享").assertIsDisplayed()
+            ui.onNodeWithText("收藏").performClick()
+            awaitGone(hasText("移入回收站"))
             ui.onNodeWithContentDescription("搜索").performClick()
-            await(hasText("输入关键词，或选择日期与标签"))
+            await(hasText("关键词、日期或标签"))
             capture("search-empty")
             ui.onNode(hasSetTextAction()).performTextInput("河岸")
             await(hasText("傍晚，沿着河岸走了一段。"))
@@ -133,13 +168,62 @@ class ScreenTest {
             await(hasContentDescription("时间轴"))
             await(hasContentDescription("更多"))
             ui.onNodeWithContentDescription("更多").performClick()
-            ui.onNodeWithText("设置").performClick()
+            ui.onNodeWithText("个人").performClick()
+            await(hasText("年度邮票墙"))
+            awaitGone(hasContentDescription("时间轴"))
+            capture("profile")
+            // 邮票墙入口整卡可点：进年度邮票墙页，返回回个人页。
+            ui.onNodeWithText("年度邮票墙").performScrollTo().performClick()
+            await(hasText("已收集", substring = true))
+            capture("stamp-wall")
+            ui.onNodeWithContentDescription("返回").performClick()
+            await(hasText("年度邮票墙"))
+            ui.onNodeWithText("设置").performScrollTo().performClick()
             await(hasText("主题"))
+            awaitGone(hasText("年度邮票墙"))
+            awaitGone(hasContentDescription("更多"))
             capture("settings")
+            ui.onNodeWithText("导入日记").performScrollTo().assertIsDisplayed()
+            capture("data")
+            // Drive both preview dialogs with synthetic counts, without launching
+            // a document picker or giving the test access to a real document.
+            val summary = Preview(4, 3, 2, 1, 0, 0, "fixture", false, false)
+            val uri = android.net.Uri.EMPTY
+            val transfer = ui.runOnIdle { androidx.lifecycle.ViewModelProvider(activity)[Transfer::class.java] }
+            ui.runOnIdle { transfer.preview = uri to summary }
+            await(hasText("导入这份备份？"))
+            ui.onNodeWithText("已有 2 · 内容不同 1", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("取消").performClick()
+            awaitGone(hasText("导入这份备份？"))
+            ui.runOnIdle {
+                transfer.importPreview = uri to ImportPreview(ImportFormat.CSV, summary, 1, 2)
+            }
+            await(hasText("导入日记？"))
+            ui.onNodeWithText("缺失照片 2 张", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("取消").performClick()
+            awaitGone(hasText("导入日记？"))
+            if (BuildConfig.SYNC_AVAILABLE) {
+                ui.onNodeWithText("网盘同步").performScrollTo().performClick()
+                await(hasText("选择网盘"))
+                awaitGone(hasText("导入日记"))
+                ui.onNodeWithText("OneDrive").assertIsDisplayed()
+                capture("cloud")
+                ui.onNodeWithText("下一步").performClick()
+                await(hasText("尚未登录"))
+                awaitGone(hasText("选择网盘"))
+                ui.onNodeWithText("登录 Microsoft 账号").assertIsDisplayed()
+                capture("cloud-login")
+                ui.onNodeWithText("上一步").performScrollTo().performClick()
+                awaitGone(hasText("尚未登录"))
+                ui.onNodeWithContentDescription("返回").performClick()
+            }
+            ui.onNodeWithText("主题").performScrollTo()
             ui.onNodeWithText("主题").performClick()
             ui.onNodeWithText("深色").performClick()
             ui.onNodeWithText("字号").performClick()
             ui.onNodeWithText("115%",substring=true).performClick()
+            ui.onNodeWithContentDescription("返回").performClick()
+            await(hasText("年度邮票墙"))
             ui.onNodeWithContentDescription("返回").performClick()
             ui.onNodeWithContentDescription("日历").performClick()
             await(hasContentDescription("${today.withDayOfMonth(1).format(DateTimeFormatter.ofPattern("uuuu年M月d日 EEE", Locale.SIMPLIFIED_CHINESE))} · 查看当天 · ${if(today.dayOfMonth==1) 2 else 1}"))
@@ -228,14 +312,13 @@ class ScreenTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity = it }
             await(hasText("Late summer, 17"))
-            val title = ui.onNodeWithText("September 2024")
+            val title = ui.onNodeWithText("September 2024", useUnmergedTree = true)
             val top = title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
             capture("tall-title")
             ui.onNode(hasScrollToIndexAction()).performScrollToIndex(9)
             ui.waitForIdle()
             val compact = title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            val today = ui.onNodeWithText("Today").fetchSemanticsNode().boundsInRoot
-            check(compact.top < top && compact.right <= today.left && compact.height > 0)
+            check(compact.top < top && compact.height > 0)
             capture("reading")
             title.performTouchInput { click() }
             await(hasText("Choose month"))

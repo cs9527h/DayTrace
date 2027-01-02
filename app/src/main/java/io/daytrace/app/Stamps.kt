@@ -1,6 +1,5 @@
 package io.daytrace.app
 
-import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,7 +17,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,7 +36,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /** One mark at two scales. Keep the small silhouette clear of lettering and hairlines. */
@@ -94,28 +95,37 @@ private fun Modifier.perforated(face: Color, rim: Color) = drawWithCache {
     }
 }
 
-/** Unused stock. A small engraved sunrise and two low banks above a silent margin. */
+/** 当天默认邮票：日期决定，同一天恒定一枚，可在选择器里更换。 */
+internal fun defaultStampIndex(day: LocalDate): Int =
+    Math.floorMod(day.toEpochDay() * 5L + day.monthValue, 48L).toInt()
+
+/** 空邮票：灰绿细线内框、月亮星点与低丘，安静精致不抢正文。 */
 private fun Modifier.postmark(ink: Color) = drawWithCache {
     val w = size.width
     val h = size.height
-    val etching = Path().apply {
-        moveTo(.1f*w,.59f*h)
-        cubicTo(.4f*w,.55f*h, .52f*w,.35f*h, .9f*w,.36f*h)
-        moveTo(.39f*w,.51f*h)
-        cubicTo(.6f*w,.55f*h, .71f*w,.64f*h, .9f*w,.65f*h)
-        moveTo(.1f*w,.67f*h)
-        cubicTo(.4f*w,.67f*h, .47f*w,.56f*h, .64f*w,.57f*h)
-        moveTo(.63f*w,.26f*h)
-        quadraticTo(.69f*w,.26f*h,.72f*w,.29f*h)
-        quadraticTo(.74f*w,.25f*h,.8f*w,.24f*h)
+    val pen = Stroke(width = .5.dp.toPx(), cap = StrokeCap.Round)
+    val hills = Path().apply {
+        moveTo(.16f * w, .68f * h)
+        cubicTo(.36f * w, .52f * h, .48f * w, .60f * h, .64f * w, .55f * h)
+        cubicTo(.74f * w, .52f * h, .80f * w, .58f * h, .84f * w, .60f * h)
+        moveTo(.16f * w, .74f * h)
+        cubicTo(.40f * w, .66f * h, .60f * w, .72f * h, .84f * w, .68f * h)
     }
-    val pen = Stroke(width = .77.dp.toPx(), cap = StrokeCap.Round)
+    val stars = listOf(Offset(.30f * w, .24f * h), Offset(.44f * w, .34f * h), Offset(.78f * w, .46f * h))
     onDrawBehind {
-        drawRect(ink.copy(alpha = ink.alpha*.72f), Offset(w*.10f, h*.088f),
-            androidx.compose.ui.geometry.Size(.8f*w, .68f*h), style = pen)
-        drawCircle(ink, .095f*w, Offset(.34f*w,.32f*h), style = pen)
-        drawPath(etching, ink, style = pen)
-        drawLine(ink,Offset(w*.35f,h*.866f),Offset(w*.65f,h*.866f), .95.dp.toPx(),StrokeCap.Round)
+        // 内框
+        drawRect(
+            ink, topLeft = Offset(.12f * w, .10f * h),
+            size = androidx.compose.ui.geometry.Size(.76f * w, .72f * h),
+            style = pen
+        )
+        // 月亮
+        drawCircle(ink, .075f * w, Offset(.66f * w, .30f * h), style = pen)
+        // 星点
+        stars.forEach { star ->
+            drawCircle(ink, .012f * w, star)
+        }
+        drawPath(hills, ink, style = pen)
     }
 }
 
@@ -123,43 +133,33 @@ private fun Modifier.postmark(ink: Color) = drawWithCache {
 internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < .35f
-    val date = day.toEpochDay()
     val shape = modifier.aspectRatio(.8f)
-    val override = stampOverride(day)
-    if (override in plates.indices) {
-        Box(shape.perforated(if (dark) Color(0xFFD5DDE0) else Color.White,
-            if (dark) Color(0x66FFFAEA) else Color(0x248195A1)).padding(3.1.dp)) {
-            Image(painterResource(plates[override]), null, Modifier.fillMaxSize(),
+    val override = stampOverride(store, day)
+    val paper = if (dark) Color(0xFFD5DDE0) else Color.White
+    val rim = if (dark) Color(0x66FFFAEA) else Color(0x248195A1)
+    // 有日记的天默认一枚精致邮票（可换）；照片只在正文网格，
+    // 永不冒充邮票。无日记且未选邮票才是空邮票。
+    val plate = when {
+        override in plates.indices -> override
+        entries.isNotEmpty() -> defaultStampIndex(day)
+        else -> -1
+    }
+    if (plate in plates.indices) {
+        Box(shape.perforated(paper, rim).padding(3.1.dp)) {
+            Image(painterResource(plates[plate]), null, Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop)
         }
         return
     }
-    if (entries.isEmpty()) {
-        val paper = if (dark) Color(0xBE23292E) else Color(0xCCFFFFFF)
-        val quiet = if (dark) Color(0x475E798D) else Color(0x5F91A3B6)
-        Spacer(shape.perforated(paper, quiet.copy(alpha = .17f))
-            .postmark(quiet))
-        return
-    }
-    val photo = entries.firstNotNullOfOrNull { it.photos.firstOrNull() }
-    var failure by remember(photo) { mutableStateOf(0) }
-    val rim = if (dark) Color(0x66FFFAEA) else Color(0x248195A1)
-    val paper = if (dark) Color(0xFFD5DDE0) else Color.White
-    Box(shape.perforated(paper, rim).padding(3.1.dp)) {
-        if (photo != null && failure < 2) {
-            AsyncImage(
-                localPhotoRequest(if (failure == 0) store.thumb(photo) else store.file(photo), 160), null, Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop, onError = { failure++ }
-            )
-        } else {
-            val index = Math.floorMod(date * 5L + day.monthValue, plates.size.toLong()).toInt()
-            Image(painterResource(plates[index]), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        }
-    }
+    val emptyPaper = if (dark) colors.surfaceVariant else Color(0xFFFCFDFB)
+    val ink = if (dark) Color(0xFFB7C8BE).copy(alpha = .5f)
+        else Color(0xFF88A296).copy(alpha = .55f)
+    Spacer(shape.perforated(emptyPaper, rim).postmark(ink))
 }
 
-/** User-chosen day marks. Stored outside the journal database (no migration),
- * but carried in backups as Snapshot.stamps and merged fill-missing only. */
+/** User-chosen day marks. Stored in the journal database (stamps table,
+ * same transaction as sync changes), carried in backups as Snapshot.stamps
+ * and merged fill-missing only. */
 internal val plateNames = listOf(
     "学习" to "STUDY", "考试" to "EXAM", "健身" to "FITNESS", "游戏" to "GAMING",
     "阅读" to "READING", "编程" to "CODING", "做饭" to "COOKING", "咖啡" to "COFFEE",
@@ -175,111 +175,25 @@ internal val plateNames = listOf(
     "灵感" to "IDEA", "爱" to "LOVE", "糟糕日" to "BAD DAY", "期待" to "HOPE"
 )
 
-/** Stable stamp IDs: persisted in preferences and backups, never reorder or reuse.
- * Display order may change; these strings are the identity. */
-internal val stampIds = listOf(
-    "study", "exam", "fitness", "gaming", "reading", "coding",
-    "cooking", "coffee", "shopping", "movie", "music", "sleep",
-    "running", "cycling", "cat", "dog", "plants", "birthday",
-    "dinner", "tea", "hotpot", "overtime", "diary", "travel",
-    "sunny", "rain", "snow", "cloudy", "sakura", "autumn",
-    "beach", "mountain", "sunset", "stars", "rainbow", "camp",
-    "happy", "calm", "tired", "sad", "excited", "focus",
-    "relax", "lucky", "idea", "love", "bad-day", "hope"
-)
-internal val stampIdPattern = Regex("[a-z0-9][a-z0-9-]{0,63}")
-
-/** Legacy index -> stable ID. 0..47 keep their current plate; 48..59 were the
- * retired 60-plate city stamps (Beijing..London, Mt. Fuji) and map to the
- * closest surviving plate instead of being silently dropped. */
-internal fun legacyStampId(index: Int): String? = when (index) {
-    in stampIds.indices -> stampIds[index]
-    in 48..58 -> "travel"
-    59 -> "mountain"
-    else -> null
-}
-internal fun stampIndex(id: String): Int = stampIds.indexOf(id)
-
-private val stampVersion = mutableStateOf(0)
-
-
-private fun stampPrefs(context: Context) =
-    context.getSharedPreferences("day-stamps", Context.MODE_PRIVATE)
-
-private fun stampDate(key: String): LocalDate? =
-    runCatching { LocalDate.parse(key) }.getOrNull()?.takeIf { it.toString() == key }
-
-/** A stored mark as display index, or -1 when absent/unknown/corrupt.
- * Legacy Int values are migrated in place to stable IDs; unknown future IDs
- * are left untouched (data preserved, just not displayable by this version). */
-internal fun readStamp(context: Context, day: LocalDate): Int = runCatching {
-    when (val value = stampPrefs(context).all[day.toString()]) {
-        is String -> stampIndex(value)
-        is Int -> legacyStampId(value)?.also { id ->
-            stampPrefs(context).edit().putString(day.toString(), id).commit()
-        }?.let { stampIndex(it) } ?: -1
-        else -> -1
-    }
-}.getOrDefault(-1)
-
-/** All marks keyed by ISO date with stable IDs, sorted by date. Legacy Int
- * values are migrated; unknown-but-well-formed IDs are preserved. */
-internal fun stampMarks(context: Context): Map<String, String> = runCatching {
-    val prefs = stampPrefs(context)
-    val editor = prefs.edit()
-    var migrated = false
-    val marks = prefs.all.entries.mapNotNull { (key, value) ->
-        if (stampDate(key) == null) return@mapNotNull null
-        when (value) {
-            is String -> if (stampIdPattern.matches(value)) key to value else null
-            is Int -> legacyStampId(value)?.also {
-                editor.putString(key, it); migrated = true
-            }?.let { key to it }
-            else -> null
-        }
-    }.toMap().toSortedMap()
-    if (migrated) editor.commit()
-    marks
-}.getOrDefault(emptyMap())
-
-/** Fill in only marks missing locally (local always wins). Returns added count. */
-internal fun applyStampMarks(context: Context, marks: Map<String, String>): Int {
-    val existing = stampMarks(context)
-    val additions = marks.filter { (key, id) ->
-        key !in existing && stampDate(key) != null && stampIdPattern.matches(id)
-    }
-    if (additions.isEmpty()) return 0
-    val editor = stampPrefs(context).edit()
-    additions.forEach { (key, id) -> editor.putString(key, id) }
-    check(editor.commit()) { "Could not save stamp marks" }
-    stampVersion.value++
-    return additions.size
-}
-
-/** Persist one day's mark by stable ID (clear when out of range). */
-private fun commitStamp(context: Context, day: LocalDate, value: Int): Boolean {
-    val editor = stampPrefs(context).edit()
-    if (value in stampIds.indices) editor.putString(day.toString(), stampIds[value])
-    else editor.remove(day.toString())
-    if (!editor.commit()) return false
-    stampVersion.value++
-    return true
-}
-
+/**
+ * 邮票标记存于事务存储（Store stamps 表，与同步变更同事务），界面经
+ * [Store.stampsFlow] 同步读取。未知未来 ID 保留数据、本版不展示。
+ */
 @Composable
-internal fun stampOverride(day: LocalDate): Int {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    return remember(day, stampVersion.value) { readStamp(context, day) }
+internal fun stampOverride(store: Store, day: LocalDate): Int {
+    val marks by store.stampsFlow.collectAsState()
+    return marks[day.toString()]?.let { stampIndex(it) } ?: -1
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+internal fun StampPicker(day: LocalDate, store: Store, dismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
     // Transient selection: taps, clear and the detail dialog only change
     // [chosen]. Nothing is written until Save commits; closing, Back or
     // tapping outside discards the pending choice.
-    val initial = remember(day) { readStamp(context, day) }
+    val initialId = remember(day) { store.stampMarks()[day.toString()] }
+    val initial = initialId?.let { stampIndex(it) } ?: defaultStampIndex(day)
     var chosen by rememberSaveable(day) { mutableStateOf(initial) }
     var category by rememberSaveable(day) {
         mutableStateOf(if (initial in plates.indices) initial / 12 + 1 else 0)
@@ -395,11 +309,22 @@ internal fun StampPicker(day: LocalDate, dismiss: () -> Unit) {
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween) {
                     androidx.compose.material3.TextButton(
-                        onClick = { chosen = -1 }, enabled = chosen >= 0) {
-                        androidx.compose.material3.Text(tr("清除", "清除", "Clear"))
+                        onClick = { chosen = defaultStampIndex(day) },
+                        enabled = chosen != defaultStampIndex(day)) {
+                        androidx.compose.material3.Text(tr("恢复默认", "恢復預設", "Default"))
                     }
                     androidx.compose.material3.Button(onClick = {
-                        if (commitStamp(context, day, chosen)) dismiss()
+                        // 保存才落盘（事务表 + 同步变更同事务）；失败留在
+                        // 选择器内可重试。未知未来 ID 未做选择时不清除。
+                        val target = when {
+                            chosen == defaultStampIndex(day) -> null
+                            chosen in stampIds.indices -> stampIds[chosen]
+                            else -> initialId
+                        }
+                        scope.launch {
+                            runCatching { store.setStamp(day, target) }
+                                .onSuccess { dismiss() }
+                        }
                     }) {
                         androidx.compose.material3.Text(tr("保存", "儲存", "Save"))
                     }
