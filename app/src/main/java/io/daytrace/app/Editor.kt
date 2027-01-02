@@ -174,7 +174,7 @@ fun Editor(
 
     // IME composition updates belong to WritingField. A changing syllable should
     // not invalidate the photo tray, date picker and every tool in the sheet.
-    val entry by remember(session) { derivedStateOf { session.entry.copy(text = "") } }
+    val entry = session.metadata
     val canUndo by remember(session) { derivedStateOf { session.canUndo } }
     val canRedo by remember(session) { derivedStateOf { session.canRedo } }
     val canSave by remember(session) { derivedStateOf { session.canSave } }
@@ -414,8 +414,14 @@ fun Editor(
                                         }
                                     }
                                 }
-                                EditorTool(Tool.Tag, tr("标签、心情和天气", "標籤、心情和天氣", "Tags, mood and weather")) {
-                                    options = true
+                                if (short) {
+                                    TextButton(onClick = { options = true }) {
+                                        Text(tr("# 标签", "# 標籤", "# Tags"), maxLines = 1)
+                                    }
+                                } else {
+                                    EditorTool(Tool.Tag, tr("标签、心情和天气", "標籤、心情和天氣", "Tags, mood and weather")) {
+                                        options = true
+                                    }
                                 }
                                 VerticalDivider(
                                     Modifier.height(17.dp).padding(horizontal = 4.dp),

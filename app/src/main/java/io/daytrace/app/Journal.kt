@@ -83,10 +83,17 @@ fun Journal(
     val floor = YearMonth.from(today)
     // 日历默认从当前月起、向上划不到过去；点顶栏年月选到范围外
     // （如去年）时起点挪到那一年年初，过去年份可选可看。
-    var calendarStartText by rememberSaveable { mutableStateOf(floor.toString()) }
+    var calendarStartText by rememberSaveable(floor) { mutableStateOf(floor.toString()) }
     val calendarStart = remember(calendarStartText) { YearMonth.parse(calendarStartText) }
     val months = remember(calendarStart) { CalendarMonths(calendarStart) }
     val calendar = key(calendarStart) { rememberLazyListState() }
+    var restoreRow by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    LaunchedEffect(calendar) {
+        restoreRow?.let { (row, offset) ->
+            calendar.scrollToItem(row, offset)
+            restoreRow = null
+        }
+    }
     // A new search starts at the top. Keep the text field outside the result
     // list's composition so changing a filter never replaces the IME target.
     val subpage = if (page == Section.Search) {
@@ -116,8 +123,8 @@ fun Journal(
         when {
             detail != null -> detailId = null
             dayOpen -> {
-                dayOpen = false
                 if (dayFromProfile) { dayFromProfile = false; onProfile() }
+                dayOpen = false
             }
             else -> page = returnTo
         }
@@ -219,11 +226,11 @@ fun Journal(
     // 再滑完最后一段，既看得见滑动、又不慢慢爬几百行。
     suspend fun returnTo(state: LazyListState, target: Int) {
         val distance = target - state.firstVisibleItemIndex
-        if (!pendingAnimate || kotlin.math.abs(distance) <= 1) {
+        if (!pendingAnimate) {
             state.scrollToItem(target); return
         }
-        if (kotlin.math.abs(distance) > 24) {
-            state.scrollToItem(target - if (distance > 0) 18 else -18)
+        if (kotlin.math.abs(distance) > 12) {
+            state.scrollToItem(target - if (distance > 0) 8 else -8)
         }
         state.animateScrollToItem(target)
     }
@@ -237,15 +244,16 @@ fun Journal(
             if (!months.contains(month)) {
                 // 选了过去/远未来年份：先把日历起点挪到那一年年初，
                 // 重组后本 effect 以新起点再跑，pendingMonth 不清。
-                calendarStartText = calendarStartFor(month).toString()
+                calendarStartText = (if (month == floor) floor else calendarStartFor(month)).toString()
                 return@LaunchedEffect
             }
             returnTo(calendar, months.index(month))
+            if (month == floor && calendarStart != floor) calendarStartText = floor.toString()
         }
         pendingMonth = null
         pendingAnimate = false
     }
-    val visibleMonth by remember(page, home, calendar, rows, selected, today, dayOpen) {
+    val visibleMonth by remember(page, home, calendar, months, rows, selected, today, dayOpen) {
         derivedStateOf {
             if (dayOpen) YearMonth.from(selected)
             else if (page == Section.Calendar) months.monthAt(calendar.firstVisibleItemIndex)
@@ -254,6 +262,17 @@ fun Journal(
                 is JournalRow.Record -> row.day
                 null -> today
             })
+        }
+    }
+    // 从年份选择进入历史后，一旦滚回本月，恢复正常下限。
+    LaunchedEffect(calendar, page, pendingMonth, floor) {
+        if (page == Section.Calendar && pendingMonth == null && calendarStart < floor && months.contains(floor)) {
+            snapshotFlow { calendar.isScrollInProgress to calendar.firstVisibleItemIndex }.collect { (moving, row) ->
+                if (!moving && row >= months.index(floor)) {
+                    restoreRow = (row - months.index(floor)) to calendar.firstVisibleItemScrollOffset
+                    calendarStartText = floor.toString()
+                }
+            }
         }
     }
     fun jump(month: YearMonth) {
@@ -348,7 +367,10 @@ fun Journal(
             if (main && !dayOpen) JournalNav(page == Section.Calendar) { tab ->
                 when {
                     page == tab && tab == Section.Calendar -> {
-                        pendingAnimate = true; pendingMonth = today
+                        selected = today
+                        marked = today
+                        pendingAnimate = true
+                        pendingMonth = today
                     }
                     page == tab -> scope.launch {
                         if (state.firstVisibleItemIndex > 24) state.scrollToItem(18)

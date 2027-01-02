@@ -256,8 +256,13 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     // 清除缓存：占用统计 + 二次确认（原图/缩略图分开）。
     var cacheStats by remember { mutableStateOf<PhotoCacheStats?>(null) }
     var clearConfirm by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(revision, job.busy) {
-        if (!job.busy) cacheStats = runCatching { store.photoCacheStats() }.getOrNull()
+    val storageRevision by store.revision.collectAsState()
+    val cacheScope = rememberCoroutineScope()
+    LaunchedEffect(revision, job.busy, storageRevision) {
+        if (!job.busy) try {
+            cacheStats = store.photoCacheStats()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { fail(e) }
     }
     var format by rememberSaveable { mutableStateOf("zip") }
     val saved = tr("导出完成","匯出完成","Export complete")
@@ -393,10 +398,13 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             mark = PreferenceMark.Photo,
                             enabled = !job.busy
                         ) {
-                            if (stats != null && stats.clearableOriginalCount > 0) {
-                                clearConfirm = "original"
-                            } else {
-                                job.result = noOriginalText
+                            cacheScope.launch {
+                                try {
+                                    val current = store.photoCacheStats()
+                                    cacheStats = current
+                                    if (current.clearableOriginalCount > 0) clearConfirm = "original"
+                                    else job.result = noOriginalText
+                                } catch (e: Exception) { fail(e) }
                             }
                         }
                         Setting(
@@ -407,10 +415,13 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             divider = false,
                             enabled = !job.busy
                         ) {
-                            if (stats != null && stats.thumbBytes > 0) {
-                                clearConfirm = "thumb"
-                            } else {
-                                job.result = noThumbText
+                            cacheScope.launch {
+                                try {
+                                    val current = store.photoCacheStats()
+                                    cacheStats = current
+                                    if (current.thumbBytes > 0) clearConfirm = "thumb"
+                                    else job.result = noThumbText
+                                } catch (e: Exception) { fail(e) }
                             }
                         }
                     }
