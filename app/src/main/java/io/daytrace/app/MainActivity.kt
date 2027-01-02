@@ -42,7 +42,9 @@ class MainActivity : FragmentActivity() {
     private val guard by lazy { Guard(this) }
 
     private fun secure() {
-        val hide = guard.hide
+        // 未启用隐私锁时不隐藏最近任务截图，否则旧系统整窗
+        // FLAG_SECURE，用户正常截图也截不到内容。
+        val hide = guard.enabled && guard.hide
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!hide)
         if (guard.secure || (hide && Build.VERSION.SDK_INT < 33) || session.locked)
             window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
