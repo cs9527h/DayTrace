@@ -4,11 +4,21 @@ set -euo pipefail
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
 docker build -t daytrace:pair server
 sudo chmod 666 /dev/kvm
+# SDK command-line tools and the emulator can have different defaults for
+# the user directory. Give both the same isolated AVD registry and data paths.
+export ANDROID_AVD_HOME="$RUNNER_TEMP/daytrace-avds"
+mkdir -p "$ANDROID_AVD_HOME"
 adb start-server
 for api in 26 36; do
   image="system-images;android-$api;google_apis;x86_64"
   sdkmanager "$image" >/dev/null
-  echo no | avdmanager create avd --force --name "pair$api" --package "$image" --device pixel >/dev/null
+  avd="$ANDROID_AVD_HOME/pair$api.avd"
+  echo no | avdmanager create avd --force --name "pair$api" --path "$avd" --package "$image" --device pixel
+  test -s "$avd/config.ini"
+  if [[ ! -s "$ANDROID_AVD_HOME/pair$api.ini" ]]; then
+    printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n' "$avd" "$api" > "$ANDROID_AVD_HOME/pair$api.ini"
+  fi
+  "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx "pair$api"
   port=5554
   if [[ $api = 36 ]]; then port=5556; fi
   log="$RUNNER_TEMP/avd$api.log"

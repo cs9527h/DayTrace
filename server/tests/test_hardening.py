@@ -374,6 +374,19 @@ class TestConcurrencyAndSlowClients(ServerTestBase):
                         "body_timeout_seconds": 3}
 
     def test_concurrency_cap_503(self):
+        # A completed setup response can arrive before the server thread frees
+        # its slot. In that case the second slow client itself receives 503.
+        def wait_for_clients(expected):
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                with self.httpd._per_ip_lock:
+                    active = self.httpd._per_ip.get("127.0.0.1", 0)
+                if active == expected:
+                    return
+                time.sleep(0.01)
+            self.fail(f"Expected {expected} active clients, found {active}")
+
+        wait_for_clients(0)
         sockets = []
         try:
             for _ in range(2):
@@ -381,7 +394,7 @@ class TestConcurrencyAndSlowClients(ServerTestBase):
                                                 timeout=5)
                 sock.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\n")
                 sockets.append(sock)
-            time.sleep(0.3)
+            wait_for_clients(2)
             status, _, _, _ = self.client.request("GET", "/healthz")
             self.assertEqual(503, status)
         finally:
