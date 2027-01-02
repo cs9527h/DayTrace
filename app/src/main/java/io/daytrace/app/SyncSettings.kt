@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
@@ -35,6 +36,7 @@ import io.daytrace.app.sync.ServerSyncAdapter
 import io.daytrace.app.sync.StampPayload
 import io.daytrace.app.sync.SyncConflict
 import io.daytrace.app.sync.SyncCrypto
+import io.daytrace.app.sync.SyncState
 import io.daytrace.app.sync.SyncEngine
 import io.daytrace.app.sync.SyncException
 import io.daytrace.app.sync.SyncIndexCodec
@@ -79,7 +81,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     val formState = remember {
         ChannelFormState(SyncChannelParams.fromConfig(config))
     }
-    var testMessage by remember { mutableStateOf<String?>(null) }
     var joinOpen by rememberSaveable { mutableStateOf(false) }
     var joinSpaceId by rememberSaveable { mutableStateOf("") }
     // 恢复密钥只存内存，不进 rememberSaveable，避免落入界面状态保存。
@@ -169,7 +170,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = "无法打开浏览器登录 OneDrive：" + (e.message ?: "请重试")
+                message = "无法打开微软登录页，请检查浏览器后重试。"
             }
         }
     }
@@ -203,6 +204,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         credentials: Map<String, String>,
         treeUri: String?
     ) {
+        config.lastSyncAt = 0L
         config.channelId = targetChannel.id
         config.putChannelParams(params.toMap())
         config.spaceId = spaceId
@@ -344,18 +346,13 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 context, target, params, credentials, null, null
             )
             val caps = SyncChannels.probe(target, adapter)
-            withContext(Dispatchers.Main) {
-                testMessage = "测试连接：" + SyncChannels.describe(caps)
-            }
             SyncChannels.requireWritable(caps)
             val keys = SyncSpaceKeys(context)
             val spaceId: String
-            var recovery: String? = null
             if (create) {
                 requireEmptyRemote(adapter)
                 val created = keys.createSpace()
                 spaceId = created.first
-                recovery = created.second
             } else {
                 spaceId = verifyJoinRemote(adapter, joinSpaceId.trim(), joinRecovery)
                 keys.joinWithRecoveryKey(spaceId, joinRecovery)
@@ -379,7 +376,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 formState.clearSecrets()
                 joinRecovery = ""
             }
-            if (create) "同步已开启。" else "已加入同步。"
+            "网盘已连接。请点「立即同步」完成首次同步。"
         }
     }
 
@@ -502,14 +499,10 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         spaceId, null
                     )
                     val caps = SyncChannels.probe(target, adapter)
-                    "测试连接：" + SyncChannels.describe(caps) +
-                        if (caps.supportsMultiDeviceWrite()) ""
-                        else "。能力不足：${SyncChannels.describeMissing(caps)}，" +
-                            "禁止写入。"
+                    SyncChannels.describe(caps)
                 }
             }
-            withContext(Dispatchers.Main) { testMessage = result }
-            null
+            result
         }
     }
 
@@ -545,6 +538,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 spaceId, config.treeUri
             )
             val caps = SyncChannels.probe(currentChannel, adapter)
+            SyncChannels.requireWritable(caps)
             val existingMeta = adapter.get(SyncEngine.META_KEY)
             if (existingMeta != null) {
                 val meta = SyncIndexCodec.decodeMeta(
@@ -571,9 +565,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             }
             withContext(Dispatchers.Main) {
                 formState.clearSecrets()
-                testMessage = "已保存。测试连接：" + SyncChannels.describe(caps)
             }
-            "渠道配置已保存，同步前会再次探测。"
+            "网盘设置已保存。同步前会再次检查读写权限。"
         }
     }
 
@@ -653,15 +646,15 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             ).widthIn(max = 640.dp).fillMaxSize()
         ) {
             PreferencesHeader(tr("网盘同步", "網盤同步", "Cloud sync")) {
-                if (!busy) close()
+                if (!busy) { if (!joined && wizardStep > 0) wizardStep-- else close() }
             }
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                Modifier.fillMaxWidth().weight(1f).clipToBounds().verticalScroll(key(joined, wizardStep) { rememberScrollState() })
                     .padding(bottom = 40.dp)
             ) {
                 Text(
                     tr(
-                        "日记先加密再上传，网盘里只有密文。同步仍在测试，加密未经独立安全审查。",
+                        "日记在本机加密后再上传。同步仍在测试，加密尚未通过独立安全审查。",
                         "日記先加密再上傳，網盤裡只有密文。同步仍在測試，加密未經獨立安全審查。",
                         "Entries are encrypted before upload; only ciphertext reaches your cloud. Sync is still in testing and encryption is not independently reviewed."
                     ),
@@ -704,7 +697,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             enabled = false
                         ) {}
                         SyncRow(
-                            tr("还没同步的", "還沒同步的", "Waiting to sync"),
+                            tr("待同步记录", "還沒同步的", "Waiting to sync"),
                             (status?.pendingCount ?: 0).toString(),
                             enabled = false
                         ) {}
@@ -733,10 +726,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 val report = SyncRunner.runOnce(context)
                                 when {
                                     report == null -> "同步未开启"
-                                    report.succeeded ->
-                                        "同步完成：推送 ${report.pushed}，拉取 ${report.pulled}" +
-                                            if (report.conflicts > 0) "，新冲突 ${report.conflicts}" else ""
-                                    else -> "同步未完成：${report.errors.firstOrNull() ?: "请重试"}"
+                                    !report.succeeded -> "同步未完成，请检查网络和网盘后重试。"
+                                    report.state == SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
+                                    else -> "同步完成，上传 ${report.pushed} 条，下载 ${report.pulled} 条。"
                                 }
                             }
                         }
@@ -754,21 +746,10 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 enabled = !busy
                             ) {
                                 selectedChannel = option.id
-                                testMessage = null
                             }
                         }
-                        Text(
-                            tr(
-                                "百度网盘、115 暂不支持。",
-                                "百度網盤、115 暫不支援。",
-                                "Baidu Netdisk and 115 aren't supported yet."
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
                     }
-                    SyncGroup(tr("下一步", "下一步", "Next")) {
+                    SyncGroup("") {
                         SyncRow(
                             tr("下一步", "下一步", "Next"),
                             channelName(channel),
@@ -790,26 +771,16 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             SyncRow(
                                 tr("测试连接", "測試連線", "Test connection"),
                                 tr(
-                                    "先确认能不能连上，不保存密码",
+                                    "检查网盘读写权限，不保存密码",
                                     "先確認能不能連上，不儲存密碼",
                                     "Checks the connection first; saves nothing"
                                 ),
                                 enabled = !busy
                             ) { testConnection(channel) }
                         }
-                        testMessage?.let { text ->
-                            Text(
-                                text,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.padding(
-                                    horizontal = 14.dp, vertical = 8.dp
-                                )
-                            )
-                        }
                         val missing = channelLoginMissing(channel, formState)
                         if (missing.isNotEmpty()) {
-                            var missingText = tr("还差：", "還差：", "Still needed: ")
+                            var missingText = tr("请填写 ", "請填寫 ", "Still needed: ")
                             for ((index, key) in missing.withIndex()) {
                                 if (index > 0) missingText += "、"
                                 missingText += loginMissingLabel(key)
@@ -824,7 +795,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             )
                         }
                     }
-                    SyncGroup(tr("下一步", "下一步", "Next")) {
+                    SyncGroup("") {
                         SyncRow(
                             tr("上一步", "上一步", "Back"),
                             null,
@@ -1110,16 +1081,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                     ),
                                     enabled = !busy
                                 ) { saveEditedChannel() }
-                                testMessage?.let { text ->
-                                    Text(
-                                        text,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant,
-                                        modifier = Modifier.padding(
-                                            horizontal = 14.dp, vertical = 8.dp
-                                        )
-                                    )
-                                }
                             }
                         }
                     }
@@ -1668,7 +1629,7 @@ private fun WizardSteps(step: Int) {
 private fun loginMissingLabel(key: String): String = when (key) {
     "serverUrl" -> tr("服务地址", "服務地址", "server URL")
     "davUrl" -> tr("WebDAV 地址", "WebDAV 地址", "WebDAV URL")
-    "endpoint" -> tr("端点", "端點", "endpoint")
+    "endpoint" -> tr("服务地址", "服務地址", "endpoint")
     "region" -> tr("区域", "區域", "region")
     "bucket" -> tr("存储桶", "儲存桶", "bucket")
     "accessKeyId" -> tr("访问密钥 ID", "存取金鑰 ID", "access key ID")
@@ -1727,7 +1688,7 @@ private fun ChannelChoiceRow(
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 53.dp)
+        Modifier.fillMaxWidth().heightIn(min = JournalStyle.rowHeight)
             .clickable(enabled = enabled) { action() }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1780,9 +1741,9 @@ private fun JoinFields(
 @Composable
 private fun SyncGroup(name: String, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Text(
+    if (name.isEmpty()) Spacer(Modifier.height(12.dp)) else Text(
         name,
-        Modifier.padding(start = 21.dp, end = 21.dp, top = 19.dp, bottom = 8.dp)
+        Modifier.padding(JournalStyle.groupInsets)
             .semantics { heading() },
         color = colors.onSurfaceVariant,
         style = MaterialTheme.typography.titleSmall
@@ -1806,7 +1767,7 @@ private fun SyncRow(
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 53.dp)
+        Modifier.fillMaxWidth().heightIn(min = JournalStyle.rowHeight)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

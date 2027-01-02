@@ -9,15 +9,10 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,7 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -57,7 +52,7 @@ import java.time.format.TextStyle
 fun Journal(
     entries: List<Entry>, store: Store, startCalendar: Boolean, hasDraft: Boolean,
     onNew: (Long) -> Unit, onEdit: (Entry) -> Unit, onProfile: () -> Unit,
-    onView: (List<String>, Int) -> Unit, onError: (Throwable) -> Unit
+    onView: (List<String>, Int) -> Unit, onError: (Throwable) -> Unit, visible: Boolean = true
 ) {
     val context = LocalContext.current
     var zone by remember { mutableStateOf(ZoneId.systemDefault()) }
@@ -84,7 +79,9 @@ fun Journal(
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
     val home = rememberLazyListState()
-    val calendar = rememberLazyListState()
+    val floor = YearMonth.from(today)
+    val months = remember(floor) { CalendarMonths(floor) }
+    val calendar = key(floor) { rememberLazyListState() }
     // A new search starts at the top. Keep the text field outside the result
     // list's composition so changing a filter never replaces the IME target.
     val subpage = if (page == Section.Search) {
@@ -114,7 +111,7 @@ fun Journal(
         }
     }
     fun openDay(day: LocalDate) { selected = day; marked = day; dayOpen = true }
-    BackHandler(!main || dayOpen || detail != null) { back() }
+    BackHandler(visible && (!main || dayOpen || detail != null)) { back() }
     LaunchedEffect(page) { if (page != Section.Search) searchFocusRequested = false }
 
     val moved = tr("已移入回收站", "已移至回收筒", "Moved to trash")
@@ -190,6 +187,8 @@ fun Journal(
     val emptySearch = page == Section.Search && search.isBlank() && tag.isBlank() && from == null && to == null
     val days = index?.days.orEmpty()
     val rows = index?.rows.orEmpty()
+    // Leave the index alive to locate a newly saved entry, but dispose all page content.
+    if (!visible) return
     // Wait for the new tab to own its scroll state before changing position.
     LaunchedEffect(page, pendingMonth, index != null) {
         val target = pendingMonth ?: return@LaunchedEffect
@@ -197,14 +196,14 @@ fun Journal(
         if (page == Section.Home) {
             timelineMonthTarget(rows, home.firstVisibleItemIndex, target)?.let { home.scrollToItem(it) }
         } else if (page == Section.Calendar) {
-            calendar.scrollToItem(calendarScrollIndex(YearMonth.from(target)))
+            calendar.scrollToItem(months.index(YearMonth.from(target)))
         }
         pendingMonth = null
     }
     val visibleMonth by remember(page, home, calendar, rows, selected, today, dayOpen) {
         derivedStateOf {
             if (dayOpen) YearMonth.from(selected)
-            else if (page == Section.Calendar) calendarMonthAtItem(calendar.firstVisibleItemIndex)
+            else if (page == Section.Calendar) months.monthAt(calendar.firstVisibleItemIndex)
             else YearMonth.from(when (val row = rows.getOrNull((home.firstVisibleItemIndex - 1).coerceAtLeast(0))) {
                 is JournalRow.Heading -> row.day
                 is JournalRow.Record -> row.day
@@ -226,11 +225,11 @@ fun Journal(
         }
         pendingMonth = selected
     }
-    if (picking) MonthSheet(visibleMonth, { picking = false }, ::jump)
-    val reducedMotion = rememberReducedMotion()
+    if (picking) MonthSheet(visibleMonth, { picking = false }, ::jump,
+        months.takeIf { page == Section.Calendar && !dayOpen })
     val motion = Modifier.pageMotion(Place(page, selected.takeIf { dayOpen }, detail != null))
     if (detail != null) {
-        Box(Modifier.fillMaxSize().then(motion)) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).clipToBounds().then(motion)) {
             DetailPage(detail, store, { back() }, { onEdit(detail) },
                 { runAction { withContext(NonCancellable) { store.favorite(detail.id, !detail.favorite) } } },
                 { detailId = null; move(setOf(detail.id), true) }, onView, { share(detail) })
@@ -244,18 +243,16 @@ fun Journal(
         Section.Review -> tr("回顾", "回顧", "Memories")
         Section.Trash -> tr("回收站", "回收筒", "Trash")
     }
-    // The list behind an editor stays at full height. Only its foreground window follows the keyboard.
+    // Only the search field and results follow the keyboard.
     val stableInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val journalInsets = if (page == Section.Search) WindowInsets.safeDrawing else stableInsets
-    val stackedTitle = LocalConfiguration.current.screenHeightDp >= 646 && LocalDensity.current.fontScale < 1.65f
-    val toolbarSpace = remember { mutableIntStateOf(Int.MAX_VALUE) }
     val paper = MaterialTheme.colorScheme
-    val homeBackdrop = paper.surface
+    val homeBackdrop = if (main && !dayOpen) paper.background else paper.surface
     Scaffold(
         contentWindowInsets = journalInsets,
         containerColor = homeBackdrop,
         topBar = {
-            Column(Modifier.fillMaxWidth().windowInsetsPadding(stableInsets.only(
+            Column(Modifier.fillMaxWidth().background(homeBackdrop).windowInsetsPadding(stableInsets.only(
                 WindowInsetsSides.Top + WindowInsetsSides.Horizontal)), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (dayOpen) {
                     Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
@@ -264,16 +261,14 @@ fun Journal(
                         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                             MonthLabel(visibleMonth) { picking = true }
                         }
-Spacer(Modifier.width(48.dp))
+                        Spacer(Modifier.width(48.dp))
                     }
                     Box(Modifier.widthIn(max = 740.dp)) { WeekStrip(selected, today, ::openDay) }
                 } else if (main) {
                     Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f).onSizeChanged { toolbarSpace.intValue = it.width }) {
-                            if (!stackedTitle) {
-                                MonthLabel(visibleMonth) { picking = true }
-                            }
+                        Box(Modifier.weight(1f)) {
+                            MonthMasthead(visibleMonth, state, page == Section.Home) { picking = true }
                         }
                         if (hasDraft) {
                             TextButton(onClick = { add(today) }) { Text(tr("草稿", "草稿", "Draft"), maxLines = 1) }
@@ -293,6 +288,7 @@ Spacer(Modifier.width(48.dp))
                             }
                         }
                     }
+                    if (page == Section.Calendar) Box(Modifier.widthIn(max = 740.dp)) { WeekdayRow() }
                 } else if (page != Section.Search) {
                     Box(Modifier.widthIn(max = 740.dp)) { PreferencesHeader(title) { back() } }
                 }
@@ -300,7 +296,7 @@ Spacer(Modifier.width(48.dp))
         },
         snackbarHost = { SnackbarHost(snack) },
         bottomBar = {
-            if (main && !dayOpen) JournalNav(page == Section.Calendar, hasDraft, { tab ->
+            if (main && !dayOpen) JournalNav(page == Section.Calendar) { tab ->
                 when {
                     page == tab && tab == Section.Calendar -> pendingMonth = today
                     page == tab -> state.requestScrollToItem(0)
@@ -311,22 +307,17 @@ Spacer(Modifier.width(48.dp))
                     else -> pendingMonth = selected
                 }
                 page = tab
-            }) { add(today) }
+            }
         }
-        // No floatingActionButton slot: Scaffold animates that slot's offset
-        // when the bottom bar comes and goes, which dragged the compose
-        // button across the screen on every switch into or out of a day.
-        // The day copy is pinned inside the content below and only fades in.
     ) { padding ->
-        BoxWithConstraints(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        BoxWithConstraints(Modifier.padding(padding).fillMaxSize().clipToBounds(), contentAlignment = Alignment.TopCenter) {
             // Reserve space for six rows. Switching months cannot change the baseline.
-            val available = maxHeight - if (stackedTitle) JournalStyle.monthRow else 0.dp
             val cellWidth = ((maxWidth.coerceAtMost(740.dp) - 26.dp) / 7 - 4.dp).coerceIn(0.dp, 66.dp)
             val label = with(LocalDensity.current) { 17.sp.toDp() }
-            val row = (available - 26.dp - label) / 6
+            val row = maxHeight / 6
             val head = (label + 3.dp).coerceAtLeast(21.dp) + 2.dp
-            val cell = ((row - head - 5.dp) * .8f).coerceIn(cellWidth * .81f, cellWidth)
-            Column(Modifier.widthIn(max = 740.dp).fillMaxWidth().then(motion)) {
+            val cell = ((row - head - 8.dp) * .8f).coerceIn(cellWidth * .81f, cellWidth)
+            Column(Modifier.widthIn(max = 740.dp).fillMaxSize().then(motion).background(homeBackdrop)) {
                 if (page == Section.Search) {
                     SearchBarFields(search, { search = it }, tag, { tag = it }, index?.tags.orEmpty(),
                         from, { from = it }, to, { to = it }, today, ::back,
@@ -340,19 +331,12 @@ Spacer(Modifier.width(48.dp))
                         { detailId = it.id }, { add(selected) },
                         ::toggleFavorite, ::share, { move(setOf(it.id), true) })
                 } else key(state) {
-                    val listSurface = if (page == Section.Home) {
-                        Modifier.fillMaxSize().background(paper.surface)
-                    } else Modifier.fillMaxWidth()
+                    val listSurface = Modifier.fillMaxWidth().weight(1f).clipToBounds().background(homeBackdrop)
                     LazyColumn(listSurface, state,
                         contentPadding = PaddingValues(bottom = if (page == Section.Calendar) 0.dp else 24.dp)) {
-                        // Index zero is the collapsible month. All date offsets retain the same mapping.
-                        if (main) item("month") {
-                            val height = if (stackedTitle) JournalStyle.monthRow else 1.dp
-                            Spacer(Modifier.fillMaxWidth().height(height).background(paper.surface))
-                        }
+                        if (page == Section.Home) item("month") { Spacer(Modifier.height(6.dp)) }
                         if (page == Section.Calendar) {
-                            stickyHeader("weekdays") { WeekdayRow() }
-                            calendarMonths(today, days, store, cell, marked, ::openDay, ::add)
+                            calendarMonths(months, today, days, store, cell, marked, ::openDay, ::add)
                             return@LazyColumn
                         }
                         if (page == Section.Review) item("review") {
@@ -380,67 +364,52 @@ Spacer(Modifier.width(48.dp))
                             EmptyJournal(page, when (page) {
                                     Section.Home -> tr("轻点 ＋，写下第一篇日记", "輕點 ＋，寫下第一篇日記", "Tap + for your first entry")
                                     Section.Calendar -> tr("这一天还没有记录", "這一天還沒有記錄", "No entries for this day")
+                                    Section.Favorites -> tr("收藏的日记会出现在这里", "收藏的日記會出現在這裡", "Your favorites will appear here")
                                     Section.Trash -> tr("回收站是空的", "回收筒是空的", "Trash is empty")
                                     else -> tr("没有找到日记", "沒有找到日記", "No matching entries")
                             }, Modifier.padding(top = 48.dp))
                         }
                         itemsIndexed(rows, key = { _, row -> row.key },
                             contentType = { _, row -> row is JournalRow.Heading }) { rowIndex, row ->
-                          Box(Modifier.animateItem(
-                              fadeInSpec = null,
-                              placementSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
-                              fadeOutSpec = null)) {
-                            Column {
-                            when (row) {
-                                is JournalRow.Heading -> {
-                                    if (page != Section.Home) DayHeading(row.day, today)
-                                    else if (row.newMonth && row !== rows.firstOrNull()) {
-                                        MonthHeading(YearMonth.from(row.day), today.year)
-                                    } else Spacer(Modifier.height(if (row === rows.firstOrNull()) 2.dp else 6.dp))
+                            Column(Modifier.fillMaxWidth().clipToBounds()) {
+                                when (row) {
+                                    is JournalRow.Heading -> {
+                                        if (page != Section.Home) DayHeading(row.day, today)
+                                        else if (row.newMonth && row !== rows.firstOrNull()) {
+                                            MonthHeading(YearMonth.from(row.day), today.year)
+                                        } else Spacer(Modifier.height(if (row === rows.firstOrNull()) 2.dp else 6.dp))
+                                    }
+                                    is JournalRow.Record -> {
+                                        val entry = row.entry
+                                        if (page == Section.Home) {
+                                            val nextRow = rows.getOrNull(rowIndex + 1)
+                                            RailEntry(entry, store, row.day, today,
+                                                if (row.first) days[row.day].orEmpty() else emptyList(), onView,
+                                                { detailId = entry.id }, { openDay(row.day) },
+                                                { toggleFavorite(entry) }, { share(entry) },
+                                                { move(setOf(entry.id), true) },
+                                                cardFirst = row.first,
+                                                cardLast = nextRow !is JournalRow.Record || nextRow.day != row.day)
+                                        } else EntryRow(entry, store, onView, { detailId = entry.id },
+                                            { toggleFavorite(entry) },
+                                            { move(setOf(entry.id), !entry.deleted) }, { purge = listOf(entry.id) },
+                                            { share(entry) })
+                                    }
                                 }
-                                is JournalRow.Record -> {
-                                    val entry = row.entry
-                                    if (page == Section.Home) {
-                                        val nextRow = rows.getOrNull(rowIndex + 1)
-                                        RailEntry(entry, store, row.day, today,
-                                            if (row.first) days[row.day].orEmpty() else emptyList(), onView,
-                                            { detailId = entry.id }, { openDay(row.day) },
-                                            { toggleFavorite(entry) }, { share(entry) },
-                                            { move(setOf(entry.id), true) },
-                                            cardFirst = row.first,
-                                            cardLast = nextRow !is JournalRow.Record || nextRow.day != row.day)
-                                    } else EntryRow(entry, store, onView, { detailId = entry.id },
-                                        { toggleFavorite(entry) },
-                                        { move(setOf(entry.id), !entry.deleted) }, { purge = listOf(entry.id) },
-                                        { share(entry) })
+                                val next = rows.getOrNull(rowIndex + 1)
+                                if (page != Section.Home && row is JournalRow.Record && next is JournalRow.Record && next.day == row.day) {
+                                    HorizontalDivider(Modifier.padding(start = 22.dp, end = 22.dp),
+                                        thickness = JournalStyle.rule,
+                                        color = paper.outlineVariant.copy(alpha = .5f))
                                 }
                             }
-                            val next = rows.getOrNull(rowIndex + 1)
-                            if (page != Section.Home && row is JournalRow.Record && next is JournalRow.Record && next.day == row.day) {
-                                HorizontalDivider(Modifier.padding(start = 22.dp, end = 22.dp),
-                                    thickness = JournalStyle.rule,
-                                    color = paper.outlineVariant.copy(alpha = .5f))
-                            }
-                            }
-                          }
                         }
                     }
                 }
             }
-            // Same resting place the Scaffold FAB used (16dp from the end and
-            // bottom of the padded content), but fixed: it fades in on
-            // arrival and leaves with the day, never sliding to or from the
-            // bottom bar's centre button. A snackbar may cover it briefly
-            // rather than push it around.
-            if (dayOpen) Box(Modifier.align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 16.dp)) {
-                NewEntryButton(hasDraft) { add(selected) }
-            }
         }
     }
-    if (main && !dayOpen && stackedTitle) {
-        MonthMasthead(visibleMonth, state, toolbarSpace, stableInsets) { picking = true }
-    }
+    if (main) EntryActions(dayOpen, hasDraft) { add(if (dayOpen) selected else today) }
     if (purge.isNotEmpty()) {
         PaperDialog(onDismissRequest = { purge = emptyList() },
             title = { Text(tr("永久删除 ${purge.size} 条日记？", "永久刪除 ${purge.size} 篇日記？", "Permanently delete ${purge.size} entries?")) },
@@ -484,7 +453,7 @@ private fun DayList(
     }
     val records = index.days[date].orEmpty()
     key(date) {
-        LazyColumn(Modifier.fillMaxWidth(), state, contentPadding = PaddingValues(bottom = 100.dp)) {
+        LazyColumn(Modifier.fillMaxSize().clipToBounds(), state, contentPadding = PaddingValues(bottom = 100.dp)) {
             item("date") { DayHeader(date, records, store) }
             if (records.isEmpty()) item("blank") {
                 Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
@@ -494,10 +463,7 @@ private fun DayList(
                 }
             }
             items(records, key = { entry -> entry.id }) { entry ->
-                Box(Modifier.animateItem(
-                    fadeInSpec = null,
-                    placementSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
-                    fadeOutSpec = null)) {
+                Box(Modifier.fillMaxWidth().clipToBounds()) {
                     RailEntry(entry, store, date, today, null, onView, { detail(entry) }, {},
                         { favorite(entry) }, { share(entry) }, { delete(entry) })
                 }
@@ -595,12 +561,16 @@ private fun RailEntry(
     var menu by remember(entry.id) { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val optionsLabel = tr("日记操作", "日記操作", "Entry options")
-    // Flat timeline, no card: stamp over day number in a narrow left
-    // column, body starting on the same top line. Later entries that day
-    // put their time in that column instead of leaving it empty.
+    // One paper group per date, including days that span several lazy items.
     val firstOfDay = !day.isNullOrEmpty()
     val topPad = when { dayView -> 10.dp; firstOfDay -> 14.dp; else -> 8.dp }
-    Row(Modifier.fillMaxWidth()) {
+    val group = if (dayView) Modifier else {
+        val top = if (cardFirst) 18.dp else 0.dp
+        val bottom = if (cardLast) 18.dp else 0.dp
+        Modifier.padding(start = JournalStyle.pageInset, end = JournalStyle.pageInset, bottom = if (cardLast) 8.dp else 0.dp)
+            .clip(RoundedCornerShape(top, top, bottom, bottom))
+    }
+    Row(Modifier.fillMaxWidth().then(group).background(colors.surface)) {
         if (dayView || (card && !firstOfDay)) {
             Text(time, modifier = Modifier.width(56.dp).padding(start = 8.dp, top = topPad + 3.dp),
                 color = colors.onSurfaceVariant, style = type.labelSmall, maxLines = 1,
@@ -626,7 +596,7 @@ private fun RailEntry(
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true
                 })
             .padding(start = 4.dp, top = topPad, end = 16.dp,
-                bottom = when { dayView -> 10.dp; cardLast -> 8.dp; else -> 4.dp })) {
+                bottom = when { dayView -> 14.dp; cardLast -> 16.dp; else -> 6.dp })) {
             EntryBody(entry, store, onView, footer = false)
             val showTime = card && firstOfDay
             if (showTime || entry.favorite || entry.tags.isNotBlank() || entry.weather.isNotBlank() || entry.mood.isNotBlank()) {

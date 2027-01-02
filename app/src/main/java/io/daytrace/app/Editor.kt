@@ -41,7 +41,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalDensity
@@ -150,9 +149,9 @@ fun Editor(
             return@LaunchedEffect
         }
         keyboard?.hide()
-        // Closing must never wait on the animation clock: if a frame stall
+        // Bound the exit even if a frame stall
         // (or a test clock) holds the tween, the saved entry would stay
-        // trapped behind the sheet. Bound the fade, then close regardless.
+        // trapped behind the sheet.
         if (reducedMotion) reveal.snapTo(0f)
         else kotlinx.coroutines.withTimeoutOrNull(1_000) {
             reveal.animateTo(0f, tween(Motion.State, easing = Motion.Ease))
@@ -183,9 +182,7 @@ fun Editor(
     val closeLabel = tr("返回并保留草稿", "返回並保留草稿", "Close and keep draft")
     Box(Modifier.fillMaxSize()) {
         Box(
-            Modifier.fillMaxSize().drawBehind {
-                drawRect(colors.scrim, alpha = .40f * reveal.value)
-            }
+            Modifier.fillMaxSize().background(colors.background)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null,
                     onClickLabel = closeLabel, enabled = !session.busy && !preparingCamera
@@ -222,9 +219,8 @@ fun Editor(
                     modifier = Modifier.widthIn(max = 740.dp).fillMaxWidth()
                         .graphicsLayer {
                             // Anchor the bottom edge to the system keyboard throughout the reveal.
-                            transformOrigin = TransformOrigin(.5f, 1f)
-                            scaleY = .97f + .03f * reveal.value
-                            alpha = if (session.completed != null) reveal.value else .88f + .12f * reveal.value
+                            translationY = (1f - reveal.value) * 12.dp.toPx()
+                            clip = true
                         }
                         .semantics { paneTitle = title }.testTag("editor.sheet"),
                     shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),

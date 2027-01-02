@@ -103,7 +103,9 @@ internal object SyncRunner {
                 keyEpoch = keys.keyEpoch(spaceId)
             )
             val report = engine.sync(adapter)
-            if (report.succeeded) {
+            if (report.state == io.daytrace.app.sync.SyncState.CONFLICTED) {
+                config.lastError = "有不同版本的日记需要你确认。"
+            } else if (report.succeeded) {
                 config.lastSyncAt = System.currentTimeMillis()
                 config.lastError = null
                 config.pausedForKey = false

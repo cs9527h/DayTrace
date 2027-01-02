@@ -1,3 +1,13 @@
+# sync/v1 · 0.2.3 (14) 待验收
+
+本轮只更新同步分支。Gradle 与 `scripts/check-unsigned.sh` 已在分支基线 082fe22 对齐。应用包名 io.daytrace.app，最低 API 26。无签名材料时只交付待签名构建，不改变正式发布流程。下方 0.1.0 的证据仅供追溯。
+
+- 日历与时间轴共享单行月份栏，滚动列表独立裁剪。切换页面释放旧页面内容，保留浏览状态和索引。用 ScreenTest 的合成数据窗口核对跨月、菜单、详情、同步、设置和深色模式。
+- OneDrive 在应用根下逐级解析目录，上传会话过期时只允许一次重新开始。单独测试正常提交和交错写入。假 Graph 不能替代真实个人账号的授权和双设备回读验证。
+- 保留原有恢复密钥和端到端加密。同步仍为实验功能。WebDAV 现有适配器没有验证原子写入，向导只开放测试连接。
+
+---
+
 # 拾光日记 0.1.0 (1) · 候选交接
 
 [应用提交 35e3e79](https://github.com/cs9527h/DayTrace/commit/35e3e799f0d1fd0c7123d895fb54c750f0c7c4db) 在公开 main 上，基线为 d7a8261。文档提交可用 git log -1 --oneline -- docs/PROJECT_STATUS.md 定位。候选标识 v0.1.0-rc.1。查询 [GitHub Releases](https://github.com/cs9527h/DayTrace/releases) 获取实时分发状态，私人草稿不提供公开下载。稳定版尚未授权发布。

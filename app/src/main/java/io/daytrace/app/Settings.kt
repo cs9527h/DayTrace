@@ -16,15 +16,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
@@ -36,13 +29,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,7 +63,7 @@ internal fun PreferencesHeader(name: String, back: () -> Unit) {
 @Composable
 private fun Group(name: String, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Text(name, Modifier.padding(start = 21.dp, end = 21.dp, top = 22.dp, bottom = 9.dp).semantics { heading() },
+    Text(name, Modifier.padding(JournalStyle.groupInsets).semantics { heading() },
         color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleSmall)
     Column(Modifier.fillMaxWidth().padding(horizontal = JournalStyle.pageInset)
         .clip(JournalStyle.group).background(colors.surface)
@@ -107,7 +100,7 @@ private fun Setting(
     val stack = value != null && LocalDensity.current.fontScale > 1.2f
     val edge = if (mark == null) 0.dp else 13.dp
     Row(Modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else .45f }
-        .then(control).heightIn(min = 53.dp)
+        .then(control).heightIn(min = JournalStyle.rowHeight)
         .drawBehind {
             if (mark != null && divider) {
                 val end = size.height - .25.dp.toPx()
@@ -315,14 +308,15 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         }
     }
     val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
-    Surface(Modifier.fillMaxSize().then(if (tagsOpen) Modifier.clearAndSetSemantics { } else Modifier),
-        color = MaterialTheme.colorScheme.background) {
+    if (tagsOpen) {
+        TagManagement(store, job, { tagsOpen = false }, fail)
+    } else if (syncOpen && BuildConfig.SYNC_AVAILABLE) {
+        SyncSettings(store, { syncOpen = false }, fail)
+    } else Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)).widthIn(max = 640.dp).fillMaxSize()) {
                 PreferencesHeader(tr("设置", "設定", "Settings")) { if (!job.busy) back() }
-                val scrolled by remember(scroll) { derivedStateOf { scroll.value != 0 } }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (scrolled) .45f else 0f))
-                Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
+                Column(Modifier.fillMaxWidth().weight(1f).clipToBounds().verticalScroll(scroll)) {
                     Group(tr("外观","外觀","Appearance")) {
                         Choice(tr("主题","主題","Theme"),listOf(tr("跟随系统","跟隨系統","System"),
                             tr("浅色","淺色","Light"),tr("深色","深色","Dark")),config.dark, mark = PreferenceMark.Theme) { change(config.copy(dark=it)) }
@@ -373,21 +367,17 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             if(Build.VERSION.SDK_INT<33) tr("同时禁止截图","同時禁止截圖","Also blocks screenshots") else null,
                             hide, mark = PreferenceMark.Recent, divider = false) { protect("hide",!guard.hide) }
                     }
-                    Group(tr("备份","備份","Backup")) {
+                    Group(tr("日记数据","日記資料","Journal data")) {
                         Setting(tr("立刻备份","立刻備份","Back up now"),
                             tr("保存到文件","儲存到檔案","Save to a file"),
-                            mark = PreferenceMark.Archive, divider = false, enabled = !job.busy) {
+                            mark = PreferenceMark.Archive, enabled = !job.busy) {
                             launchSafely { destination.launch("DayTrace-${System.currentTimeMillis()}.zip") }
                         }
-                    }
-                    Group(tr("导入","匯入","Import")) {
                         Setting(tr("导入日记","匯入日記","Import journal"),
                             tr("自动识别备份与日记文件","自動識別備份與日記檔案","Backups and journal files, detected automatically"),
-                            mark = PreferenceMark.Import, divider = false, enabled = !job.busy) {
+                            mark = PreferenceMark.Import, enabled = !job.busy) {
                             launchSafely { importSource.launch(arrayOf("*/*")) }
                         }
-                    }
-                    Group(tr("导出","匯出","Export")) {
                         Setting(tr("导出日记","匯出日記","Export entries"),
                             "JSON · Markdown · HTML · CSV", mark = PreferenceMark.Export,
                             divider = false, enabled = !job.busy) { formats=true }
@@ -422,25 +412,6 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                 }
             }
         }
-    }
-    val reducedMotion = rememberReducedMotion()
-    AnimatedVisibility(
-        visible = tagsOpen,
-        enter = if (reducedMotion) EnterTransition.None
-            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 },
-        exit = if (reducedMotion) ExitTransition.None
-            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 }
-    ) {
-        TagManagement(store, job, { tagsOpen = false }, fail, active = tagsOpen)
-    }
-    AnimatedVisibility(
-        visible = BuildConfig.SYNC_AVAILABLE && syncOpen,
-        enter = if (reducedMotion) EnterTransition.None
-            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 },
-        exit = if (reducedMotion) ExitTransition.None
-            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 }
-    ) {
-        SyncSettings(store, { syncOpen = false }, fail)
     }
     if(dialog) ConfigureLock(guard,{dialog=false;revision++;privacy()},fail)
     if(formats) PaperDialog(onDismissRequest={formats=false},confirmButton={TextButton({formats=false}){Text(cancel)}},
@@ -483,7 +454,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         }
         PaperDialog(onDismissRequest={job.importPreview=null},title={Text(tr("导入日记？","匯入日記？","Import journal?"))},
             text={Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(formatName)
+                Text(formatName, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(8.dp))
                 Text(tr("日记 ${p.entries} · 照片 ${p.photos}\n已有 ${p.duplicates} · 内容不同 ${p.conflicts}",
                     "日記 ${p.entries} · 相片 ${p.photos}\n已有 ${p.duplicates} · 內容不同 ${p.conflicts}",
@@ -495,7 +466,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         "${imported.skipped} unreadable entries skipped · ${imported.missingPhotos} photos missing"))
                 }
                 Spacer(Modifier.height(12.dp))
-                Text(tr("已导入过的不会重复添加，内容不同时保留本机的；导入前会先自动备份。",
+                Text(tr("导入前会自动备份。重复的日记会跳过，内容不同时保留本机版本。",
                     "已匯入過的不會重複新增，內容不同時保留本機的；匯入前會先自動備份。",
                     "Entries already imported are skipped; where entries differ, yours stay. A backup is made first."))
             }},confirmButton={TextButton({

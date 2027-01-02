@@ -8,7 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.animation.*
+import androidx.compose.foundation.background
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.graphics.toArgb
@@ -90,7 +91,7 @@ class MainActivity : FragmentActivity() {
                     onDispose { }
                 }
                 SideEffect { secure() }
-                Surface(Modifier.fillMaxSize()) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     if (session.locked) Unlock(guard) {
                         // A late biometric or password callback must not unlock a stopped app.
                         if (session.stopped == null && !isFinishing && !isDestroyed &&
@@ -134,11 +135,11 @@ private fun Diary(
     val opening = remember { Animatable(if (reducedMotion) 1f else 0f) }
     LaunchedEffect(entries != null) {
         if (entries != null && opening.value < 1f)
-            opening.animateTo(1f, tween(420, easing = Motion.Ease))
+            opening.animateTo(1f, tween(300, easing = Motion.Ease))
     }
-    Box(Modifier.fillMaxSize().graphicsLayer {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).graphicsLayer {
         alpha = opening.value
-        translationY = (1f - opening.value) * 10f
+        translationY = (1f - opening.value) * 3.dp.toPx()
     }) {
         if (entries != null) pages.SaveableStateProvider("timeline") {
             Journal(entries!!, store, appearance.calendar, draft != null,
@@ -151,33 +152,20 @@ private fun Diary(
                     if (it != null && it.id != entry.id) conflict = true
                     else session.editing = it ?: entry
                 } },
-                { session.profile = true }, view, fail)
-        } else if (reducedMotion) Text(tr("加载中…", "載入中…", "Loading…"),
-            Modifier.align(Alignment.Center), style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        else CircularProgressIndicator(Modifier.align(Alignment.Center))
-        if (entries != null) androidx.compose.animation.AnimatedVisibility(
-            visible = session.profile,
-            enter = if (reducedMotion) EnterTransition.None
-                else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 },
-            exit = if (reducedMotion) ExitTransition.None
-                else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 }
-        ) {
-            Profile(entries!!, store, { session.profile = false },
-                { session.settings = true }, fail, active = !session.settings)
+                { session.profile = true }, view, fail,
+                visible = !session.profile && !session.settings && session.editing == null && session.viewer == null)
         }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = session.settings,
-            enter = if (reducedMotion) EnterTransition.None
-                else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 },
-            exit = if (reducedMotion) ExitTransition.None
-                else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 }
-        ) {
+        // Keep navigation and the browsing index, never an outgoing page or its popups.
+        if (session.settings) {
             Settings(store,guard,appearance,change,{
                 session.settings = false
                 reload()
                 drafts.read()
             },privacy,fail)
+        } else if (session.profile && entries != null) {
+            pages.SaveableStateProvider("profile") {
+                Profile(entries!!, store, { session.profile = false }, { session.settings = true }, fail)
+            }
         }
         session.editing?.let { initial ->
             Editor(initial,store,appearance.compact,
@@ -187,18 +175,8 @@ private fun Diary(
                     session.editing = null; draft = null; session.settings = true
                 })
         }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = session.viewer != null,
-            enter = if (reducedMotion) EnterTransition.None
-                else scaleIn(tween(Motion.Photo, easing = Motion.Ease), .98f),
-            exit = if (reducedMotion) ExitTransition.None
-                else scaleOut(tween(Motion.State, easing = Motion.Ease), .98f)
-        ) {
-            // Preserve only the IDs during exit. Disposal releases the image subtree.
-            var previous by remember { mutableStateOf(session.viewer) }
-            val target = session.viewer
-            if (target != null) SideEffect { previous = target }
-            (target ?: previous)?.let { Viewer(it.first,it.second,store,{ session.viewer=null },fail) }
+        session.viewer?.let { target ->
+            Viewer(target.first, target.second, store, { session.viewer = null }, fail)
         }
     }
     if (conflict) PaperDialog(onDismissRequest={conflict=false},

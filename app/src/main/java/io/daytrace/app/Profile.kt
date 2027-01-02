@@ -49,13 +49,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -135,7 +135,7 @@ private const val AVATAR_LIMIT = 20L * 1024 * 1024
 @Composable
 internal fun Profile(
     entries: List<Entry>, store: Store, back: () -> Unit,
-    onSettings: () -> Unit, fail: (Throwable) -> Unit, active: Boolean = true
+    onSettings: () -> Unit, fail: (Throwable) -> Unit
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -209,7 +209,7 @@ internal fun Profile(
         if (uri != null) saveAvatar(uri)
     }
 
-    BackHandler(enabled = active) { back() }
+    BackHandler { back() }
     val displayName = nickname.ifBlank { tr("拾光者", "拾光者", "Day keeper") }
     val locale = uiLocale()
     val datePattern = tr("uuuu年M月d日", "uuuu年M月d日", "d MMM uuuu")
@@ -217,13 +217,7 @@ internal fun Profile(
         stats.start.format(DateTimeFormatter.ofPattern(datePattern, locale))
     }
     val avatarLabel = tr("头像", "頭像", "Avatar")
-    // 设置页盖在个人页之上时，个人页退出无障碍树，避免两个“返回”并存。
-    Surface(
-        Modifier.fillMaxSize().then(
-            if (active) Modifier else Modifier.clearAndSetSemantics { }
-        ),
-        color = colors.background
-    ) {
+    Surface(Modifier.fillMaxSize(), color = colors.background) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.windowInsetsPadding(
@@ -232,7 +226,7 @@ internal fun Profile(
             ) {
                 PreferencesHeader(tr("个人", "個人", "Profile"), back)
                 Column(
-                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    Modifier.fillMaxWidth().weight(1f).clipToBounds().verticalScroll(rememberScrollState())
                         .padding(horizontal = JournalStyle.pageInset)
                 ) {
                     Spacer(Modifier.height(6.dp))
@@ -246,8 +240,8 @@ internal fun Profile(
                         ) {
                             Box(
                                 Modifier.size(68.dp).shadow(3.dp, CircleShape,
-                                    ambientColor = colors.primary.copy(alpha = .18f),
-                                    spotColor = colors.primary.copy(alpha = .22f))
+                                    ambientColor = colors.onSurface.copy(alpha = .07f),
+                                    spotColor = colors.onSurface.copy(alpha = .10f))
                                     .clip(CircleShape)
                                     .background(colors.primaryContainer)
                                     .border(2.dp, colors.surface, CircleShape)
@@ -458,11 +452,11 @@ internal fun Profile(
                         ) {
                             Box(
                                 Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
-                                    .background(androidx.compose.ui.graphics.Color(0xff4a7fb5).copy(alpha = .13f)),
+                                    .background(colors.primaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Ink(Glyph.Settings, modifier = Modifier.size(21.dp),
-                                    color = androidx.compose.ui.graphics.Color(0xff4a7fb5))
+                                    color = colors.primary)
                             }
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {

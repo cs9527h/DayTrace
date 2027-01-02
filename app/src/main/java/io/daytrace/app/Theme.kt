@@ -26,32 +26,34 @@ internal object JournalStyle {
     val photoGap = 4.dp
     val photoCorner = 12.dp
     val rail = 68.dp
-    val monthRow = 44.dp
+    val groupInsets = androidx.compose.foundation.layout.PaddingValues(
+        start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp)
+    val rowHeight = 54.dp
     val panel = RoundedCornerShape(20.dp)
     val group = RoundedCornerShape(18.dp)
     val field = RoundedCornerShape(14.dp)
     // Deep enough to read as text on the paper ground, not just as a fill.
-    val today = Color(0xffdd8419)
+    val today = Color(0xffb85a19)
     val onToday = Color.White
     val rule = .5.dp
 }
 
 // Neutral ground for browsing, untinted paper for the text itself.
 internal val light = lightColorScheme(
-    background = Color(0xfff2f5f2), surface = Color.White,
+    background = Color(0xfff2f4f5), surface = Color.White,
     onSurface = Color(0xff1c2320), onBackground = Color(0xff1c2320),
     // A deeper pine than a signal green: it carries text (tags, links,
     // buttons) at AA contrast on white and stays quiet as a large fill.
     primary = Color(0xff2e7d4f), onPrimary = Color.White,
-    secondary = Color(0xff527a63), tertiary = Color(0xffdd8419),
+    secondary = Color(0xff527a63), tertiary = Color(0xffb85a19),
     secondaryContainer = Color(0xffe9f1ed), onSecondaryContainer = Color(0xff275b41),
     primaryContainer = Color(0xffdff2e3), onPrimaryContainer = Color(0xff12593f),
     tertiaryContainer = Color(0xffffe5cd), onTertiaryContainer = Color(0xff86370f),
-    surfaceVariant = Color(0xffedf1ed), onSurfaceVariant = Color(0xff5f6b66),
+    surfaceVariant = Color(0xffedf1f1), onSurfaceVariant = Color(0xff5f6b66),
     surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
     surfaceContainer = Color(0xfff3f5f4), surfaceContainerHigh = Color(0xffecf0ee),
     surfaceContainerHighest = Color(0xffe4e8e6), surfaceTint = Color.Transparent,
-    outline = Color(0xff7e8a84), outlineVariant = Color(0xffe2e7e2),
+    outline = Color(0xff7e8a84), outlineVariant = Color(0xffdce2e1),
     error = Color(0xffbb3930), inverseSurface = Color(0xff272e2e),
     inverseOnSurface = Color.White, inversePrimary = Color(0xff8fe3bd)
 )
@@ -63,24 +65,24 @@ internal val night = darkColorScheme(
     secondaryContainer = Color(0xff2c4139), onSecondaryContainer = Color(0xffd6f1e0),
     primaryContainer = Color(0xff204b3c), onPrimaryContainer = Color(0xffbaf4d7),
     tertiaryContainer = Color(0xff613b28), onTertiaryContainer = Color(0xffffddc5),
-    surfaceVariant = Color(0xff2b322e), onSurfaceVariant = Color(0xffa9b4ad),
+    surfaceVariant = Color(0xff282f2c), onSurfaceVariant = Color(0xffa9b4ad),
     surfaceContainerLowest = Color(0xff141816), surfaceContainerLow = Color(0xff1f2421),
     surfaceContainer = Color(0xff242a26), surfaceContainerHigh = Color(0xff2a302c),
     surfaceContainerHighest = Color(0xff313832), surfaceTint = Color.Transparent,
-    outline = Color(0xff8a968f), outlineVariant = Color(0xff363d39),
+    outline = Color(0xff8a968f), outlineVariant = Color(0xff3a433f),
     error = Color(0xffff9689), inverseSurface = Color(0xffeff4f3),
     inverseOnSurface = Color(0xff191d20), inversePrimary = Color(0xff125e45)
 )
 
 private val journalType = Typography(
     headlineSmall = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-.4).sp),
-    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = .2.sp),
+    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.sp),
     titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
-    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .2.sp),
     labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, letterSpacing = .15.sp),
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, letterSpacing = .2.sp),
     labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 25.sp, letterSpacing = .15.sp),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 26.sp, letterSpacing = .1.sp),
     bodyMedium = TextStyle(fontSize = 15.sp, lineHeight = 23.sp, letterSpacing = .1.sp),
     bodySmall = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
 )

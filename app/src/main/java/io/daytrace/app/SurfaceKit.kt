@@ -209,10 +209,21 @@ internal fun RoundAction(
 
 @Composable
 internal fun PaperMenu(expanded: Boolean, onDismissRequest: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    DropdownMenu(
-        expanded, onDismissRequest, shape = JournalStyle.group, containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp, shadowElevation = 4.dp, content = content
-    )
+    // A Material dropdown cross-fades its whole window on both entry and exit.
+    // Mount an opaque, focusable popup only while it owns the anchor.
+    if (!expanded) return
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.ui.window.Popup(
+        alignment = Alignment.TopEnd, onDismissRequest = onDismissRequest,
+        properties = androidx.compose.ui.window.PopupProperties(focusable = true)
+    ) {
+        Surface(Modifier.padding(6.dp).widthIn(min = 184.dp, max = 300.dp),
+            shape = JournalStyle.group, color = colors.surface, shadowElevation = 6.dp,
+            border = BorderStroke(JournalStyle.rule, colors.outlineVariant)) {
+            Column(Modifier.width(IntrinsicSize.Max).verticalScroll(rememberScrollState())
+                .padding(vertical = 6.dp), content = content)
+        }
+    }
 }
 
 @Composable
@@ -226,7 +237,7 @@ internal fun MenuOption(
         leadingIcon = mark?.let { glyph ->
             { Ink(glyph, modifier = Modifier.size(19.dp), color = color) }
         },
-        modifier = modifier.widthIn(min = 166.dp),
+        modifier = modifier.widthIn(min = 172.dp).heightIn(min = 48.dp),
         onClick = click
     )
 }
@@ -244,7 +255,7 @@ internal fun PaperDialog(
         Surface(
             modifier = Modifier.padding(horizontal = 26.dp, vertical = 16.dp).widthIn(max = 404.dp)
                 .fillMaxWidth(), shape = JournalStyle.panel, color = colors.surface,
-            shadowElevation = 5.dp
+            shadowElevation = 6.dp, border = BorderStroke(JournalStyle.rule, colors.outlineVariant)
         ) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (title != null) {

@@ -456,29 +456,17 @@ internal object SyncChannels {
     /** 历史单写者确认与手动能力声明不再授权写入。 */
     fun requireWritable(caps: Capabilities) {
         if (!caps.supportsMultiDeviceWrite()) {
-            throw SyncException.Capability("已暂停写入。当前渠道" + describeMissing(caps))
+            throw SyncException.Capability(describe(caps))
         }
     }
 
-    fun describeMissing(caps: Capabilities): String {
-        val missing = mutableListOf<String>()
-        if (!caps.conditionalWrite) missing += "条件写"
-        if (!caps.consistentList) missing += "强一致列举"
-        if (!caps.atomicWrite) missing += "原子写"
-        return if (missing.isEmpty()) "能力完整"
-        else "缺少" + missing.joinToString("、")
+    fun describe(caps: Capabilities): String = when {
+        !caps.conditionalWrite || !caps.atomicWrite -> "网盘无法防止多台设备互相覆盖，已暂停写入。"
+        !caps.consistentList -> "刚上传的文件未出现在网盘列表中，已暂停写入。请稍后重试。"
+        caps.maxObjectBytes == OneDriveSyncAdapter.SIMPLE_UPLOAD_MAX_BYTES ->
+            "小文件读写正常。超过 4 MB 的文件暂时无法同步。"
+        else -> "网盘读写测试通过。本次测试没有同步日记。"
     }
-
-    fun describe(caps: Capabilities): String =
-        "条件写=${yesNo(caps.conditionalWrite)}" +
-            " 强一致列举=${yesNo(caps.consistentList)}" +
-            " 原子写=${yesNo(caps.atomicWrite)}" +
-            " Range=${yesNo(caps.rangeRead)}" +
-            if (caps.supportsMultiDeviceWrite()) "（可多设备写入）"
-            else "（暂停写入）"
-
-    private fun yesNo(value: Boolean): String = if (value) "是" else "否"
-
 
 }
 

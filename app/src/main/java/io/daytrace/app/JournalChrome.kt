@@ -4,7 +4,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -12,6 +13,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -47,17 +49,6 @@ internal fun NewEntryButton(draft: Boolean, action: () -> Unit) {
     val down by source.collectIsPressedAsState()
     val amount by animateFloatAsState(if (down) .96f else 1f,
         tween(Motion.Press, easing = Motion.Ease), label = "write press")
-    // The button has two homes (centre of the bottom bar, bottom-end of a
-    // day) and only ever exists in one of them. It must never travel between
-    // them: the old copy leaves with its screen and this one fades in where
-    // it stands, with no slide and no scale. Tab switches keep the same
-    // composition, so they do not replay the fade.
-    val reducedMotion = rememberReducedMotion()
-    val entrance = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    LaunchedEffect(reducedMotion) {
-        if (reducedMotion) entrance.snapTo(1f)
-        else entrance.animateTo(1f, tween(Motion.Fade, delayMillis = 30, easing = Motion.Ease))
-    }
     // A short, dark contact shadow grounds the disc on the paper instead of
     // the tall soft one that made it hover; pressing settles it further.
     val lift by animateDpAsState(if (down) 2.dp else 4.dp,
@@ -68,7 +59,7 @@ internal fun NewEntryButton(draft: Boolean, action: () -> Unit) {
             .shadow(lift, CircleShape, ambientColor = Color.Black.copy(alpha = .12f),
                 spotColor = Color.Black.copy(alpha = .20f))
             .graphicsLayer {
-                scaleX = amount; scaleY = amount; alpha = entrance.value
+                scaleX = amount; scaleY = amount
             }) {
         Box(contentAlignment = Alignment.Center) {
             if (draft) Ink(Glyph.Pen, label, Modifier.size(22.dp))
@@ -84,7 +75,28 @@ internal fun NewEntryButton(draft: Boolean, action: () -> Unit) {
 }
 
 @Composable
-internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> Unit, add: () -> Unit) {
+internal fun EntryActions(day: Boolean, draft: Boolean, action: () -> Unit) {
+    val reduced = rememberReducedMotion()
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
+        for (corner in listOf(false, true)) key(corner) {
+            val active = day == corner
+            val anchor = if (corner) Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp)
+                else Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
+            // Only the disc fades. Neither screen nor its text is kept during exit.
+            androidx.compose.animation.AnimatedVisibility(
+                visible = active,
+                modifier = anchor.then(if (active) Modifier else Modifier.clearAndSetSemantics { }),
+                enter = fadeIn(tween(if (reduced) 0 else Motion.Fade, easing = Motion.Ease)),
+                exit = fadeOut(tween(if (reduced) 0 else Motion.Press))
+            ) {
+                NewEntryButton(draft) { if (active) action() }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun JournalNav(calendar: Boolean, choose: (Section) -> Unit) {
     val colors = MaterialTheme.colorScheme
     // One continuous lip rises behind the compose action, without a second floating card.
     val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
@@ -104,23 +116,12 @@ internal fun JournalNav(calendar: Boolean, draft: Boolean, choose: (Section) -> 
             close()
         }
         drawPath(top, colors.surface)
-        // Hairline along the lip only, so the bar separates from a white
-        // timeline without outlining its sides or the screen edge.
-        val edge = Path().apply {
-            moveTo(0f, d)
-            lineTo(cx - 5*d, d)
-            cubicTo(cx - 2.5f*d, d, cx - 2.35f*d, 0f, cx, 0f)
-            cubicTo(cx + 2.35f*d, 0f, cx + 2.5f*d, d, cx + 5*d, d)
-            lineTo(size.width, d)
-        }
-        drawPath(edge, colors.outlineVariant.copy(alpha = .65f),
-            style = Stroke(JournalStyle.rule.toPx()))
     }, contentAlignment = Alignment.TopCenter) {
         Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().windowInsetsPadding(insets.only(
             WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)).height(68.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) { TabSymbol(true, calendar, tr("日历", "月曆", "Calendar")) { choose(Section.Calendar) } }
-            Box(Modifier.weight(1f),contentAlignment=Alignment.Center) { NewEntryButton(draft, add) }
+            Spacer(Modifier.weight(1f))
             Box(Modifier.weight(1f),contentAlignment=Alignment.Center) { TabSymbol(false, !calendar, tr("时间轴", "時間軸", "Timeline")) { choose(Section.Home) } }
         }
     }
@@ -168,7 +169,7 @@ private fun TabSymbol(calendar: Boolean, active: Boolean, label: String, choose:
 
 @Composable
 internal fun DayHeader(day: LocalDate, records: List<Entry>, store: Store) {
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
         .padding(horizontal = JournalStyle.pageInset, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         // Saveable so rotating with the stamp picker open keeps it open,
@@ -237,7 +238,7 @@ internal fun DetailPage(
                     }
                 }
             }
-            Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 740.dp)
+            Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 740.dp).fillMaxWidth().weight(1f).clipToBounds()
                 .verticalScroll(rememberSaveable(entry.id, saver = ScrollState.Saver) { ScrollState(0) })
                 .padding(horizontal = JournalStyle.readingInset, vertical = 16.dp)) {
                 Text(listOf(label, entry.mood, entry.weather).filter(String::isNotBlank).joinToString("   "),

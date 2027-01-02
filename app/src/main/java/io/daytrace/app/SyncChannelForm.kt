@@ -217,7 +217,7 @@ internal fun ChannelForm(
             }
             SyncChannel.S3 -> {
                 FormField(
-                    tr("端点", "端點", "Endpoint"),
+                    tr("服务地址", "服務地址", "Endpoint"),
                     state.s3Endpoint, { state.s3Endpoint = it }, enabled,
                     "https://s3.amazonaws.com"
                 )
