@@ -114,7 +114,12 @@ internal object SyncRunner {
                 requireMultiDeviceSafety = true,
                 expectedSpaceId = spaceId,
                 dataKey = null,
-                previewOnlyPhotos = previewOnly
+                previewOnlyPhotos = previewOnly,
+                // 所有渠道同一逻辑：只传变化，每轮限批，首次全量
+                // 后台慢慢续传，不阻塞设置页与日记使用。
+                pushBatchLimit = 20,
+                pullBatchLimit = 40,
+                migrationBatchLimit = 8
             )
             engine.onProgress = { SyncProgressBus.state.value = it }
             // On joining an existing space read its history before publishing local
@@ -129,9 +134,12 @@ internal object SyncRunner {
             val conflicted = report.state == io.daytrace.app.sync.SyncState.CONFLICTED || report.conflicts > 0
             if (report.succeeded && !conflicted) {
                 if (!previewOnly && objectChannel) {
-                    fetchMissingOriginals(store, adapter)
+                    // 自动下载原图也限批后台续传，不拖住本轮同步。
+                    val missing = store.remoteOnlyPhotoIds()
+                    missing.take(8).forEach { fetchOneOriginal(store, adapter, it) }
+                    if (missing.size > 8) SyncScheduler.enqueueContinuation(context)
                 }
-                if (objectChannel && config.lastSyncAt == 0L &&
+                if (objectChannel && !report.backgroundPending && config.lastSyncAt == 0L &&
                     SyncSpaceDirectory.matches(params, channel, spaceId)) {
                     val directory = SyncSpaceDirectory.adapter(
                         context, channel, params, SyncCredentialStore(context).load(spaceId, channel),
@@ -148,6 +156,11 @@ internal object SyncRunner {
             when {
                 report.succeeded && conflicted ->
                     config.lastError = "有不同版本的日记需要你确认。"
+                report.succeeded && report.backgroundPending -> {
+                    config.lastError = null
+                    config.pausedForKey = false
+                    SyncScheduler.enqueueContinuation(context)
+                }
                 report.succeeded -> {
                     config.lastSyncAt = System.currentTimeMillis()
                     config.lastError = null
@@ -311,15 +324,6 @@ internal object SyncRunner {
         }
     }
 
-    /** 自动下载模式：补齐本地缺失的原图（逐张校验，失败抛错）。 */
-    private suspend fun fetchMissingOriginals(
-        store: Store,
-        adapter: SyncAdapter
-    ) {
-        store.remoteOnlyPhotoIds().forEach { id ->
-            fetchOneOriginal(store, adapter, id)
-        }
-    }
 
     /**
      * 旧数据补传缩略图：本地有预览、网盘还没有的逐张补传，
@@ -340,12 +344,15 @@ internal object SyncRunner {
         val done = prefs.getStringSet(markerKey, emptySet())?.toMutableSet()
             ?: mutableSetOf()
         var changed = false
+        var budget = 24
         hashes.forEach { (id, hash) ->
+            if (budget <= 0) return@forEach
             if (hash in done) return@forEach
             val thumb = store.thumb(id)
             if (!thumb.isFile || thumb.length() !in 1..SyncEngine.PREVIEW_LIMIT_BYTES) {
                 return@forEach
             }
+            budget--
             val ok = runCatching {
                 adapter.putIfAbsent(SyncEngine.thumbKey(hash), thumb.readBytes())
             }.isSuccess
@@ -391,6 +398,7 @@ internal object SyncScheduler {
     private const val MANUAL = "daytrace.sync.manual"
     private const val AFTER_SAVE = "daytrace.sync.after-save"
     private const val PERIODIC = "daytrace.sync.periodic"
+    private const val CONTINUATION = "daytrace.sync.continuation"
 
     private fun constraints(config: SyncExperimentConfig): Constraints =
         Constraints.Builder()
@@ -410,6 +418,19 @@ internal object SyncScheduler {
             .build()
         WorkManager.getInstance(context)
             .enqueueUniqueWork(MANUAL, ExistingWorkPolicy.KEEP, request)
+    }
+
+    /** 首次全量/迁移剩余批次后台续传，短延迟让出前台。 */
+    fun enqueueContinuation(context: Context) {
+        val config = SyncExperimentConfig(context)
+        if (!config.enabled) return
+        val request = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setInitialDelay(8, TimeUnit.SECONDS)
+            .setConstraints(constraints(config))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+            .build()
+        WorkManager.getInstance(context)
+            .enqueueUniqueWork(CONTINUATION, ExistingWorkPolicy.REPLACE, request)
     }
 
     /** 保存日记后合并调度：延迟 30 秒，窗口内多次保存只跑一轮。 */
@@ -456,5 +477,6 @@ internal object SyncScheduler {
         manager.cancelUniqueWork(MANUAL)
         manager.cancelUniqueWork(AFTER_SAVE)
         manager.cancelUniqueWork(PERIODIC)
+        manager.cancelUniqueWork(CONTINUATION)
     }
 }

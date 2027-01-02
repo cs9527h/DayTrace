@@ -18,7 +18,7 @@ internal object Motion {
     const val Press = 110
     const val State = 220
     const val Fade = 240
-    const val Page = 300
+    const val Page = 340
     const val Sheet = 360
     const val Photo = 320
     // Weighted, not floaty: a gentler attack than the old (.22, .75, .22, 1)
@@ -39,10 +39,10 @@ internal data class Place(val page: Section, val date: LocalDate?, val detail: B
 
 internal enum class Arrival(val x: Int, val y: Int, val scale: Float, val duration: Int) {
     Still(0,0,1f,0),
-    NextTab(8,0,1f,Motion.State), PreviousTab(-8,0,1f,Motion.State),
-    OpenDay(0,8,.994f,Motion.Page), OpenDetail(0,8,.996f,Motion.Page),
-    Filter(0,-4,1f,Motion.State), Forward(16,0,1f,Motion.Page),
-    Back(-10,0,1f,Motion.State), NextDay(8,0,1f,Motion.State), PreviousDay(-8,0,1f,Motion.State)
+    NextTab(20,0,1f,Motion.Page), PreviousTab(-20,0,1f,Motion.Page),
+    OpenDay(28,0,1f,Motion.Page), OpenDetail(32,0,1f,Motion.Page),
+    Filter(0,-6,1f,Motion.State), Forward(36,0,1f,Motion.Page),
+    Back(-26,0,1f,Motion.Page), NextDay(20,0,1f,Motion.State), PreviousDay(-20,0,1f,Motion.State)
 }
 
 internal fun arrival(from: Place, to: Place): Arrival = when {
@@ -103,7 +103,7 @@ internal fun Modifier.pageMotion(place: Place): Modifier {
         translationY = spec.y.dp.toPx() * left
         scaleX = 1f + (spec.scale - 1f) * left
         scaleY = scaleX
-        alpha = if (spec == Arrival.Still) 1f else .35f + .65f * progress.value
+        alpha = if (spec == Arrival.Still) 1f else .15f + .85f * progress.value
     }
 }
 
@@ -123,8 +123,8 @@ internal fun Modifier.enterMotion(): Modifier {
     }
     return graphicsLayer {
         val left = 1f - progress.value
-        translationX = 16.dp.toPx() * left
-        alpha = .35f + .65f * progress.value
+        translationX = 36.dp.toPx() * left
+        alpha = .15f + .85f * progress.value
     }
 }
 

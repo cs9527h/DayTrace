@@ -262,6 +262,9 @@ fun Journal(
     val journalInsets = if (page == Section.Search) WindowInsets.safeDrawing else stableInsets
     val paper = MaterialTheme.colorScheme
     val homeBackdrop = if (main && !dayOpen) paper.background else paper.surface
+    // 整页一起滑入（顶栏/底栏随页走），不透明底在动画层外，
+    // 内容真淡入且无旧页透叠残影。
+    Box(Modifier.fillMaxSize().background(homeBackdrop).clipToBounds().then(motion)) {
     Scaffold(
         contentWindowInsets = journalInsets,
         containerColor = homeBackdrop,
@@ -341,7 +344,7 @@ fun Journal(
                 cellWidth * .84f * fontFactor,
                 (row - head - 14.dp) * .8f
             ).coerceIn(24.dp, cellWidth * .92f)
-            Column(Modifier.widthIn(max = 740.dp).fillMaxSize().then(motion).background(homeBackdrop)) {
+            Column(Modifier.widthIn(max = 740.dp).fillMaxSize().background(homeBackdrop)) {
                 if (page == Section.Search) {
                     SearchBarFields(search, { search = it }, tag, { tag = it }, index?.tags.orEmpty(),
                         from, { from = it }, to, { to = it }, today, ::back,
@@ -360,7 +363,7 @@ fun Journal(
                         contentPadding = PaddingValues(bottom = 112.dp)) {
                         if (page == Section.Home) item("month") { Spacer(Modifier.height(2.dp)) }
                         if (page == Section.Calendar) {
-                            calendarMonths(months, today, days, store, cell, marked, ::openDay, ::add)
+                            calendarMonths(state, months, today, days, store, cell, marked, ::openDay, ::add)
                             return@LazyColumn
                         }
                         if (page == Section.Review) item("review") {
@@ -433,6 +436,7 @@ fun Journal(
                 }
             }
         }
+    }
     }
     if (main) EntryActions(dayOpen, hasDraft) { add(if (dayOpen) selected else today) }
     if (purge.isNotEmpty()) {

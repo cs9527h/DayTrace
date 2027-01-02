@@ -428,6 +428,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     (done.problem?.let { "（" + it.diagnostic(stage) + "）" } ?: "")
                 done.conflicts > 0 || done.state == io.daytrace.app.sync.SyncState.CONFLICTED ->
                     "有不同版本的日记需要你确认。"
+                done.backgroundPending -> (if (confirmMerge && usedFresh) "旧数据未读全，已另建空间，旧文件保留。" else "") +
+                    "已开启同步，剩余 ${done.remaining} 项在后台慢慢传，可以先用日记。"
                 else -> (if (confirmMerge && usedFresh) "旧数据未读全，已另建空间，旧文件保留。" else "") +
                     "首次同步完成。上传 ${done.pushed} 条，下载 ${done.pulled} 条。"
             }
@@ -760,6 +762,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                     report.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
                                     report.succeeded && report.pushed + report.pulled +
                                         report.blobsUploaded + report.blobsDownloaded == 0 -> "日记已是最新。"
+                                    report.succeeded && report.backgroundPending ->
+                                        "已同步一批，剩余 ${report.remaining} 项后台继续。"
                                     report.succeeded ->
                                         "同步完成。上传 ${report.pushed} 条，下载 ${report.pulled} 条。"
                                     else -> config.lastError ?: "同步未完成，请检查网盘后重试。"

@@ -315,9 +315,13 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     }
     val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
     if (tagsOpen) {
-        TagManagement(store, job, { tagsOpen = false }, fail)
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).clipToBounds().enterMotion()) {
+            TagManagement(store, job, { tagsOpen = false }, fail)
+        }
     } else if (syncOpen && BuildConfig.SYNC_AVAILABLE) {
-        SyncSettings(store, { syncOpen = false }, fail)
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).clipToBounds().enterMotion()) {
+            SyncSettings(store, { syncOpen = false }, fail)
+        }
     } else Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)).widthIn(max = 640.dp).fillMaxSize()) {

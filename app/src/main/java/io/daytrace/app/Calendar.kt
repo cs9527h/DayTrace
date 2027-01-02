@@ -26,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -214,7 +215,7 @@ internal fun WeekdayRow() {
     Row(
         Modifier.fillMaxWidth().height(36.dp)
             .background(colors.background)
-            .padding(horizontal = 13.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         repeat(7) { n ->
@@ -232,6 +233,7 @@ internal fun WeekdayRow() {
 }
 
 internal fun LazyListScope.calendarMonths(
+    state: LazyListState,
     months: CalendarMonths,
     today: LocalDate, days: Map<LocalDate, List<Entry>>,
     store: Store, face: Dp, marked: LocalDate?, open: (LocalDate) -> Unit,
@@ -242,13 +244,14 @@ internal fun LazyListScope.calendarMonths(
         val month = months.monthAt(at)
         val week = months.weekAt(at, month)
         if (week < 0) MonthHeading(month, today.year)
-        else CalendarWeek(month, week, today, days, store, face, marked, open, quick)
+        else CalendarWeek(state, at, month, week, today, days, store, face, marked, open, quick)
     }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun CalendarWeek(
+    state: LazyListState, row: Int,
     month: YearMonth, week: Int, today: LocalDate, days: Map<LocalDate, List<Entry>>,
     store: Store, face: Dp, marked: LocalDate?, open: (LocalDate) -> Unit,
     quick: (LocalDate) -> Unit
@@ -299,7 +302,20 @@ private fun CalendarWeek(
                 ) {
                     DateNumber(date, today, entries.isNotEmpty(), chosen)
                     Spacer(Modifier.height(4.dp))
-                    Postage(date, entries, store, Modifier.width(face))
+                    Postage(date, entries, store, Modifier.width(face).graphicsLayer {
+                        // 邮票随滚动微缩放：只在绘制层读滚动位置，
+                        // 不触发重组；靠近视口中心略大，边缘略小。
+                        val info = state.layoutInfo
+                        val item = info.visibleItemsInfo.firstOrNull { it.index == row }
+                        val scale = if (item == null) 1f else {
+                            val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                            val distance = kotlin.math.abs(item.offset + item.size / 2f - center)
+                            val span = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+                            1f - .045f * (distance / span).coerceIn(0f, 1f)
+                        }
+                        scaleX = scale
+                        scaleY = scale
+                    })
                 }
             }
         }

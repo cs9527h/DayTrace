@@ -29,8 +29,8 @@ internal object JournalStyle {
     val groupInsets = androidx.compose.foundation.layout.PaddingValues(
         start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp)
     val rowHeight = 54.dp
-    val panel = RoundedCornerShape(20.dp)
-    val group = RoundedCornerShape(18.dp)
+    val panel = RoundedCornerShape(22.dp)
+    val group = RoundedCornerShape(20.dp)
     val field = RoundedCornerShape(14.dp)
     // Deep enough to read as text on the paper ground, not just as a fill.
     val today = Color(0xfff08a00)
@@ -40,7 +40,7 @@ internal object JournalStyle {
 
 // Neutral ground for browsing, untinted paper for the text itself.
 internal val light = lightColorScheme(
-    background = Color(0xfff2f4f5), surface = Color.White,
+    background = Color(0xfff4f5f1), surface = Color.White,
     onSurface = Color(0xff1c2320), onBackground = Color(0xff1c2320),
     // A deeper pine than a signal green: it carries text (tags, links,
     // buttons) at AA contrast on white and stays quiet as a large fill.
@@ -49,11 +49,11 @@ internal val light = lightColorScheme(
     secondaryContainer = Color(0xffe9f1ed), onSecondaryContainer = Color(0xff275b41),
     primaryContainer = Color(0xffdff2e3), onPrimaryContainer = Color(0xff12593f),
     tertiaryContainer = Color(0xffffe5cd), onTertiaryContainer = Color(0xff86370f),
-    surfaceVariant = Color(0xffedf1f1), onSurfaceVariant = Color(0xff5f6b66),
+    surfaceVariant = Color(0xffedf0ec), onSurfaceVariant = Color(0xff5f6b66),
     surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
     surfaceContainer = Color(0xfff3f5f4), surfaceContainerHigh = Color(0xffecf0ee),
     surfaceContainerHighest = Color(0xffe4e8e6), surfaceTint = Color.Transparent,
-    outline = Color(0xff7e8a84), outlineVariant = Color(0xffdce2e1),
+    outline = Color(0xff7e8a84), outlineVariant = Color(0xffdde3dc),
     error = Color(0xffbb3930), inverseSurface = Color(0xff272e2e),
     inverseOnSurface = Color.White, inversePrimary = Color(0xff8fe3bd)
 )
@@ -75,6 +75,8 @@ internal val night = darkColorScheme(
 )
 
 private val journalType = Typography(
+    headlineLarge = TextStyle(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-.5).sp),
+    headlineMedium = TextStyle(fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.3).sp),
     headlineSmall = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-.4).sp),
     titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.sp),
     titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),

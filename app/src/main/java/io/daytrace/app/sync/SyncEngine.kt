@@ -38,7 +38,10 @@ data class SyncReport(
     val staleSkipped: Int = 0,
     val state: SyncState = SyncState.IDLE,
     val errors: List<String> = emptyList(),
-    val problem: SyncProblem? = null
+    val problem: SyncProblem? = null,
+    /** 本轮只完成一批，仍有增量/迁移待后台续传（不算失败）。 */
+    val backgroundPending: Boolean = false,
+    val remaining: Int = 0
 ) {
     /** 本轮是否无失败完成（存在冲突不算失败，冲突是正常事件）。 */
     val succeeded: Boolean get() = failures == 0
@@ -110,7 +113,11 @@ class SyncEngine(
      * 上传时顺带把本地缩略图传到 thumbs/，供其他设备预览；
      * 旧数据没有缩略图时回退下载原图生成预览，不丢图。
      */
-    private val previewOnlyPhotos: Boolean = false
+    private val previewOnlyPhotos: Boolean = false,
+    /** 单轮最多推送/拉取/迁移多少条；剩余由后台续传，首次全量不阻塞。 */
+    private val pushBatchLimit: Int = Int.MAX_VALUE,
+    private val pullBatchLimit: Int = Int.MAX_VALUE,
+    private val migrationBatchLimit: Int = Int.MAX_VALUE
 ) {
 
     private val dataKeyCopy: ByteArray? = dataKey?.copyOf()
@@ -125,6 +132,9 @@ class SyncEngine(
         require(indexPageSize > 0) { "indexPageSize 必须为正数" }
         require(parallelism in 1..8) { "parallelism 必须在 1..8" }
         require(keyEpoch >= 1) { "keyEpoch 必须为正数" }
+        require(pushBatchLimit > 0 && pullBatchLimit > 0 && migrationBatchLimit > 0) {
+            "同步批次上限必须为正数"
+        }
         require(previousDataKeyCopy == null || dataKeyCopy != null) {
             "previousDataKey 只能与 dataKey 同时提供"
         }
@@ -739,8 +749,13 @@ class SyncEngine(
 
         val pending = replica.pendingChanges()
         val heldEntityIds = heldByCollectedTombstone()
-        val toUpload = pending.filter {
+        val eligible = pending.filter {
             it.entityId !in heldEntityIds && pre.entry(it.changeId) == null
+        }
+        val toUpload = eligible.take(pushBatchLimit)
+        if (eligible.size > toUpload.size) {
+            counters.backgroundPending = true
+            counters.remaining += eligible.size - toUpload.size
         }
         reportProgress(SyncProgressStage.UPLOADING, 0, toUpload.size)
         val uploadDone = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1589,9 +1604,14 @@ class SyncEngine(
         } else {
             allEntries
         }
-        reportProgress(SyncProgressStage.DOWNLOADING, 0, entries.size)
+        val batchEntries = entries.take(pullBatchLimit)
+        if (entries.size > batchEntries.size) {
+            counters.backgroundPending = true
+            counters.remaining += entries.size - batchEntries.size
+        }
+        reportProgress(SyncProgressStage.DOWNLOADING, 0, batchEntries.size)
         val downloadDone = java.util.concurrent.atomic.AtomicInteger(0)
-        for (page in entries.chunked(indexPageSize)) {
+        for (page in batchEntries.chunked(indexPageSize)) {
             if (stopped) break
             // 并发预取本页变更与附件（不可变对象），再按序号顺序
             // 应用：网络等待并行，版本/冲突语义与串行完全一致。
@@ -1635,7 +1655,7 @@ class SyncEngine(
               } finally {
                 reportProgress(
                     SyncProgressStage.DOWNLOADING,
-                    downloadDone.incrementAndGet(), entries.size
+                    downloadDone.incrementAndGet(), batchEntries.size
                 )
               }
             }
@@ -1911,15 +1931,16 @@ class SyncEngine(
      * 一致后删旧）。索引与登记摘要不动：照片内容不变摘要不变，
      * 日记 .md 内嵌原 codec，摘要等价见 [changeDigestMatches]。
      *
-     * 标记（空间+索引世代）命中直接跳过 list：无变化同步请求数
-     * 不增；新设备/新空间/世代推进后才重新 list 一次，顺带收
-     * 旧设备后来写入的旧式文件。
+     * 标记按空间命中直接跳过 list：无变化与日常增量同步请求数
+     * 不增，不因索引世代推进反复全量列目录。旧设备后来写入的
+     * 旧式文件仍可被回退读取，下次换空间/新设备时再迁移。
      */
     private fun migrateReadableNames(adapter: SyncAdapter, counters: Counters) {
         if (!readablePlain) return
         val spaceId = counters.lastSpaceId ?: return
-        val mark = "$spaceId:${counters.lastIndexGeneration}"
-        if (replica.readableMigrationMark() == mark) return
+        val mark = spaceId
+        if (replica.readableMigrationMark()?.substringBefore(':') == mark) return
+        var migrationPending = false
         try {
             val blobMetas = adapter.list(BLOB_PREFIX)
             val changeMetas = adapter.list(CHANGE_PREFIX)
@@ -1932,8 +1953,14 @@ class SyncEngine(
                     objectIdByHash[hash] = name
                 }
             }
-            val oldBlobs = blobMetas.map { it.key }.filter {
+            val allOldBlobs = blobMetas.map { it.key }.filter {
                 isSha256Hex(it.removePrefix(BLOB_PREFIX))
+            }
+            val oldBlobs = allOldBlobs.take(migrationBatchLimit)
+            if (allOldBlobs.size > oldBlobs.size) {
+                migrationPending = true
+                counters.backgroundPending = true
+                counters.remaining += allOldBlobs.size - oldBlobs.size
             }
             val migratedHashes = parallelMap(oldBlobs, limit = 4) { oldKey ->
                 migrateOldBlob(adapter, oldKey)
@@ -1942,13 +1969,20 @@ class SyncEngine(
                 if (objectId != null) objectIdByHash[hash] = objectId
             }
             if (migratedHashes.any { it.second == null }) return
-            val oldChanges = changeMetas.map { it.key }.filter {
+            val allOldChanges = changeMetas.map { it.key }.filter {
                 it.endsWith(CHANGE_SUFFIX)
+            }
+            val oldChanges = allOldChanges.take(migrationBatchLimit * 2)
+            if (allOldChanges.size > oldChanges.size) {
+                migrationPending = true
+                counters.backgroundPending = true
+                counters.remaining += allOldChanges.size - oldChanges.size
             }
             val results = parallelMap(oldChanges, limit = 4) { oldKey ->
                 migrateOldChange(adapter, oldKey, objectIdByHash)
             }
             if (results.any { !it }) return
+            if (migrationPending) return
             replica.recordReadableMigrationMark(mark)
         } catch (_: Exception) {
             // 迁移失败不丢数据、不改同步结果；标记未写，下轮重试。
@@ -2817,6 +2851,8 @@ class SyncEngine(
         var lastIndexGeneration: Long = 0L
         val errors = mutableListOf<String>()
         var problem: SyncProblem? = null
+        var backgroundPending = false
+        var remaining = 0
 
         fun recordFailure(e: SyncException) {
             failures++
@@ -2836,7 +2872,8 @@ class SyncEngine(
             duplicatesSkipped = duplicatesSkipped,
             staleSkipped = staleSkipped,
             state = state,
-            errors = errors.toList(), problem = problem
+            errors = errors.toList(), problem = problem,
+            backgroundPending = backgroundPending, remaining = remaining
         )
     }
 
