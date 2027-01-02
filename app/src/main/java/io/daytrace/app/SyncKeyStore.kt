@@ -89,7 +89,7 @@ internal class AndroidKeystoreWrapper(private val spaceId: String) : KeyWrapper 
             }
             dataKey
         } catch (e: KeyPermanentlyInvalidatedException) {
-            throw SyncException.Permanent("同步密钥已失效，请用恢复密钥重新加入", e)
+            throw SyncException.Permanent("同步密钥已失效，请重新登录网盘开启同步", e)
         } catch (e: SyncCrypto.SyncCryptoException) {
             throw e
         } catch (e: Exception) {
@@ -347,6 +347,14 @@ internal class SyncSpaceKeys(context: Context) {
         }
     }
 
+    /** 采纳网盘中保存的数据密钥（纯纯写作式：登录同一网盘账号自动取得）。 */
+    fun installDataKey(spaceId: String, dataKey: ByteArray, epoch: Long = 1L) {
+        require(dataKey.size == SyncCrypto.DATA_KEY_BYTES) { "数据密钥长度非法" }
+        storeWrapped(spaceId, dataKey)
+        if (epoch > 1L) writeTextAtomic(epochFile(spaceId), epoch.toString())
+        else epochFile(spaceId).delete()
+    }
+
     /**
      * 加载空间数据密钥（调用方用后清零）。包装缺失/解不开抛
      * [SyncException.Permanent]，上层据此暂停同步等待恢复密钥。
@@ -354,7 +362,7 @@ internal class SyncSpaceKeys(context: Context) {
     fun loadDataKey(spaceId: String): ByteArray {
         val file = wrappedFile(spaceId)
         if (!file.isFile) {
-            throw SyncException.Permanent("本机没有该空间的同步密钥，请用恢复密钥加入")
+            throw SyncException.Permanent("本机没有同步密钥，请重新登录网盘开启同步")
         }
         val wrapped = try {
             file.readBytes()

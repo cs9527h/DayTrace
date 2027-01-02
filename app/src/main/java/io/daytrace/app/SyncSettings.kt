@@ -17,7 +17,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
@@ -36,7 +35,6 @@ import io.daytrace.app.sync.ServerSyncAdapter
 import io.daytrace.app.sync.StampPayload
 import io.daytrace.app.sync.SyncConflict
 import io.daytrace.app.sync.SyncCrypto
-import io.daytrace.app.sync.SyncState
 import io.daytrace.app.sync.SyncEngine
 import io.daytrace.app.sync.SyncException
 import io.daytrace.app.sync.SyncIndexCodec
@@ -81,6 +79,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     val formState = remember {
         ChannelFormState(SyncChannelParams.fromConfig(config))
     }
+    var testMessage by remember { mutableStateOf<String?>(null) }
     var joinOpen by rememberSaveable { mutableStateOf(false) }
     var joinSpaceId by rememberSaveable { mutableStateOf("") }
     // 恢复密钥只存内存，不进 rememberSaveable，避免落入界面状态保存。
@@ -170,7 +169,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = "无法打开微软登录页，请检查浏览器后重试。"
+                message = "无法打开浏览器登录 OneDrive：" + (e.message ?: "请重试")
             }
         }
     }
@@ -204,7 +203,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         credentials: Map<String, String>,
         treeUri: String?
     ) {
-        config.lastSyncAt = 0L
         config.channelId = targetChannel.id
         config.putChannelParams(params.toMap())
         config.spaceId = spaceId
@@ -335,7 +333,10 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    /** OneDrive/S3/WebDAV 创建/加入：先探测能力，能力不足禁止写入。 */
+    /**
+     * 纯纯写作式开启同步：登录网盘后自动判断——网盘里已有同步数据
+     * 就取钥匙加入并拉取合并，没有就自动创建。用户不填任何密钥。
+     */
     fun setupObjectChannel(target: SyncChannel, create: Boolean, confirmMerge: Boolean) {
         run {
             val params = formState.toParams()
@@ -348,22 +349,53 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             val caps = SyncChannels.probe(target, adapter)
             SyncChannels.requireWritable(caps)
             val keys = SyncSpaceKeys(context)
+            val cloud = SyncCloudKey.read(adapter)
+            val metaExists = adapter.get(SyncEngine.META_KEY) != null
             val spaceId: String
-            if (create) {
-                requireEmptyRemote(adapter)
+            if (cloud != null) {
+                try {
+                    SyncCloudKey.verifyAgainstMeta(adapter, cloud)
+                    spaceId = cloud.spaceId
+                    keys.installDataKey(spaceId, cloud.dataKey, cloud.epoch)
+                } finally {
+                    SyncCrypto.wipe(cloud.dataKey)
+                }
+            } else if (metaExists) {
+                // 旧版空间还没有网盘钥匙：本机若有该空间密钥则迁移上传，
+                // 否则请先在旧手机开启一次同步完成迁移，数据不作废。
+                val meta = SyncIndexCodec.decodeMeta(
+                    String(adapter.get(SyncEngine.META_KEY)!!.bytes, Charsets.UTF_8)
+                )
+                if (!keys.hasKey(meta.spaceId)) {
+                    throw SyncException.Permanent(
+                        "网盘里是旧版同步数据：请先在旧手机上打开同步一次，" +
+                            "完成自动迁移后再在这台手机登录"
+                    )
+                }
+                val localKey = keys.loadDataKey(meta.spaceId)
+                try {
+                    SyncCloudKey.ensureUploaded(
+                        adapter, meta.spaceId, localKey, keys.keyEpoch(meta.spaceId)
+                    )
+                } finally {
+                    SyncCrypto.wipe(localKey)
+                }
+                spaceId = meta.spaceId
+            } else {
                 val created = keys.createSpace()
                 spaceId = created.first
-            } else {
-                spaceId = verifyJoinRemote(adapter, joinSpaceId.trim(), joinRecovery)
-                keys.joinWithRecoveryKey(spaceId, joinRecovery)
+                val dataKey = keys.loadDataKey(spaceId)
+                try {
+                    SyncCloudKey.ensureUploaded(adapter, spaceId, dataKey, 1L)
+                } finally {
+                    SyncCrypto.wipe(dataKey)
+                }
             }
             try {
                 store.joinSync(spaceId, appearanceSync = false, confirmMerge)
             } catch (e: Exception) {
-                keys.forgetSpace(spaceId)
                 throw e
             }
-            // 保存前重读凭据来源：探测中 OneDrive 令牌可能已刷新轮换。
             saveChannelConfig(
                 target, spaceId, params,
                 formState.credentials(target, credentialSource(target, credentials)),
@@ -372,11 +404,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             if (target == SyncChannel.ONEDRIVE) {
                 OneDriveAuthStaging.clearStagedTokens(context)
             }
-            withContext(Dispatchers.Main) {
-                formState.clearSecrets()
-                joinRecovery = ""
-            }
-            "网盘已连接。请点「立即同步」完成首次同步。"
+            withContext(Dispatchers.Main) { formState.clearSecrets() }
+            SyncScheduler.enqueueManual(context)
+            "同步已开启，正在同步。"
         }
     }
 
@@ -467,45 +497,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         mergeConfirm = true
     }
 
-    /** 测试连接：只探测不保存（服务端只查 /v1/meta，不登录）。 */
-    fun testConnection(target: SyncChannel) {
-        run {
-            val params = formState.toParams()
-            val result = when (target) {
-                SyncChannel.LOCAL -> "本地目录无需测试连接，创建/加入时选择目录。"
-                SyncChannel.SERVER -> {
-                    val meta = ServerSyncAdapter.fetchMeta(
-                        params.serverBaseUrl,
-                        connectTimeoutMs = params.connectTimeoutMs,
-                        readTimeoutMs = params.readTimeoutMs,
-                        allowInsecureHttp = params.serverAllowInsecureHttp
-                    )
-                    "服务端可达：版本 ${meta.serverVersion}，API ${meta.apiVersion}，" +
-                        "条件写=${meta.conditionalWrite} 强一致列举=${meta.consistentList}" +
-                        " 原子写=${meta.atomicWrite}。登录后还会校验令牌与空间。"
-                }
-                SyncChannel.S3, SyncChannel.WEBDAV, SyncChannel.ONEDRIVE -> {
-                    val spaceId = config.spaceId
-                    val existing = if (joined && spaceId != null) {
-                        SyncCredentialStore(context).load(spaceId, target)
-                    } else {
-                        emptyMap()
-                    }
-                    val adapter = SyncChannels.buildAdapter(
-                        context, target, params,
-                        formState.credentials(
-                            target, credentialSource(target, existing)
-                        ),
-                        spaceId, null
-                    )
-                    val caps = SyncChannels.probe(target, adapter)
-                    SyncChannels.describe(caps)
-                }
-            }
-            result
-        }
-    }
-
     /** 已加入时保存渠道配置修改（凭据留空保留已保存值），保存前探测。 */
     fun saveEditedChannel() {
         run {
@@ -538,7 +529,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 spaceId, config.treeUri
             )
             val caps = SyncChannels.probe(currentChannel, adapter)
-            SyncChannels.requireWritable(caps)
             val existingMeta = adapter.get(SyncEngine.META_KEY)
             if (existingMeta != null) {
                 val meta = SyncIndexCodec.decodeMeta(
@@ -565,8 +555,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             }
             withContext(Dispatchers.Main) {
                 formState.clearSecrets()
+                testMessage = null
             }
-            "网盘设置已保存。同步前会再次检查读写权限。"
+            "已保存。"
         }
     }
 
@@ -646,17 +637,17 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             ).widthIn(max = 640.dp).fillMaxSize()
         ) {
             PreferencesHeader(tr("网盘同步", "網盤同步", "Cloud sync")) {
-                if (!busy) { if (!joined && wizardStep > 0) wizardStep-- else close() }
+                if (!busy) close()
             }
             Column(
-                Modifier.fillMaxWidth().weight(1f).clipToBounds().verticalScroll(key(joined, wizardStep) { rememberScrollState() })
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                     .padding(bottom = 40.dp)
             ) {
                 Text(
                     tr(
-                        "日记在本机加密后再上传。同步仍在测试，加密尚未通过独立安全审查。",
-                        "日記先加密再上傳，網盤裡只有密文。同步仍在測試，加密未經獨立安全審查。",
-                        "Entries are encrypted before upload; only ciphertext reaches your cloud. Sync is still in testing and encryption is not independently reviewed."
+                        "登录网盘就能同步，换手机登录同一账号自动拉取。网盘账号就是钥匙，请保护好。同步仍在测试。",
+                        "登入網盤就能同步，換手機登入同一帳號自動拉取。網盤帳號就是鑰匙，請保護好。同步仍在測試。",
+                        "Sign in to your cloud to sync; on a new phone, sign in with the same account to pull everything back. Your cloud account is the key — keep it safe. Sync is still in testing."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -697,7 +688,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             enabled = false
                         ) {}
                         SyncRow(
-                            tr("待同步记录", "還沒同步的", "Waiting to sync"),
+                            tr("还没同步的", "還沒同步的", "Waiting to sync"),
                             (status?.pendingCount ?: 0).toString(),
                             enabled = false
                         ) {}
@@ -726,16 +717,16 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 val report = SyncRunner.runOnce(context)
                                 when {
                                     report == null -> "同步未开启"
-                                    !report.succeeded -> "同步未完成，请检查网络和网盘后重试。"
-                                    report.state == SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
-                                    else -> "同步完成，上传 ${report.pushed} 条，下载 ${report.pulled} 条。"
+                                    report.succeeded ->
+                                        "同步完成：推送 ${report.pushed}，拉取 ${report.pulled}" +
+                                            if (report.conflicts > 0) "，新冲突 ${report.conflicts}" else ""
+                                    else -> "同步未完成：${report.errors.firstOrNull() ?: "请重试"}"
                                 }
                             }
                         }
                     }
                 }
                 if (!joined) {
-                    WizardSteps(wizardStep)
                     if (wizardStep == 0) {
                     SyncGroup(tr("选择网盘", "選擇網盤", "Choose cloud")) {
                         syncWizardChannels.forEach { option ->
@@ -746,14 +737,28 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 enabled = !busy
                             ) {
                                 selectedChannel = option.id
+                                testMessage = null
                             }
                         }
+                        Text(
+                            tr(
+                                "百度网盘、115 暂不支持。",
+                                "百度網盤、115 暫不支援。",
+                                "Baidu Netdisk and 115 aren't supported yet."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
                     }
-                    Button(
-                        onClick = { wizardStep = 1 }, enabled = !busy,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = JournalStyle.pageInset, vertical = 16.dp)
-                            .heightIn(min = 48.dp)
-                    ) { Text(tr("下一步", "下一步", "Continue")) }
+                    SyncGroup(tr("下一步", "下一步", "Next")) {
+                        SyncRow(
+                            tr("下一步", "下一步", "Next"),
+                            channelName(channel),
+                            enabled = !busy,
+                            actionLabel = tr("继续", "繼續", "Continue")
+                        ) { wizardStep = 1 }
+                    }
                     }
                     if (wizardStep == 1) {
                     SyncGroup(
@@ -764,20 +769,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             channel, formState, enabled = !busy,
                             onOneDriveLogin = { startOneDriveLogin() }
                         )
-                        if (channel != SyncChannel.LOCAL) {
-                            SyncRow(
-                                tr("测试连接", "測試連線", "Test connection"),
-                                tr(
-                                    "检查网盘读写权限，不保存密码",
-                                    "先確認能不能連上，不儲存密碼",
-                                    "Checks the connection first; saves nothing"
-                                ),
-                                enabled = !busy
-                            ) { testConnection(channel) }
-                        }
                         val missing = channelLoginMissing(channel, formState)
                         if (missing.isNotEmpty()) {
-                            var missingText = tr("还需要", "還需要", "Still needed: ")
+                            var missingText = tr("还差：", "還差：", "Still needed: ")
                             for ((index, key) in missing.withIndex()) {
                                 if (index > 0) missingText += "、"
                                 missingText += loginMissingLabel(key)
@@ -792,204 +786,33 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             )
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
-                    SyncGroup(null) {
+                    SyncGroup(tr("下一步", "下一步", "Next")) {
                         SyncRow(
                             tr("上一步", "上一步", "Back"),
                             null,
                             enabled = !busy,
                             actionLabel = tr("返回", "返回", "Back")
                         ) { wizardStep = 0 }
-                        SyncRow(
-                            tr("下一步", "下一步", "Next"),
-                            if (channel == SyncChannel.WEBDAV) {
-                                tr(
-                                    "WebDAV 目前只能测试连接",
-                                    "WebDAV 目前只能測試連線",
-                                    "WebDAV can only test the connection for now"
-                                )
-                            } else {
-                                tr(
-                                    "第一次用就创建，换手机就加入",
-                                    "第一次用就建立，換手機就加入",
-                                    "Create the first time, join on a new phone"
-                                )
-                            },
-                            enabled = !busy &&
-                                channelLoginMissing(channel, formState).isEmpty(),
-                            actionLabel = tr("继续", "繼續", "Continue")
-                        ) { wizardStep = 2 }
-                    }
-                    }
-                    if (wizardStep == 2) {
-                    SyncGroup(tr("完成", "完成", "Finish")) {
-                        // channel 经净化只可能是 OneDrive / S3 / WebDAV；
-                        // LOCAL / SERVER 分支保留代码但向导不可达，
-                        // 已加入用户走下方 joined 区，不受影响。
-                        when (channel) {
-                            SyncChannel.LOCAL -> Unit
-                            SyncChannel.WEBDAV -> Text(
-                                tr("这个 WebDAV 服务还不能保证多台设备同时写入不出错，所以暂不开放同步，只能测试连接。", "這個 WebDAV 服務還不能保證多台裝置同時寫入不出錯，所以暫不開放同步，只能測試連線。", "This WebDAV service can't yet guarantee safe writes from several devices, so sync stays off; you can still test the connection."),
-                                modifier = Modifier.padding(14.dp),
-                                style = MaterialTheme.typography.bodySmall
+                        if (channel == SyncChannel.WEBDAV) {
+                            Text(
+                                tr("这个 WebDAV 服务还不能保证多台设备同时写入不出错，暂不开放同步。", "這個 WebDAV 服務還不能保證多台裝置同時寫入不出錯，暫不開放同步。", "This WebDAV service can't yet guarantee safe writes from several devices, so sync stays off for now."),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                             )
-                            SyncChannel.S3, SyncChannel.ONEDRIVE -> {
-                                SyncRow(
-                                    tr("第一次同步", "第一次同步", "First sync"),
-                                    tr(
-                                        "加密后上传到网盘",
-                                        "加密後上傳到網盤",
-                                        "Encrypted, then uploaded"
-                                    ),
-                                    enabled = !busy
-                                ) {
-                                    askMerge { confirm ->
-                                        setupObjectChannel(channel, true, confirm)
-                                    }
-                                }
-                                JoinFields(
-                                    joinSpaceId, { joinSpaceId = it },
-                                    joinRecovery, { joinRecovery = it },
-                                    !busy
-                                )
-                                SyncRow(
-                                    tr("加入已有同步", "加入已有同步", "Join existing sync"),
-                                    tr(
-                                        "换手机时填旧手机上的恢复密钥",
-                                        "換手機時填舊手機上的恢復金鑰",
-                                        "On a new phone, enter the recovery key from the old one"
-                                    ),
-                                    enabled = !busy && joinRecovery.isNotBlank()
-                                ) {
-                                    askMerge { confirm ->
-                                        setupObjectChannel(channel, false, confirm)
-                                    }
-                                }
-                            }
-                            SyncChannel.SERVER -> {
-                                Column(
-                                    Modifier.padding(
-                                        horizontal = 14.dp, vertical = 10.dp
-                                    ),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = formState.serverSpaceName,
-                                        onValueChange = {
-                                            formState.serverSpaceName = it
-                                        },
-                                        label = {
-                                            Text(
-                                                tr(
-                                                    "新空间名称",
-                                                    "新空間名稱",
-                                                    "New space name"
-                                                )
-                                            )
-                                        },
-                                        singleLine = true,
-                                        enabled = !busy,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                SyncRow(
-                                    tr("登录并创建空间", "登入並建立空間", "Log in and create space"),
-                                    tr(
-                                        "生成恢复密钥；服务端只存密文",
-                                        "產生恢復金鑰；伺服器只存密文",
-                                        "Creates a recovery key; server stores ciphertext only"
-                                    ),
-                                    enabled = !busy
-                                ) {
-                                    askMerge { confirm ->
-                                        setupServer(true, confirm)
-                                    }
-                                }
-                                SyncRow(
-                                    tr("登录并列出我的空间", "登入並列出我的空間", "Log in and list my spaces"),
-                                    tr(
-                                        "先选空间，再加入",
-                                        "先選空間，再加入",
-                                        "Pick a space, then join"
-                                    ),
-                                    enabled = !busy
-                                ) {
-                                    run {
-                                        val params = formState.toParams()
-                                        require(
-                                            formState.serverPassword.isNotEmpty()
-                                        ) { "请填写登录密码" }
-                                        val login = ServerSyncAdapter.login(
-                                            baseUrl = params.serverBaseUrl,
-                                            username = params.serverUsername,
-                                            password = formState.serverPassword,
-                                            deviceName = params.serverDeviceName
-                                                .ifBlank { "Android" },
-                                            allowInsecureHttp =
-                                                params.serverAllowInsecureHttp,
-                                            connectTimeoutMs =
-                                                params.connectTimeoutMs,
-                                            readTimeoutMs = params.readTimeoutMs
-                                        )
-                                        val spaces = ServerSyncAdapter.listSpaces(
-                                            baseUrl = params.serverBaseUrl,
-                                            token = login.token,
-                                            allowInsecureHttp =
-                                                params.serverAllowInsecureHttp,
-                                            connectTimeoutMs =
-                                                params.connectTimeoutMs,
-                                            readTimeoutMs = params.readTimeoutMs
-                                        )
-                                        withContext(Dispatchers.Main) {
-                                            serverSpaces = spaces
-                                            if (spaces.size == 1) {
-                                                joinSpaceId = spaces[0].spaceId
-                                            }
-                                        }
-                                        "已登录：${login.username}，共 ${spaces.size} 个空间。" +
-                                            "注意：本次登录已在服务端登记一台设备，" +
-                                            "加入时还会再登记一次，未用设备可在服务端撤销。"
-                                    }
-                                }
-                                serverSpaces.forEach { space ->
-                                    ChannelChoiceRow(
-                                        name = space.name.ifBlank { space.spaceId },
-                                        subtitle = space.spaceId +
-                                            " · ${space.objectCount} 个对象",
-                                        selected = joinSpaceId == space.spaceId,
-                                        enabled = !busy
-                                    ) { joinSpaceId = space.spaceId }
-                                }
-                                JoinFields(
-                                    joinSpaceId, { joinSpaceId = it },
-                                    joinRecovery, { joinRecovery = it },
-                                    !busy
-                                )
-                                SyncRow(
-                                    tr("加入所选空间", "加入所選空間", "Join selected space"),
-                                    tr(
-                                        "需恢复密钥才能解密",
-                                        "需恢復金鑰才能解密",
-                                        "Recovery key required to decrypt"
-                                    ),
-                                    enabled = !busy &&
-                                        joinSpaceId.isNotBlank() &&
-                                        joinRecovery.isNotBlank()
-                                ) {
-                                    askMerge { confirm ->
-                                        setupServer(false, confirm)
-                                    }
+                        } else {
+                            SyncRow(
+                                tr("开启同步", "開啟同步", "Turn on sync"),
+                                tr("登录同一网盘账号的手机会自动同步", "登入同一網盤帳號的手機會自動同步", "Phones signed in to the same cloud account sync automatically"),
+                                enabled = !busy &&
+                                    channelLoginMissing(channel, formState).isEmpty(),
+                                actionLabel = tr("开启", "開啟", "Turn on")
+                            ) {
+                                askMerge { confirm ->
+                                    setupObjectChannel(channel, true, confirm)
                                 }
                             }
                         }
-                    }
-                    SyncGroup(tr("上一步", "上一步", "Back")) {
-                        SyncRow(
-                            tr("上一步", "上一步", "Back"),
-                            channelName(channel),
-                            enabled = !busy,
-                            actionLabel = tr("返回", "返回", "Back")
-                        ) { wizardStep = 1 }
                     }
                     }
                 }
@@ -1066,139 +889,22 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                     )
                                 }
                                 SyncRow(
-                                    tr("测试连接", "測試連線", "Test connection"),
-                                    null,
-                                    enabled = !busy
-                                ) { testConnection(currentChannel) }
-                                SyncRow(
                                     tr("保存", "儲存", "Save"),
-                                    tr(
-                                        "先探测，失败不保存",
-                                        "先探測，失敗不儲存",
-                                        "Probes first; failure saves nothing"
-                                    ),
+                                    null,
                                     enabled = !busy
                                 ) { saveEditedChannel() }
                             }
                         }
                     }
-                    SyncGroup(tr("已登录设备", "已登入裝置", "Signed-in devices")) {
-                        SyncRow(
-                            tr("加载设备列表", "載入裝置列表", "Load devices"),
-                            tr(
-                                "登记本机并列出设备（需渠道可达）",
-                                "登記本機並列出裝置（需渠道可達）",
-                                "Register this device and list devices"
-                            ),
-                            enabled = !busy
-                        ) { loadDevices() }
-                        if (devicesLoaded && devices.isEmpty()) {
-                            SyncRow(
-                                tr("暂无设备登记记录", "暫無裝置登記記錄", "No device registrations"),
-                                null,
-                                enabled = false
-                            ) {}
-                        }
-                        devices.forEach { device ->
-                            val isSelf = device.deviceId == status?.deviceId
-                            SyncRow(
-                                (if (isSelf) {
-                                    tr("本机", "本機", "This device")
-                                } else {
-                                    tr("设备", "裝置", "Device")
-                                }) + " " + device.deviceId.take(8) + "…",
-                                (if (device.revoked) {
-                                    tr("已撤销", "已撤銷", "Revoked")
-                                } else {
-                                    tr("活跃", "活躍", "Active")
-                                }) + " · " + tr("密钥世代", "金鑰世代", "Key epoch") +
-                                    " ${device.keyEpoch} · " +
-                                    DateFormat.getDateTimeInstance()
-                                        .format(Date(device.wallTimeEpochMilli)),
-                                enabled = !busy && !isSelf && !device.revoked,
-                                actionLabel = tr("撤销", "撤銷", "Revoke")
-                            ) { revokeTarget = device }
-                        }
-                        if (currentChannel == SyncChannel.SERVER &&
-                            serverDevices.isNotEmpty()
-                        ) {
-                            Text(
-                                tr(
-                                    "服务端令牌：撤销后立即失效。",
-                                    "伺服器令牌：撤銷後立即失效。",
-                                    "Server tokens: revocation takes effect at once."
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.padding(
-                                    horizontal = 14.dp, vertical = 8.dp
-                                )
-                            )
-                            serverDevices.forEach { device ->
-                                SyncRow(
-                                    device.name.ifBlank { device.deviceId.take(8) } +
-                                        if (device.current) {
-                                            "（" + tr("本机", "本機", "this device") + "）"
-                                        } else {
-                                            ""
-                                        },
-                                    if (device.revoked) {
-                                        tr("令牌已撤销", "令牌已撤銷", "Token revoked")
-                                    } else {
-                                        tr("令牌有效", "令牌有效", "Token active")
-                                    },
-                                    enabled = !busy && !device.current &&
-                                        !device.revoked,
-                                    actionLabel = tr("撤销", "撤銷", "Revoke")
-                                ) { revokeServerTarget = device }
-                            }
-                        }
-                        SyncRow(
-                            tr("轮换数据密钥", "輪換資料金鑰", "Rotate data key"),
-                            tr(
-                                "新世代密钥，重加密远端对象，恢复密钥更换。撤销设备后必须轮换。",
-                                "新世代金鑰，重加密遠端物件，恢復金鑰更換。撤銷裝置後必須輪換。",
-                                "New key epoch; remote objects re-encrypted, recovery key changes. Required after revoking a device."
-                            ),
-                            enabled = !busy
-                        ) { rotateConfirm = true }
-                    }
-                    SyncGroup(tr("恢复密钥", "恢復金鑰", "Recovery key")) {
-                        SyncRow(
-                            tr("同步编号", "同步編號", "Sync ID"),
-                            config.spaceId,
-                            enabled = false
-                        ) {}
-                        SyncRow(
-                            tr("本机设备 ID", "本機裝置 ID", "This device ID"),
-                            status?.deviceId,
-                            enabled = false
-                        ) {}
-                        SyncRow(
-                            tr("查看恢复密钥", "檢視恢復金鑰", "View recovery key"),
-                            tr("等同密钥，请勿截图或外发", "等同金鑰，請勿截圖或外傳", "As sensitive as the key — don't screenshot or share"),
-                            enabled = !busy
-                        ) {
-                            run {
-                                val spaceId = config.spaceId ?: return@run null
-                                val dataKey = SyncSpaceKeys(context).loadDataKey(spaceId)
-                                try {
-                                    val recovery = SyncCrypto.encodeRecoveryKey(dataKey)
-                                    withContext(Dispatchers.Main) { recoveryShown = recovery }
-                                } finally {
-                                    SyncCrypto.wipe(dataKey)
-                                }
-                                null
-                            }
-                        }
+                    SyncGroup(tr("同步", "同步", "Sync")) {
                         SyncRow(
                             tr("停止同步", "停止同步", "Stop sync"),
-                            tr("暂停后台任务，保留数据与密钥", "暫停背景工作，保留資料與金鑰", "Pauses background work; data and key stay"),
+                            tr("暂停自动同步，日记保留", "暫停自動同步，日記保留", "Pauses automatic sync; diaries stay"),
                             enabled = !busy
                         ) { stopConfirm = true }
                         SyncRow(
-                            tr("断开同步", "斷開同步", "Disconnect sync"),
-                            tr("删除本机密钥与凭据，不删日记", "刪除本機金鑰與憑證，不刪日記", "Deletes local key and credentials; diaries stay"),
+                            tr("断开同步", "斷開同步", "Disconnect"),
+                            tr("退出网盘账号同步，不删日记；重新登录同一账号可恢复", "退出網盤帳號同步，不刪日記；重新登入同一帳號可恢復", "Stops syncing with this cloud account; diaries stay. Sign in again to resume"),
                             enabled = !busy
                         ) { forgetConfirm = true }
                     }
@@ -1222,55 +928,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         }
     }
 
-    if (joinOpen) {
-        PaperDialog(
-            onDismissRequest = { joinOpen = false },
-            title = { Text(tr("加入已有同步", "加入已有同步", "Join existing sync")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = joinSpaceId,
-                        onValueChange = { joinSpaceId = it },
-                        label = { Text(tr("同步编号", "同步編號", "Sync ID")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = joinRecovery,
-                        onValueChange = { joinRecovery = it },
-                        label = { Text(tr("恢复密钥", "恢復金鑰", "Recovery key")) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        tr(
-                            "恢复密钥仅本机校验，不上传、不入日志。",
-                            "恢復金鑰僅本機驗證，不上傳、不入記錄。",
-                            "Checked only on this device; never uploaded or logged."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = joinSpaceId.isNotBlank() &&
-                        joinRecovery.isNotBlank() && !busy,
-                    onClick = {
-                        joinOpen = false
-                        pendingAction = "join"
-                        treePicker.launch(null)
-                    }
-                ) { Text(tr("选择目录", "選擇目錄", "Choose folder")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { joinOpen = false }) {
-                    Text(tr("取消", "取消", "Cancel"))
-                }
-            }
-        )
-    }
     if (mergeConfirm) {
         PaperDialog(
             onDismissRequest = {
@@ -1301,180 +958,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     pendingSetup?.invoke(false)
                     pendingSetup = null
                 }) { Text(tr("仅空白加入", "僅空白加入", "Join only if empty")) }
-            }
-        )
-    }
-    revokeTarget?.let { device ->
-        PaperDialog(
-            onDismissRequest = { revokeTarget = null },
-            title = { Text(tr("撤销这台设备？", "撤銷這台裝置？", "Revoke this device?")) },
-            text = {
-                Text(
-                    tr(
-                        "设备 ${device.deviceId.take(8)}… 将被撤销，包装密钥删除。旧密钥仍可解密旧密文：须轮换数据密钥，并在渠道侧吊销其凭据（如服务端令牌、应用密码），新数据才受保护。",
-                        "裝置 ${device.deviceId.take(8)}… 將被撤銷，包裝金鑰刪除。舊金鑰仍可解密舊密文：須輪換資料金鑰，並在渠道側撤銷其憑證，新資料才受保護。",
-                        "This device will be revoked and its wrapped key deleted. Its old key still decrypts old ciphertext — rotate the data key and revoke its channel credentials to protect new data."
-                    )
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    revokeTarget = null
-                    run {
-                        val spaceId = config.spaceId ?: return@run null
-                        val (adapter, dataKey, previousKey) =
-                            currentAdapterAndKeys()
-                        try {
-                            SyncKeyLifecycle.revokeDevice(
-                                adapter, spaceId, device.deviceId,
-                                device.publicKeyBase64, dataKey,
-                                SyncSpaceKeys(context).keyEpoch(spaceId)
-                            )
-                            withContext(Dispatchers.Main) {
-                                devices = devices.map {
-                                    if (it.deviceId == device.deviceId) {
-                                        it.copy(revoked = true)
-                                    } else {
-                                        it
-                                    }
-                                }
-                            }
-                            "设备已撤销。请立即轮换数据密钥，并在渠道侧吊销该设备凭据。"
-                        } finally {
-                            SyncCrypto.wipe(dataKey)
-                            previousKey?.let { SyncCrypto.wipe(it) }
-                        }
-                    }
-                }) { Text(tr("撤销", "撤銷", "Revoke")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { revokeTarget = null }) {
-                    Text(tr("取消", "取消", "Cancel"))
-                }
-            }
-        )
-    }
-    revokeServerTarget?.let { device ->
-        PaperDialog(
-            onDismissRequest = { revokeServerTarget = null },
-            title = { Text(tr("撤销服务端设备令牌？", "撤銷伺服器裝置令牌？", "Revoke server token?")) },
-            text = {
-                Text(
-                    tr(
-                        "「${device.name}」的令牌立即失效。密钥撤销与轮换需另行操作。",
-                        "「${device.name}」的令牌立即失效。金鑰撤銷與輪換需另行操作。",
-                        "This token stops working at once. Key revocation/rotation are separate steps."
-                    )
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    revokeServerTarget = null
-                    run {
-                        val spaceId = config.spaceId ?: return@run null
-                        val params = SyncChannelParams.fromConfig(config)
-                        val credentials = SyncCredentialStore(context)
-                            .load(spaceId, SyncChannel.SERVER)
-                        val token = credentials[SyncCredentialKeys.SERVER_TOKEN]
-                            ?: throw SyncException.Permanent("尚未保存服务端令牌")
-                        ServerSyncAdapter.revokeDevice(
-                            baseUrl = params.serverBaseUrl,
-                            token = token,
-                            deviceId = device.deviceId,
-                            allowInsecureHttp = params.serverAllowInsecureHttp,
-                            connectTimeoutMs = params.connectTimeoutMs,
-                            readTimeoutMs = params.readTimeoutMs
-                        )
-                        withContext(Dispatchers.Main) {
-                            serverDevices = serverDevices.map {
-                                if (it.deviceId == device.deviceId) {
-                                    it.copy(revoked = true)
-                                } else {
-                                    it
-                                }
-                            }
-                        }
-                        "服务端设备令牌已撤销。"
-                    }
-                }) { Text(tr("撤销", "撤銷", "Revoke")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { revokeServerTarget = null }) {
-                    Text(tr("取消", "取消", "Cancel"))
-                }
-            }
-        )
-    }
-    if (rotateConfirm) {
-        PaperDialog(
-            onDismissRequest = { rotateConfirm = false },
-            title = { Text(tr("轮换数据密钥？", "輪換資料金鑰？", "Rotate data key?")) },
-            text = {
-                Text(
-                    tr(
-                        "将生成新世代密钥并重加密远端对象，恢复密钥随之更换，请保存新密钥。活跃设备下次同步自动取得新密钥；已撤销设备取不到。",
-                        "將產生新世代金鑰並重加密遠端物件，恢復金鑰隨之更換，請保存新金鑰。活躍裝置下次同步自動取得新金鑰；已撤銷裝置取不到。",
-                        "A new key epoch re-encrypts remote objects; save the new recovery key. Active devices get the new key on next sync; revoked ones don't."
-                    )
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    rotateConfirm = false
-                    run {
-                        val spaceId = config.spaceId ?: return@run null
-                        val deviceId = status?.deviceId
-                            ?: throw SyncException.Permanent("本机设备身份缺失")
-                        val (adapter, dataKey, previousKey) =
-                            currentAdapterAndKeys()
-                        SyncCrypto.wipe(dataKey)
-                        previousKey?.let { SyncCrypto.wipe(it) }
-                        val result = SyncDeviceOperations.rotate(
-                            adapter, spaceId, deviceId,
-                            SyncSpaceKeys(context), store.openSyncReplica()
-                        )
-                        withContext(Dispatchers.Main) {
-                            recoveryShown = result.recoveryKey
-                        }
-                        buildString {
-                            append("密钥已轮换到世代 ${result.newEpoch}，")
-                            append("重加密对象 ${result.reencryptedObjects} 个。")
-                            append("请保存弹窗中的新恢复密钥，旧恢复密钥已失效。")
-                            result.reencryptError?.let {
-                                append("重加密未完全完成：$it")
-                                append("（旧密钥保留为上一世代，可稍后再次轮换或重跑）")
-                            }
-                        }
-                    }
-                }) { Text(tr("轮换", "輪換", "Rotate")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { rotateConfirm = false }) {
-                    Text(tr("取消", "取消", "Cancel"))
-                }
-            }
-        )
-    }
-    recoveryShown?.let { recovery ->
-        PaperDialog(
-            onDismissRequest = { recoveryShown = null },
-            title = { Text(tr("恢复密钥", "恢復金鑰", "Recovery key")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        tr(
-                            "请离线保存。恢复密钥与本机密钥都丢失时，同步数据无法解密。",
-                            "請離線保存。恢復金鑰與本機金鑰都遺失時，同步資料無法解密。",
-                            "Store it offline. If both it and the device key are lost, synced data can't be decrypted."
-                        )
-                    )
-                    Text(recovery, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { recoveryShown = null }) {
-                    Text(tr("我已保存", "我已保存", "I saved it"))
-                }
             }
         )
     }
@@ -1513,9 +996,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             text = {
                 Text(
                     tr(
-                        "删除本机密钥与渠道凭据并停止同步（服务端令牌尽力撤销）。日记保留；无恢复密钥无法重新加入。",
-                        "刪除本機金鑰與渠道憑證並停止同步（伺服器令牌盡力撤銷）。日記保留；無恢復金鑰無法重新加入。",
-                        "Deletes the local key and credentials and stops sync (server token revoked best-effort). Diaries stay; without the recovery key you can't rejoin."
+                        "断开后这台手机不再同步，日记保留。重新登录同一网盘账号即可恢复同步。",
+                        "斷開後這台手機不再同步，日記保留。重新登入同一網盤帳號即可恢復同步。",
+                        "This phone stops syncing; diaries stay. Sign in with the same cloud account to resume."
                     )
                 )
             },
@@ -1627,7 +1110,7 @@ private fun WizardSteps(step: Int) {
 private fun loginMissingLabel(key: String): String = when (key) {
     "serverUrl" -> tr("服务地址", "服務地址", "server URL")
     "davUrl" -> tr("WebDAV 地址", "WebDAV 地址", "WebDAV URL")
-    "endpoint" -> tr("服务地址", "服務地址", "endpoint")
+    "endpoint" -> tr("端点", "端點", "endpoint")
     "region" -> tr("区域", "區域", "region")
     "bucket" -> tr("存储桶", "儲存桶", "bucket")
     "accessKeyId" -> tr("访问密钥 ID", "存取金鑰 ID", "access key ID")
@@ -1686,7 +1169,7 @@ private fun ChannelChoiceRow(
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().heightIn(min = JournalStyle.rowHeight)
+        Modifier.fillMaxWidth().heightIn(min = 53.dp)
             .clickable(enabled = enabled) { action() }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1714,34 +1197,11 @@ private fun ChannelChoiceRow(
 }
 
 @Composable
-private fun JoinFields(
-    spaceId: String,
-    onSpaceId: (String) -> Unit,
-    recovery: String,
-    onRecovery: (String) -> Unit,
-    enabled: Boolean
-) {
-    Column(
-        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        OutlinedTextField(
-            value = recovery,
-            onValueChange = onRecovery,
-            label = { Text(tr("恢复密钥", "恢復金鑰", "Recovery key")) },
-            visualTransformation = PasswordVisualTransformation(),
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-}
-
-@Composable
-private fun SyncGroup(name: String?, content: @Composable ColumnScope.() -> Unit) {
+private fun SyncGroup(name: String, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
-    if (name != null) Text(
+    Text(
         name,
-        Modifier.padding(JournalStyle.groupInsets)
+        Modifier.padding(start = 21.dp, end = 21.dp, top = 19.dp, bottom = 8.dp)
             .semantics { heading() },
         color = colors.onSurfaceVariant,
         style = MaterialTheme.typography.titleSmall
@@ -1765,7 +1225,7 @@ private fun SyncRow(
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().heightIn(min = JournalStyle.rowHeight)
+        Modifier.fillMaxWidth().heightIn(min = 53.dp)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

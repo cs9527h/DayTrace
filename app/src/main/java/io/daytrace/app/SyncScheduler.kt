@@ -87,6 +87,9 @@ internal object SyncRunner {
                 SyncCrypto.wipe(dataKey)
                 dataKey = adopted
             }
+            // 旧空间迁移：本机已有密钥时自动把钥匙存入网盘，
+            // 之后换手机登录同一账号即可自动取得，已上传数据不作废。
+            SyncCloudKey.ensureUploaded(adapter, spaceId, dataKey, keys.keyEpoch(spaceId))
             previousKey = keys.loadPreviousDataKey(spaceId)
             SyncDeviceOperations.ensureRegistered(
                 adapter, spaceId, deviceId, keys, dataKey,
@@ -103,9 +106,7 @@ internal object SyncRunner {
                 keyEpoch = keys.keyEpoch(spaceId)
             )
             val report = engine.sync(adapter)
-            if (report.state == io.daytrace.app.sync.SyncState.CONFLICTED) {
-                config.lastError = "有不同版本的日记需要你确认。"
-            } else if (report.succeeded) {
+            if (report.succeeded) {
                 config.lastSyncAt = System.currentTimeMillis()
                 config.lastError = null
                 config.pausedForKey = false
@@ -198,9 +199,8 @@ internal object SyncScheduler {
     suspend fun checkOnStartup(context: Context) {
         val config = SyncExperimentConfig(context)
         if (!config.enabled || !config.autoSync) return
-        val pending = runCatching { Store.get(context).syncStatus().pendingCount }
-            .getOrDefault(0)
-        if (pending > 0) enqueueManual(context)
+        // 打开应用即检查拉取（纯纯写作式），不只看本机待推送队列。
+        enqueueManual(context)
     }
 
     /** 自动定期同步开关（6 小时周期，系统可推迟）。 */

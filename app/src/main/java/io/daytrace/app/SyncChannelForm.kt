@@ -170,7 +170,6 @@ internal fun ChannelForm(
     onOneDriveLogin: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
-    var advanced by remember(channel) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -217,7 +216,7 @@ internal fun ChannelForm(
             }
             SyncChannel.S3 -> {
                 FormField(
-                    tr("服务地址", "服務地址", "Endpoint"),
+                    tr("端点", "端點", "Endpoint"),
                     state.s3Endpoint, { state.s3Endpoint = it }, enabled,
                     "https://s3.amazonaws.com"
                 )
@@ -242,9 +241,9 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "请用最小权限、可吊销的密钥；Keystore 加密保存，不进偏好/备份。MinIO/R2/OSS/AWS 未真实验证，先测试连接。",
-                        "請用最小權限、可撤銷的金鑰；Keystore 加密保存，不進偏好/備份。MinIO/R2/OSS/AWS 未真實驗證，先測試連線。",
-                        "Use a least-privilege, revocable key; Keystore-encrypted, never in prefs or backups. MinIO/R2/OSS/AWS unverified on real services — test first."
+                        "请用最小权限、可吊销的密钥；Keystore 加密保存，不进偏好/备份。MinIO/R2/OSS/AWS 未真实验证。",
+                        "請用最小權限、可撤銷的金鑰；Keystore 加密保存，不進偏好/備份。MinIO/R2/OSS/AWS 未真實驗證。",
+                        "Use a least-privilege, revocable key; Keystore-encrypted, never in prefs or backups. MinIO/R2/OSS/AWS unverified on real services."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
@@ -294,9 +293,9 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "推荐可吊销的应用密码；Keystore 加密保存。Nextcloud/坚果云未真实验证，先测试连接。",
-                        "推薦可撤銷的應用密碼；Keystore 加密保存。Nextcloud/堅果雲未真實驗證，先測試連線。",
-                        "App passwords recommended (revocable); Keystore-encrypted. Nextcloud/Jianguoyun unverified on real services — test first."
+                        "推荐可吊销的应用密码；Keystore 加密保存。Nextcloud/坚果云未真实验证。",
+                        "推薦可撤銷的應用密碼；Keystore 加密保存。Nextcloud/堅果雲未真實驗證。",
+                        "App passwords recommended (revocable); Keystore-encrypted. Nextcloud/Jianguoyun unverified on real services."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
@@ -340,69 +339,12 @@ internal fun ChannelForm(
                 }
                 Text(
                     tr(
-                        "会在浏览器里打开微软登录页。登录后先点「测试连接」，确认能同步再继续。",
-                        "會在瀏覽器裡打開微軟登入頁。登入後先點「測試連線」，確認能同步再繼續。",
-                        "Microsoft sign-in opens in your browser. Afterwards, tap Test connection before continuing."
+                        "会在浏览器里打开微软登录页，登录后点「开启同步」。",
+                        "會在瀏覽器裡打開微軟登入頁，登入後點「開啟同步」。",
+                        "Microsoft sign-in opens in your browser. Then tap Turn on sync."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
-                )
-            }
-        }
-        if (channel != SyncChannel.LOCAL) {
-            TextButton(
-                onClick = { advanced = !advanced },
-                enabled = enabled
-            ) {
-                Text(
-                    if (advanced) {
-                        tr("收起高级设置", "收起進階設定", "Hide advanced")
-                    } else {
-                        tr("高级设置", "進階設定", "Advanced")
-                    }
-                )
-            }
-            if (advanced) {
-                when (channel) {
-                    SyncChannel.S3 -> {
-                        FormField(
-                            tr("文件夹前缀", "資料夾前綴", "Folder prefix"),
-                            state.s3Prefix, { state.s3Prefix = it }, enabled
-                        )
-                        FormField(
-                            tr("会话令牌（可空）", "工作階段令牌（可空）", "Session token (optional)"),
-                            state.s3SessionToken, { state.s3SessionToken = it },
-                            enabled, secretHint, password = true
-                        )
-                        FormSwitch(
-                            tr("Path-style 地址", "Path-style 地址", "Path-style URLs"),
-                            state.s3PathStyle, { state.s3PathStyle = it }, enabled
-                        )
-                    }
-                    SyncChannel.WEBDAV -> FormField(
-                        tr("子文件夹", "子資料夾", "Subfolder"),
-                        state.davPrefix, { state.davPrefix = it }, enabled
-                    )
-                    SyncChannel.ONEDRIVE -> FormField(
-                        tr("子文件夹", "子資料夾", "Subfolder"),
-                        state.oneDrivePrefix, { state.oneDrivePrefix = it }, enabled
-                    )
-                    SyncChannel.SERVER, SyncChannel.LOCAL -> Unit
-                }
-                FormField(
-                    tr("连接超时（毫秒）", "連線逾時（毫秒）", "Connect timeout (ms)"),
-                    state.connectTimeoutMs, { state.connectTimeoutMs = it },
-                    enabled, numeric = true
-                )
-                FormField(
-                    tr("读取超时（毫秒）", "讀取逾時（毫秒）", "Read timeout (ms)"),
-                    state.readTimeoutMs, { state.readTimeoutMs = it },
-                    enabled, numeric = true
-                )
-                FormField(
-                    tr("最大重试次数", "最大重試次數", "Max attempts"),
-                    state.maxAttempts, { state.maxAttempts = it },
-                    enabled, numeric = true
                 )
             }
         }
