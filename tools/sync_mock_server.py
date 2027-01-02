@@ -54,12 +54,14 @@ class Store:
         self.objects = {}
         self.uploads = {}  # upload_id -> {key, meta, parts:{n:(etag,body)}}
         self.dirs = set()  # WebDAV 集合（逻辑路径，无首尾斜杠）
+        self.buckets = {"testbucket"}  # S3 已存在的桶
 
     def reset(self):
         with self.lock:
             self.objects.clear()
             self.uploads.clear()
             self.dirs.clear()
+            self.buckets = {"testbucket"}
 
 
 S3 = Store()
@@ -278,6 +280,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._s3_error(400, "InvalidBucketName")
         full_key = f"{bucket}/{key}" if key else bucket
 
+        # 桶级操作：HEAD 查桶、PUT 建桶；桶不存在时对象操作 NoSuchBucket。
+        if not key and self.command == "HEAD":
+            with S3.lock:
+                exists = bucket in S3.buckets
+            if exists:
+                return self._send(200, b"")
+            return self._s3_error(404, "NoSuchBucket")
+        if not key and self.command == "PUT":
+            with S3.lock:
+                S3.buckets.add(bucket)
+            return self._send(200, b"")
+        with S3.lock:
+            bucket_exists = bucket in S3.buckets
+        if not bucket_exists:
+            return self._s3_error(404, "NoSuchBucket")
         if self.command == "GET" and not key:
             return self._s3_list(bucket, query)
         if self.command == "POST" and "uploads" in query:

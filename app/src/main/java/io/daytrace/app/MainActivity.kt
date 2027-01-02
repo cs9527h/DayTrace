@@ -30,6 +30,8 @@ class Session : ViewModel() {
     var editing by mutableStateOf<Entry?>(null)
     var settings by mutableStateOf(false)
     var profile by mutableStateOf(false)
+    // 邮票墙点选的日期：关个人页后由日记页打开当天，消费后清空。
+    var pendingDay by mutableStateOf<java.time.LocalDate?>(null)
     var viewer by mutableStateOf<Pair<List<String>,Int>?>(null)
     var locked by mutableStateOf(true)
     var stopped:Long? = null
@@ -155,7 +157,9 @@ private fun Diary(
                     else session.editing = it ?: entry
                 } },
                 { session.profile = true }, view, fail,
-                visible = !session.profile && !session.settings && session.editing == null && session.viewer == null)
+                visible = !session.profile && !session.settings && session.editing == null && session.viewer == null,
+                pendingDay = session.pendingDay,
+                onPendingDayConsumed = { session.pendingDay = null })
         }
         // Keep navigation and the browsing index, never an outgoing page or its popups.
         if (session.settings) {
@@ -169,7 +173,8 @@ private fun Diary(
         } else if (session.profile && entries != null) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).enterMotion()) {
             pages.SaveableStateProvider("profile") {
-                Profile(entries!!, store, { session.profile = false }, { session.settings = true }, fail)
+                Profile(entries!!, store, { session.profile = false }, { session.settings = true }, fail,
+                    onOpenDay = { day -> session.pendingDay = day; session.profile = false })
             }
             }
         }

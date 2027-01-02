@@ -32,7 +32,10 @@ import org.w3c.dom.Element
  * 能力声明保守：条件写默认不声明。[probeCapabilities] 实测
  * If-None-Match 创建、If-Match 更新、MOVE Overwrite:F 创建三条路径；
  * 创建可用 If-None-Match 或 MOVE 任一实现，但更新必须有 If-Match
- * 才声明 conditionalWrite=true。无法证明原子可见性，不放行会话写入。
+ * 才声明 conditionalWrite=true。atomicWrite 与 S3/OneDrive 同口径：
+ * 条件创建+条件更新实测通过（判定与写入同一请求、过期版本被拒
+ * 且不覆盖）才声明；服务端忽略条件头时如实不声明、拒绝写入，
+ * 不做先查后写的假条件写。
  *
  * 凭据只出现在 Authorization 头中，不入日志与异常；配置 toString 脱敏。
  */
@@ -119,6 +122,19 @@ class WebDavSyncAdapter(
     @Volatile private var blocked = false
     private fun checkWriter() {
         if (blocked) throw SyncException.Capability("未通过写入探测，已暂停")
+    }
+
+    /** 探针结论供上层缓存：创建策略与死属性支持，恢复时一并还原。 */
+    val probeState: Pair<String, Boolean?>
+        get() = createStrategy.name to deadPropsSupported
+
+    /** 恢复已缓存的探针结果（账号/位置不变时免重复探针，增量同步更快）。 */
+    fun restoreCapabilities(caps: Capabilities, strategy: String?, deadProps: Boolean?) {
+        capabilities = caps
+        createStrategy = runCatching { DavCreateStrategy.valueOf(strategy.orEmpty()) }
+            .getOrDefault(DavCreateStrategy.IF_NONE_MATCH)
+        deadPropsSupported = deadProps
+        blocked = !caps.supportsMultiDeviceWrite()
     }
 
     override fun putIfAbsent(key: String, bytes: ByteArray): Boolean {
@@ -262,6 +278,7 @@ class WebDavSyncAdapter(
         capabilities = Capabilities(false, false, false, maxObjectBytes = maxBufferedObjectBytes)
         var owned = false
         var tempOwned = false
+        ensureBaseCollection()
         val options = execute("WebDAV OPTIONS", "OPTIONS", logicalKey = "", collection = true)
         ensureSuccess("WebDAV OPTIONS", options)
         val probeKey = ".daytrace-probe/" + UUID.randomUUID().toString()
@@ -326,12 +343,15 @@ class WebDavSyncAdapter(
             }
         }
         createStrategy = if (ifNoneMatchOk) DavCreateStrategy.IF_NONE_MATCH else DavCreateStrategy.MOVE_OVERWRITE
+        val conditional = (ifNoneMatchOk || moveOk) && ifMatchOk
         capabilities = capabilities.copy(
-            conditionalWrite = (ifNoneMatchOk || moveOk) && ifMatchOk,
+            conditionalWrite = conditional,
             consistentList = listVisible,
+            // 与 S3/OneDrive 同口径：条件创建+更新实测通过才声明原子写。
+            atomicWrite = conditional,
             rangeRead = rangeOk
         )
-        blocked = !capabilities.conditionalWrite || !listVisible
+        blocked = !capabilities.supportsMultiDeviceWrite()
         return capabilities
     }
 
@@ -439,6 +459,64 @@ class WebDavSyncAdapter(
             // 死属性是增强项，失败不影响对象本身；但凭据/网络错误已在 PUT 阶段暴露，
             // 这里只记不支持，避免每次写入多一次失败请求。
             deadPropsSupported = false
+        }
+    }
+
+    /**
+     * 找不到就自动新建：baseUrl 指向的集合不存在时逐级 MKCOL
+     * 建出来（如坚果云里新建 DayTrace 文件夹），与 OneDrive
+     * AppFolder 自动创建同标准。上层路径（如 Nextcloud 的
+     * /remote.php/dav/files/用户）建不了属正常，只要求最终
+     * 集合建好或已存在；建不了明确报错，不假装可用。
+     */
+    private fun ensureBaseCollection() {
+        if (basePath.isEmpty()) return
+        val probe = execute(
+            "WebDAV PROPFIND", "PROPFIND", logicalKey = "",
+            collection = true, headers = mapOf("Depth" to "0")
+        )
+        if (probe.status in 200..299) return
+        if (probe.status == 401 || probe.status == 403) {
+            ensureSuccess("WebDAV PROPFIND", probe)
+        }
+        if (probe.status != 404) ensureSuccess("WebDAV PROPFIND", probe)
+        var current = ""
+        val segments = basePath.trim('/').split("/").filter { it.isNotEmpty() }
+        for ((index, segment) in segments.withIndex()) {
+            current += "/" + segment
+            val result = executeAbsolutePath("WebDAV MKCOL", "MKCOL", current)
+            val last = index == segments.lastIndex
+            when {
+                result.status == 201 || result.status == 405 || result.status == 301 -> Unit
+                !last -> Unit // 上层集合多为服务商固定路径，建不了不拦最终集合
+                else -> throw SyncException.Permanent(
+                    "WebDAV 文件夹不存在且无法自动新建 (HTTP ${result.status})，" +
+                        "请确认地址正确，或先在网盘里建好该文件夹"
+                )
+            }
+        }
+        val verify = execute(
+            "WebDAV PROPFIND", "PROPFIND", logicalKey = "",
+            collection = true, headers = mapOf("Depth" to "0")
+        )
+        if (verify.status == 404) {
+            throw SyncException.Permanent(
+                "WebDAV 文件夹不存在且无法自动新建，请确认地址正确，" +
+                    "或先在网盘里建好该文件夹"
+            )
+        }
+        ensureSuccess("WebDAV PROPFIND", verify)
+    }
+
+    /** 对站点绝对路径发集合请求（建 baseUrl 集合用）。 */
+    private fun executeAbsolutePath(op: String, method: String, absolutePath: String): HttpSyncResult {
+        val portPart = if (baseUrlParsed.port != -1) ":${baseUrlParsed.port}" else ""
+        val url = URL(
+            "${baseUrlParsed.protocol}://${baseUrlParsed.host}$portPart" +
+                percentEncode(absolutePath, keepSlash = true) + "/"
+        )
+        return httpSyncWithRetry(policy, op, sleeper) {
+            httpSyncRequest(policy, method, url, mapOf("Authorization" to authorization), null)
         }
     }
 

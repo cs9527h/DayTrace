@@ -393,6 +393,7 @@ class S3SyncAdapter(
         var conditionalUpdate = false
         var rangeOk = false
         var listVisible = false
+        ensureBucket()
         try {
             val first = "daytrace-probe-v1".toByteArray(StandardCharsets.UTF_8)
             val created = putObjectRaw(remoteKey, first, ifNoneMatch = true, ifMatchEtag = null)
@@ -438,6 +439,47 @@ class S3SyncAdapter(
         )
         blocked = !capabilities.supportsMultiDeviceWrite()
         return capabilities
+    }
+
+    /**
+     * 找不到就自动新建：存储桶不存在时尝试建桶（与 OneDrive
+     * AppFolder 自动创建同标准）。桶名被他人占用、没有建桶
+     * 权限时明确报错说明下一步，不假装可用。
+     */
+    fun ensureBucket() {
+        val head = execute("S3 HEAD(bucket)", "HEAD", null)
+        if (head.status in 200..299) return
+        if (head.status != 404 && head.status != 403) {
+            ensureSuccess("S3 HEAD(bucket)", head)
+        }
+        // us-east-1 与 R2 的 auto 不带 LocationConstraint，其余区域必须带。
+        val body = if (config.region == "us-east-1" || config.region == "auto") {
+            ByteArray(0)
+        } else {
+            ("<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" +
+                "<LocationConstraint>" + xmlEscape(config.region) +
+                "</LocationConstraint></CreateBucketConfiguration>")
+                .toByteArray(StandardCharsets.UTF_8)
+        }
+        val created = execute(
+            "S3 CreateBucket", "PUT", null,
+            headers = mapOf("Content-Type" to "application/xml"),
+            body = body
+        )
+        if (created.status in 200..299) return
+        when (s3ErrorCode(created.body)) {
+            // 已是自己的桶（HEAD 403 多为无 HeadBucket 权限）：继续探针验证读写。
+            "BucketAlreadyOwnedByYou" -> return
+            "BucketAlreadyExists" -> throw SyncException.Permanent(
+                "存储桶名已被占用，请换一个桶名后重试"
+            )
+            "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch" ->
+                throw SyncException.Permanent(
+                    "存储桶不存在，且当前密钥没有建桶权限；" +
+                        "请先在服务商控制台建好桶，或换有权限的密钥"
+                )
+            else -> ensureSuccess("S3 CreateBucket", created)
+        }
     }
 
     override fun toString(): String =

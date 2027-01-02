@@ -30,6 +30,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -73,8 +77,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
@@ -119,6 +125,15 @@ internal fun stampWallDays(entries: List<Entry>, marks: Set<LocalDate>, year: In
     return days.toList()
 }
 
+/** 邮票墙按月分组：月份与月内日期都从近到远，打开先看到最近收集的。 */
+internal fun stampWallMonths(
+    entries: List<Entry>, marks: Set<LocalDate>, year: Int
+): List<Pair<YearMonth, List<LocalDate>>> =
+    stampWallDays(entries, marks, year)
+        .groupBy { YearMonth.from(it) }
+        .entries.sortedByDescending { it.key }
+        .map { it.key to it.value.sortedDescending() }
+
 internal fun formatBytes(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
     bytes < 1024 * 1024 -> String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
@@ -135,7 +150,8 @@ private const val AVATAR_LIMIT = 20L * 1024 * 1024
 @Composable
 internal fun Profile(
     entries: List<Entry>, store: Store, back: () -> Unit,
-    onSettings: () -> Unit, fail: (Throwable) -> Unit
+    onSettings: () -> Unit, fail: (Throwable) -> Unit,
+    onOpenDay: (LocalDate) -> Unit = {}
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -171,8 +187,15 @@ internal fun Profile(
     val years = remember(byDay, markDays, today) {
         ((byDay.keys + markDays).map { it.year } + today.year).let { it.min()..it.max() }
     }
-    var year by rememberSaveable { mutableIntStateOf(today.year) }
+    // 默认看最近有邮票的年份：今年还没记时预览去年收集，不给空卡。
+    var year by rememberSaveable {
+        mutableIntStateOf(
+            (byDay.keys + markDays).map { it.year }
+                .filter { it <= today.year }.maxOrNull() ?: today.year
+        )
+    }
     val wall = remember(entries, markDays, year) { stampWallDays(entries, markDays, year) }
+    var wallOpen by rememberSaveable { mutableStateOf(false) }
 
     fun saveAvatar(uri: Uri) {
         scope.launch {
@@ -209,7 +232,7 @@ internal fun Profile(
         if (uri != null) saveAvatar(uri)
     }
 
-    BackHandler { back() }
+    BackHandler { if (wallOpen) wallOpen = false else back() }
     val displayName = nickname.ifBlank { tr("拾光者", "拾光者", "Day keeper") }
     val locale = uiLocale()
     val datePattern = tr("uuuu年M月d日", "uuuu年M月d日", "d MMM uuuu")
@@ -219,7 +242,20 @@ internal fun Profile(
     val avatarLabel = tr("头像", "頭像", "Avatar")
     Surface(Modifier.fillMaxSize(), color = colors.background) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Column(
+            // 单层绘制：邮票墙打开时个人页不绘制、不透叠；关闭即移除。
+            if (wallOpen) {
+                Box(
+                    Modifier.fillMaxSize().background(colors.background).enterMotion(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    StampWallPage(
+                        entries = entries, byDay = byDay, markDays = markDays,
+                        store = store, today = today, years = years,
+                        year = year, onYear = { year = it },
+                        back = { wallOpen = false }, onOpenDay = onOpenDay
+                    )
+                }
+            } else Column(
                 Modifier.windowInsetsPadding(
                     WindowInsets.systemBars.union(WindowInsets.displayCutout)
                 ).widthIn(max = 640.dp).fillMaxSize()
@@ -378,9 +414,14 @@ internal fun Profile(
                         }
                     }
                     Spacer(Modifier.height(16.dp))
-                    // 年度邮票墙
+                    // 年度邮票墙入口：整卡可点，进独立邮票墙页；
+                    // 预览最近收集的邮票，空状态也讲究、不做死入口。
                     ProfileCard {
-                        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clickable(role = Role.Button) { wallOpen = true }
+                                .padding(horizontal = 20.dp, vertical = 18.dp)
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
@@ -391,54 +432,79 @@ internal fun Profile(
                                     )
                                     Spacer(Modifier.height(3.dp))
                                     Text(
-                                        tr("已收集 ${wall.size} 天", "已收集 ${wall.size} 天",
-                                            "${wall.size} days collected"),
+                                        tr("$year 年 · 已收集 ${wall.size} 天",
+                                            "$year 年 · 已收集 ${wall.size} 天",
+                                            "$year · ${wall.size} days collected"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant
                                     )
                                 }
-                                YearStep("‹", year > years.first) { year-- }
                                 Text(
-                                    year.toString(),
-                                    Modifier.widthIn(min = 52.dp),
-                                    textAlign = TextAlign.Center,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
+                                    tr("查看全部", "檢視全部", "View all"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.primary,
+                                    fontWeight = FontWeight.Medium
                                 )
-                                YearStep("›", year < years.last) { year++ }
+                                Spacer(Modifier.width(4.dp))
+                                Ink(
+                                    Glyph.Arrow, modifier = Modifier.size(16.dp)
+                                        .graphicsLayer { rotationZ = -90f },
+                                    color = colors.primary
+                                )
                             }
                             Spacer(Modifier.height(16.dp))
                             if (wall.isEmpty()) {
-                                Text(
-                                    tr("这一年还没有邮票",
-                                        "這一年還沒有郵票",
-                                        "No stamps this year yet"),
-                                    Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                                    textAlign = TextAlign.Center,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onSurfaceVariant
-                                )
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    repeat(3) { index ->
+                                        Postage(
+                                            today.minusDays(index.toLong()),
+                                            emptyList(), store, Modifier.width(44.dp)
+                                        )
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            tr("这一年还没有邮票",
+                                                "這一年還沒有郵票",
+                                                "No stamps this year yet"),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            tr("写下日记，那一天的邮票会集到这里。",
+                                                "寫下日記，那一天的郵票會集到這裡。",
+                                                "Write an entry and its stamp lands here."),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             } else {
-                                wall.chunked(6).forEachIndexed { rowIndex, row ->
-                                    if (rowIndex > 0) Spacer(Modifier.height(12.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        row.forEach { day ->
-                                            Column(
-                                                Modifier.weight(1f),
-                                                horizontalAlignment = Alignment.CenterHorizontally
-                                            ) {
-                                                Postage(day, byDay[day].orEmpty(), store,
-                                                    Modifier.fillMaxWidth())
-                                                Spacer(Modifier.height(4.dp))
-                                                Text(
-                                                    "${day.monthValue}/${day.dayOfMonth}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.onSurfaceVariant,
-                                                    maxLines = 1
-                                                )
-                                            }
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    wall.takeLast(5).reversed().forEach { day ->
+                                        Column(
+                                            Modifier.weight(1f),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Postage(day, byDay[day].orEmpty(), store,
+                                                Modifier.fillMaxWidth())
+                                            Spacer(Modifier.height(5.dp))
+                                            Text(
+                                                tr("${day.monthValue}月${day.dayOfMonth}日",
+                                                    "${day.monthValue}月${day.dayOfMonth}日",
+                                                    "${day.monthValue}/${day.dayOfMonth}"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
                                         }
-                                        repeat(6 - row.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                    repeat(5 - minOf(5, wall.size)) {
+                                        Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -547,6 +613,313 @@ internal fun Profile(
                     Text(tr("取消", "取消", "Cancel"))
                 }
             }
+        )
+    }
+}
+
+/**
+ * 年度邮票墙页：按月分组（近月在前），邮票+日期整格可点跳当天日记。
+ * 与日历/时间线共用同一枚当天邮票；空年份给讲究的空状态，
+ * 年份可前后翻看历史收集。
+ */
+@Composable
+private fun StampWallPage(
+    entries: List<Entry>, byDay: Map<LocalDate, List<Entry>>,
+    markDays: Set<LocalDate>, store: Store, today: LocalDate,
+    years: IntRange, year: Int, onYear: (Int) -> Unit,
+    back: () -> Unit, onOpenDay: (LocalDate) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val months = remember(entries, markDays, year) {
+        stampWallMonths(entries, markDays, year)
+    }
+    val totalDays = months.sumOf { it.second.size }
+    val totalNotes = remember(months, byDay) {
+        months.sumOf { (_, days) -> days.sumOf { byDay[it].orEmpty().size } }
+    }
+    Column(
+        Modifier.windowInsetsPadding(
+            WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        ).widthIn(max = 640.dp).fillMaxSize()
+    ) {
+        PreferencesHeader(tr("年度邮票墙", "年度郵票牆", "Stamp wall"), back)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = JournalStyle.pageInset, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        year.toString(),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        tr("年", "年", ""),
+                        Modifier.padding(bottom = 3.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    tr("已收集 $totalDays 天 · $totalNotes 篇日记",
+                        "已收集 $totalDays 天 · $totalNotes 篇日記",
+                        "$totalDays days · $totalNotes entries"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            YearStep("‹", year > years.first) { onYear(year - 1) }
+            Spacer(Modifier.width(8.dp))
+            YearStep("›", year < years.last) { onYear(year + 1) }
+        }
+        if (months.isEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().weight(1f).padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    repeat(3) { index ->
+                        Postage(
+                            LocalDate.of(year, 1, 1).plusDays(index * 37L),
+                            emptyList(), store, Modifier.width(62.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(26.dp))
+                Text(
+                    tr("$year 年还没有邮票", "$year 年還沒有郵票",
+                        "No stamps in $year yet"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    tr("写下日记，那一天的邮票会自动集到这里；\n也可以在日历里为某一天换一枚喜欢的邮票。",
+                        "寫下日記，那一天的郵票會自動集到這裡；\n也可以在日曆裡為某一天換一枚喜歡的郵票。",
+                        "Write an entry and its stamp lands here automatically."),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                if (year != today.year) {
+                    Spacer(Modifier.height(20.dp))
+                    TextButton(onClick = { onYear(today.year) }) {
+                        Text(tr("回到今年", "回到今年", "Back to this year"))
+                    }
+                }
+            }
+        } else {
+            // 月份导航 + 折叠：默认只展开最近一个月，一整年也
+            // 不用划到底；点月份直达，点标题展开/收起该月。
+            var expanded by remember(year, months) {
+                mutableStateOf(setOfNotNull(months.firstOrNull()?.first))
+            }
+            val listState = rememberLazyListState()
+            val scope = rememberCoroutineScope()
+            fun headingIndex(target: YearMonth): Int {
+                var index = 0
+                for ((month, days) in months) {
+                    if (month == target) return index
+                    index += 1 + if (month in expanded) (days.size + 4) / 5 else 0
+                }
+                return index
+            }
+            if (months.size > 1) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = JournalStyle.pageInset, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    months.forEach { (month, days) ->
+                        val selected = month in expanded
+                        Text(
+                            tr("${month.monthValue}月 · ${days.size}",
+                                "${month.monthValue}月 · ${days.size}",
+                                "${month.monthValue} · ${days.size}"),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            color = if (selected) colors.onPrimary
+                                else colors.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (selected) colors.primary else colors.surface
+                                )
+                                .border(
+                                    JournalStyle.rule,
+                                    colors.outlineVariant.copy(alpha = .5f),
+                                    RoundedCornerShape(50)
+                                )
+                                .clickable(role = Role.Button) {
+                                    expanded = expanded + month
+                                    scope.launch {
+                                        listState.animateScrollToItem(
+                                            headingIndex(month)
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f).clipToBounds(),
+                state = listState,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = JournalStyle.pageInset, end = JournalStyle.pageInset,
+                    top = 6.dp, bottom = 40.dp
+                )
+            ) {
+                months.forEach { (month, days) ->
+                    item("wall-head-$month") {
+                        StampWallMonthHeading(month, days.size, month in expanded) {
+                            expanded = if (month in expanded) {
+                                expanded - month
+                            } else {
+                                expanded + month
+                            }
+                        }
+                    }
+                    if (month in expanded) {
+                        items(days.chunked(5), key = { row -> "wall-$month-${row.first()}" }) { row ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                row.forEach { day ->
+                                    StampWallCell(
+                                        day = day, today = today,
+                                        notes = byDay[day].orEmpty(),
+                                        store = store,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onOpenDay(day) }
+                                    )
+                                }
+                                repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StampWallMonthHeading(
+    month: YearMonth, days: Int, expanded: Boolean, toggle: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val cn = arrayOf("一月", "二月", "三月", "四月", "五月", "六月",
+        "七月", "八月", "九月", "十月", "十一月", "十二月")
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = toggle)
+            .padding(top = 16.dp, bottom = 14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                tr(cn[month.monthValue - 1], cn[month.monthValue - 1],
+                    month.month.getDisplayName(TextStyle.FULL, uiLocale())),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                tr("$days 天", "$days 天", "$days days"),
+                Modifier.weight(1f).padding(bottom = 3.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+            Ink(
+                Glyph.Arrow,
+                modifier = Modifier.size(18.dp).graphicsLayer {
+                    rotationZ = if (expanded) 0f else -90f
+                },
+                color = colors.onSurfaceVariant
+            )
+        }
+        Spacer(
+            Modifier.padding(top = 5.dp).width(32.dp).height(3.5.dp)
+                .background(JournalStyle.today, RoundedCornerShape(50))
+        )
+    }
+}
+
+@Composable
+private fun StampWallCell(
+    day: LocalDate, today: LocalDate, notes: List<Entry>, store: Store,
+    modifier: Modifier, onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val label = tr("查看${day.monthValue}月${day.dayOfMonth}日日记",
+        "檢視${day.monthValue}月${day.dayOfMonth}日日記",
+        "Open ${day.monthValue}/${day.dayOfMonth}")
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label }
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            Postage(day, notes, store, Modifier.fillMaxWidth())
+            if (notes.size > 1) {
+                Box(
+                    Modifier.padding(top = 2.dp, end = 2.dp).size(18.dp)
+                        .background(JournalStyle.today, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        notes.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = JournalStyle.onToday,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (day == today) {
+                Box(
+                    Modifier.size(20.dp).background(JournalStyle.today, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        day.dayOfMonth.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = JournalStyle.onToday,
+                        maxLines = 1
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(
+                tr("${day.monthValue}月${day.dayOfMonth}日",
+                    "${day.monthValue}月${day.dayOfMonth}日",
+                    "${day.monthValue}/${day.dayOfMonth}"),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (day == today) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (day == today) colors.onSurface else colors.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+        Spacer(Modifier.height(1.dp))
+        Text(
+            day.dayOfWeek.getDisplayName(TextStyle.SHORT, uiLocale()),
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant.copy(alpha = .75f),
+            maxLines = 1
         )
     }
 }

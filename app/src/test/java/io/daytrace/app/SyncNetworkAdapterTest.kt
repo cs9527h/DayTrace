@@ -140,7 +140,7 @@ class SyncNetworkAdapterTest {
             S3Config(
                 endpoint = "http://127.0.0.1:$port",
                 region = "us-east-1",
-                bucket = "testbucket",
+                bucket = bucket,
                 accessKeyId = "test-access",
                 secretAccessKey = secret,
                 prefix = "daytrace/v1",
@@ -436,7 +436,7 @@ class SyncNetworkAdapterTest {
     // ---- WebDAV 专属 ----
 
     @Test
-    fun webDavProbeAndAtomicWriteGate() {
+    fun webDavProbeDeclaresFullCapabilities() {
         val adapter = davAdapter()
         assertFalse(adapter.capabilities.conditionalWrite)
         // 探测前不得声明原子写：能力只能实测，人工声明一律忽略。
@@ -445,10 +445,11 @@ class SyncNetworkAdapterTest {
         assertTrue(caps.conditionalWrite)
         assertTrue(caps.consistentList)
         assertTrue(caps.rangeRead)
-        // MOVE 不覆盖只能证明创建，不证明 If-Match PUT 更新原子可见。
-        assertFalse(caps.atomicWrite)
-        assertFalse(caps.supportsMultiDeviceWrite())
-        assertThrows(SyncException.Capability::class.java) { SyncChannels.requireWritable(caps) }
+        // 与 S3/OneDrive 同口径：条件创建+条件更新实测通过即声明
+        // 原子写，WebDAV 不再被无条件挡在同步门外。
+        assertTrue(caps.atomicWrite)
+        assertTrue(caps.supportsMultiDeviceWrite())
+        SyncChannels.requireWritable(caps)
         assertTrue(adapter.list("daytrace-probe/").isEmpty())
         assertFalse(WebDavConfig::class.java.declaredFields.any { it.name.startsWith("assume") })
         assertFalse(S3Config::class.java.declaredFields.any { it.name.startsWith("assume") })
@@ -532,6 +533,39 @@ class SyncNetworkAdapterTest {
             listOf("changes/a.sync"),
             adapter.list("changes/").map { it.key }
         )
+    }
+
+    @Test
+    fun s3ProbeCreatesMissingBucket() {
+        // 找不到就自动新建：桶不存在时探针先建桶再验证条件写。
+        val adapter = s3Adapter(bucket = "daytrace-new-bucket")
+        val caps = adapter.probeCapabilities()
+        assertTrue(caps.supportsMultiDeviceWrite())
+        assertTrue(adapter.putIfAbsent("changes/a.sync", "a".toByteArray()))
+        assertArrayEquals("a".toByteArray(), adapter.get("changes/a.sync")!!.bytes)
+    }
+
+    @Test
+    fun webDavProbeCreatesMissingBaseCollection() {
+        // 找不到就自动新建：baseUrl 文件夹不存在时逐级 MKCOL 建好。
+        val adapter = davAdapter(basePath = "/dav/myfolder")
+        val caps = adapter.probeCapabilities()
+        assertTrue(caps.supportsMultiDeviceWrite())
+        assertTrue(adapter.putIfAbsent("changes/a.sync", "a".toByteArray()))
+        assertArrayEquals("a".toByteArray(), adapter.get("changes/a.sync")!!.bytes)
+    }
+
+    @Test
+    fun webDavRestoredProbeCapabilitiesAllowWrites() {
+        // 探针缓存恢复后不重探也能写（增量同步快），策略一并恢复。
+        val probed = davAdapter()
+        val caps = probed.probeCapabilities()
+        val (strategy, deadProps) = probed.probeState
+        val restored = davAdapter()
+        restored.restoreCapabilities(caps, strategy, deadProps)
+        assertTrue(restored.putIfAbsent("changes/a.sync", "a".toByteArray()))
+        assertFalse(restored.putIfAbsent("changes/a.sync", "b".toByteArray()))
+        assertArrayEquals("a".toByteArray(), restored.get("changes/a.sync")!!.bytes)
     }
 
     @Test

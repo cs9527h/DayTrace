@@ -130,7 +130,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = syncProblem(e)
+                message = syncProblemText(
+                    e,
+                    if (config.spaceId != null) SyncChannel.fromId(config.channelId)
+                    else syncWizardChannel(selectedChannel)
+                )
             } finally {
                 busy = false
                 refresh()
@@ -353,11 +357,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 force = true
             )
             SyncChannels.requireWritable(caps)
-            var meta = try {
-                SyncPlaintext.remoteMeta(adapter)
-            } catch (e: Exception) {
-                if ("404" in e.message.orEmpty()) null else throw e
-            }
+            // 真不存在返回 null 据此新建；响应不完整（如 listing
+            // 缺失的 404）必须失败，不能当空网盘新建覆盖。
+            var meta = SyncPlaintext.remoteMeta(adapter)
             // 旧数据读不了/找不到：不卡用户、不覆盖旧数据，改到新的
             // 明文目录新建空间，把本机日记明文上传合并。
             if (meta != null && SyncPlaintext.isLegacyEncrypted(meta) &&
@@ -377,11 +379,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     force = true
                 )
                 SyncChannels.requireWritable(caps)
-                meta = try {
-                    SyncPlaintext.remoteMeta(adapter)
-                } catch (e: Exception) {
-                    if ("404" in e.message.orEmpty()) null else throw e
-                }
+                meta = SyncPlaintext.remoteMeta(adapter)
             }
             val spaceId: String = meta?.spaceId
                 ?: ("space-" + java.util.UUID.randomUUID().toString())
@@ -400,7 +398,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             when {
                 first == null -> "尚未开始同步，请检查网盘设置。"
                 first.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
-                !first.succeeded -> "首次同步未完成，请检查网盘和网络后重试。"
+                !first.succeeded -> "首次同步未完成：" + (config.lastError ?: "请检查网盘和网络后重试。")
                 else -> "首次同步完成。上传 ${first.pushed} 条，下载 ${first.pulled} 条。"
             }
         }
@@ -524,7 +522,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 context, currentChannel, params, credentials,
                 spaceId, config.treeUri
             )
-            val caps = SyncChannels.probe(currentChannel, adapter)
+            val caps = SyncChannels.probeCached(
+                config, currentChannel, params, credentials,
+                spaceId, config.treeUri, adapter, force = true
+            )
+            SyncChannels.requireWritable(caps)
             val existingMeta = adapter.get(SyncEngine.META_KEY)
             if (existingMeta != null) {
                 val meta = SyncIndexCodec.decodeMeta(
@@ -770,13 +772,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             )
                         }
                     }
-                    if (channel == SyncChannel.WEBDAV) {
-                        Text(tr("WebDAV 暂时无法保证多台设备同时写入时不丢失日记，暂不开启同步。",
-                            "WebDAV 暫時無法保證多台裝置同時寫入時不遺失日記，暫不開啟同步。",
-                            "Safe writes from multiple devices are unavailable for WebDAV. Sync stays off."),
-                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(JournalStyle.pageInset))
-                    }
                     Row(Modifier.fillMaxWidth().padding(horizontal = JournalStyle.pageInset, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(onClick = { wizardStep = 0 }, enabled = !busy,
@@ -784,7 +779,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             Text(tr("上一步", "上一步", "Back"))
                         }
                         Button(onClick = { wizardStep = 2 },
-                            enabled = !busy && channel != SyncChannel.WEBDAV &&
+                            enabled = !busy &&
                                 channelLoginMissing(channel, formState).isEmpty(),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                             Text(tr("下一步", "下一步", "Next"))
@@ -805,7 +800,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 Text(tr("上一步", "上一步", "Back"))
                             }
                             Button(onClick = { askMerge { confirm -> setupObjectChannel(channel, confirm) } },
-                                enabled = !busy && channel != SyncChannel.WEBDAV && channelLoginMissing(channel, formState).isEmpty(),
+                                enabled = !busy && channelLoginMissing(channel, formState).isEmpty(),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                 Text(tr("开启同步", "開啟同步", "Turn on sync"))
                             }
@@ -1109,23 +1104,6 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     }
 }
 
-// Never display transport diagnostics, temporary URLs or provider response bodies.
-private fun syncProblem(error: Exception): String {
-    val reason = error.message.orEmpty()
-    return when {
-        "旧手机" in reason -> "旧同步数据读不了，已改用新位置同步，本机日记不会丢。"
-        "404" in reason -> "网盘里还没找到同步数据，已为你新建。稍后点立即同步再试。"
-        "401" in reason || "登录" in reason -> "登录已失效，请重新登录网盘。"
-        "403" in reason || "授权" in reason -> "无法读写网盘，请重新授权。"
-        "507" in reason -> "网盘空间不足，请清理后重试。"
-        "密钥" in reason || "钥匙" in reason -> "旧同步数据读不了，已改用新位置同步，本机日记不会丢。"
-        error is SyncException.Integrity -> "没有读到完整的同步数据，已停止同步。请稍后重试。"
-        error is SyncException.Capability -> "网盘暂时无法保证安全写入，已暂停同步。"
-        error is SyncException.Transient -> "连接中断，请检查网络后重试。"
-        else -> "操作未完成，请核对网盘账号和设置后重试。"
-    }
-}
-
 @Composable
 private fun WizardSteps(step: Int) {
     val colors = MaterialTheme.colorScheme
@@ -1191,9 +1169,9 @@ private fun channelSubtitle(channel: SyncChannel): String = when (channel) {
         "For R2, MinIO and similar storage"
     )
     SyncChannel.WEBDAV -> tr(
-        "坚果云、Nextcloud、NAS · 暂不可同步",
-        "堅果雲、Nextcloud、NAS · 暫不可同步",
-        "Jianguoyun, Nextcloud, NAS · Sync unavailable"
+        "坚果云、Nextcloud、NAS",
+        "堅果雲、Nextcloud、NAS",
+        "Jianguoyun, Nextcloud, NAS"
     )
     SyncChannel.ONEDRIVE -> tr(
         "用 Microsoft 账号登录",

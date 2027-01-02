@@ -394,12 +394,12 @@ class OneDriveSyncAdapter internal constructor(
 
     override fun get(key: String): StoredObject? {
         validateSyncKey(key)
-        // 找不到就是还没有：返回 null 让上层新建明文空间，不卡用户。
-        val body = try {
-            withHeal("OneDrive GET") { download(key, range = null) }
-        } catch (e: SyncException.Permanent) {
-            if ("404" in e.message.orEmpty()) null else throw e
-        } ?: return null
+        // 真不存在（目录链完整列举里没有）返回 null，上层据此
+        // 新建明文空间；已解析出 ID 后 404 是响应不完整/对象
+        // 中途消失，withHeal 重试后仍失败必须抛错，不能当
+        // 「还没有」冒充空数据。
+        val body = withHeal("OneDrive GET") { download(key, range = null) }
+            ?: return null
         return StoredObject(key, body, sha256Hex(body))
     }
 
@@ -412,27 +412,20 @@ class OneDriveSyncAdapter internal constructor(
         validateSyncKey(key)
         require(offset >= 0) { "offset 不得为负" }
         require(length > 0) { "length 必须为正数" }
-        return try {
-            withHeal("OneDrive Range") { download(key, range = offset to length) }
-        } catch (e: SyncException.Permanent) {
-            if ("404" in e.message.orEmpty()) null else throw e
-        }
+        return withHeal("OneDrive Range") { download(key, range = offset to length) }
     }
 
     override fun head(key: String): ObjectMeta? {
         validateSyncKey(key)
-        val entry = try {
-            withHeal("OneDrive HEAD") { metadata(key) }
-        } catch (e: SyncException.Permanent) {
-            if ("404" in e.message.orEmpty()) null else throw e
-        } ?: return null
+        val entry = withHeal("OneDrive HEAD") { metadata(key) } ?: return null
         return ObjectMeta(key, entry.sizeBytes, entry.eTag, entry.lastModifiedEpochMilli)
     }
 
-    override fun list(prefix: String): List<ObjectMeta> = try {
-        listHealed(prefix)
-    } catch (e: SyncException.Permanent) {
-        if ("404" in e.message.orEmpty()) emptyList() else throw e
+    override fun list(prefix: String): List<ObjectMeta> {
+        // 目录真不存在时 children 返回空表（完整列举证明没有）；
+        // listing 缺失/截断（已解析 ID 后 404、缺 value）必须
+        // 失败，绝不当空目录成功，否则会误判远端为空并覆盖。
+        return listHealed(prefix)
     }
 
     private fun listHealed(prefix: String): List<ObjectMeta> = withHeal("OneDrive LIST") {

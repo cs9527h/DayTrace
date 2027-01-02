@@ -167,6 +167,12 @@ class ScreenTest {
             await(hasText("年度邮票墙"))
             ui.onNodeWithContentDescription("时间轴").assertDoesNotExist()
             capture("profile")
+            // 邮票墙入口整卡可点：进年度邮票墙页，返回回个人页。
+            ui.onNodeWithText("年度邮票墙").performScrollTo().performClick()
+            await(hasText("已收集", substring = true))
+            capture("stamp-wall")
+            ui.onNodeWithContentDescription("返回").performClick()
+            await(hasText("年度邮票墙"))
             ui.onNodeWithText("设置").performScrollTo().performClick()
             await(hasText("主题"))
             ui.onNodeWithText("年度邮票墙").assertDoesNotExist()

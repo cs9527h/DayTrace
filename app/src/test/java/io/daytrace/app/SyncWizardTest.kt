@@ -89,6 +89,39 @@ class SyncWizardTest {
     }
 
     @Test
+    fun webDavDefaultPrefixIsIsolatedFolder() {
+        // 与 OneDrive/S3 一致：默认隔离子目录，不散落在网盘根目录。
+        assertEquals("daytrace/v1", SyncChannelParams().davPrefix)
+        assertEquals("daytrace/v1", ChannelFormState(SyncChannelParams()).davPrefix)
+    }
+
+    @Test
+    fun syncProblemTextIsHumanAndActionable() {
+        val dav401 = syncProblemText(
+            io.daytrace.app.sync.SyncException.Permanent("WebDAV GET: HTTP 401"),
+            SyncChannel.WEBDAV
+        )
+        assertTrue(dav401.contains("应用密码"))
+        val s3Key = syncProblemText(
+            io.daytrace.app.sync.SyncException.Permanent(
+                "S3 PUT: 请求被拒绝 (HTTP 403 code=InvalidAccessKeyId)"),
+            SyncChannel.S3
+        )
+        assertTrue(s3Key.contains("Access Key"))
+        val davCap = syncProblemText(
+            io.daytrace.app.sync.SyncException.Capability("conditionalWrite=false"),
+            SyncChannel.WEBDAV
+        )
+        assertTrue(davCap.contains("防覆盖"))
+        assertFalse(davCap.contains("conditionalWrite"))
+        val bucket = syncProblemText(
+            io.daytrace.app.sync.SyncException.Permanent("存储桶名已被占用，请换一个桶名后重试"),
+            SyncChannel.S3
+        )
+        assertTrue(bucket.contains("换一个桶名"))
+    }
+
+    @Test
     fun oneDriveLoginMissingUntilSignedIn() {
         val state = ChannelFormState(SyncChannelParams())
         assertEquals(

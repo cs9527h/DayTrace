@@ -52,7 +52,8 @@ import java.time.format.TextStyle
 fun Journal(
     entries: List<Entry>, store: Store, startCalendar: Boolean, hasDraft: Boolean,
     onNew: (Long) -> Unit, onEdit: (Entry) -> Unit, onProfile: () -> Unit,
-    onView: (List<String>, Int) -> Unit, onError: (Throwable) -> Unit, visible: Boolean = true
+    onView: (List<String>, Int) -> Unit, onError: (Throwable) -> Unit, visible: Boolean = true,
+    pendingDay: LocalDate? = null, onPendingDayConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var zone by remember { mutableStateOf(ZoneId.systemDefault()) }
@@ -111,6 +112,14 @@ fun Journal(
         }
     }
     fun openDay(day: LocalDate) { selected = day; marked = day; dayOpen = true }
+    // 邮票墙跳当天：个人页关闭后在此打开单日页，只消费一次。
+    LaunchedEffect(pendingDay) {
+        if (pendingDay != null) {
+            detailId = null
+            openDay(pendingDay)
+            onPendingDayConsumed()
+        }
+    }
     BackHandler(visible && (!main || dayOpen || detail != null)) { back() }
     LaunchedEffect(page) { if (page != Section.Search) searchFocusRequested = false }
 
@@ -257,7 +266,9 @@ fun Journal(
         contentWindowInsets = journalInsets,
         containerColor = homeBackdrop,
         topBar = {
-            Column(Modifier.fillMaxWidth().background(homeBackdrop).windowInsetsPadding(stableInsets.only(
+            // 顶栏单层不透明并裁剪：滚动内容只从其下方经过，
+            // 月份标题/星期栏/日期不再透叠到顶栏上。
+            Column(Modifier.fillMaxWidth().background(homeBackdrop).clipToBounds().windowInsetsPadding(stableInsets.only(
                 WindowInsetsSides.Top + WindowInsetsSides.Horizontal)), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (dayOpen) {
                     Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),

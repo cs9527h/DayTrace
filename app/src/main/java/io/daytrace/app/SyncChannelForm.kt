@@ -241,9 +241,9 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "请用最小权限、可吊销的 Access Key；安全保存在本机。MinIO/R2/OSS/AWS 未真实验证。",
-                        "請用最小權限、可撤銷的 Access Key；安全保存在本機。MinIO/R2/OSS/AWS 未真實驗證。",
-                        "Use a least-privilege, revocable key; Keystore-encrypted, never in prefs or backups. MinIO/R2/OSS/AWS unverified on real services."
+                        "请用最小权限、可吊销的 Access Key，安全保存在本机。开启时会先测试读写，存储桶不存在会尝试自动新建。",
+                        "請用最小權限、可撤銷的 Access Key，安全保存在本機。開啟時會先測試讀寫，儲存桶不存在會嘗試自動新建。",
+                        "Use a least-privilege, revocable key. On setup we test read/write first and create the bucket if missing."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
@@ -293,9 +293,9 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "推荐可吊销的应用密码，安全保存在本机。Nextcloud/坚果云未真实验证。",
-                        "推薦可撤銷的應用密碼，安全保存在本機。Nextcloud/堅果雲未真實驗證。",
-                        "App passwords recommended (revocable); Keystore-encrypted. Nextcloud/Jianguoyun unverified on real services."
+                        "推荐可吊销的应用密码，安全保存在本机。开启时会先测试读写，文件夹不存在会自动新建。",
+                        "推薦可撤銷的應用密碼，安全保存在本機。開啟時會先測試讀寫，資料夾不存在會自動新建。",
+                        "App passwords recommended. On setup we test read/write first and create the folder if missing."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant

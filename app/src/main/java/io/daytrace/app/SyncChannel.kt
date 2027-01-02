@@ -89,7 +89,7 @@ internal data class SyncChannelParams(
     // WebDAV
     val davBaseUrl: String = "",
     val davUsername: String = "",
-    val davPrefix: String = "",
+    val davPrefix: String = "daytrace/v1",
     // OneDrive（AppFolder 下子目录；账号由 OAuth 令牌决定，
     // 非秘密参数不含账号标识）
     val oneDrivePrefix: String = "daytrace/v1",
@@ -455,10 +455,11 @@ internal object SyncChannels {
 
     /**
      * 带缓存的能力探测：账号/渠道/位置不变时恢复上次探针结果，
-     * 不再每轮跑全量探针（OneDrive 约 20 次串行请求）。
+     * 不再每轮跑全量探针（OneDrive 约 20 次、WebDAV 约 15 次
+     * 串行请求），增量同步只传变更、快进快出。
      * [force] 时（首次登录/保存新配置）实测并刷新缓存；
      * 同步失败由调用方 [invalidateProbeCache] 后下一轮重探。
-     * WebDAV 创建策略无法从能力恢复，不缓存。
+     * WebDAV 的创建策略与死属性支持一并缓存恢复。
      */
     fun probeCached(
         config: SyncExperimentConfig,
@@ -470,11 +471,12 @@ internal object SyncChannels {
         adapter: SyncAdapter,
         force: Boolean = false
     ): Capabilities {
-        if (channel == SyncChannel.LOCAL || channel == SyncChannel.WEBDAV) {
+        if (channel == SyncChannel.LOCAL) {
             return probe(channel, adapter)
         }
         val account = when (channel) {
             SyncChannel.S3 -> credentials[SyncCredentialKeys.S3_ACCESS_KEY_ID].orEmpty()
+            SyncChannel.WEBDAV -> params.davUsername
             SyncChannel.ONEDRIVE -> spaceId.orEmpty()
             SyncChannel.SERVER -> params.serverUsername
             else -> ""
@@ -482,20 +484,26 @@ internal object SyncChannels {
         val cacheKey = params.fingerprint(channel, spaceId, treeUri) + ":" +
             sha256Hex(account.toByteArray(Charsets.UTF_8)).take(16)
         if (!force && config.probeCacheKey == cacheKey) {
-            decodeProbeCache(config.probeCacheValue)?.let { caps ->
+            decodeProbeCache(config.probeCacheValue)?.let { cached ->
                 when (adapter) {
-                    is OneDriveSyncAdapter -> adapter.restoreCapabilities(caps)
-                    is S3SyncAdapter -> adapter.restoreCapabilities(caps)
+                    is OneDriveSyncAdapter -> adapter.restoreCapabilities(cached.caps)
+                    is S3SyncAdapter -> adapter.restoreCapabilities(cached.caps)
+                    is WebDavSyncAdapter -> adapter.restoreCapabilities(
+                        cached.caps, cached.strategy, cached.deadProps
+                    )
                     else -> return probe(channel, adapter)
                 }
-                return caps
+                return cached.caps
             }
         }
         val caps = probe(channel, adapter)
+        val (strategy, deadProps) = (adapter as? WebDavSyncAdapter)?.probeState
+            ?: ("" to null)
         config.probeCacheKey = cacheKey
         config.probeCacheValue = listOf(
             caps.conditionalWrite, caps.consistentList, caps.atomicWrite,
-            caps.rangeRead, caps.maxObjectBytes, System.currentTimeMillis()
+            caps.rangeRead, caps.maxObjectBytes, System.currentTimeMillis(),
+            strategy, deadProps?.toString() ?: ""
         ).joinToString("|")
         return caps
     }
@@ -504,16 +512,31 @@ internal object SyncChannels {
         config.clearProbeCache()
     }
 
-    private fun decodeProbeCache(value: String?): Capabilities? {
+    internal data class CachedProbe(
+        val caps: Capabilities,
+        val strategy: String?,
+        val deadProps: Boolean?
+    )
+
+    private fun decodeProbeCache(value: String?): CachedProbe? {
         val parts = value?.split("|") ?: return null
-        if (parts.size != 6) return null
+        // 旧格式 6 段（S3/OneDrive），新格式 8 段（多 WebDAV 策略/死属性）。
+        if (parts.size != 6 && parts.size != 8) return null
         val maxBytes = parts[4].toLongOrNull()?.takeIf { it > 0 } ?: return null
-        return Capabilities(
-            conditionalWrite = parts[0] == "true",
-            consistentList = parts[1] == "true",
-            atomicWrite = parts[2] == "true",
-            rangeRead = parts[3] == "true",
-            maxObjectBytes = maxBytes
+        return CachedProbe(
+            caps = Capabilities(
+                conditionalWrite = parts[0] == "true",
+                consistentList = parts[1] == "true",
+                atomicWrite = parts[2] == "true",
+                rangeRead = parts[3] == "true",
+                maxObjectBytes = maxBytes
+            ),
+            strategy = parts.getOrNull(6)?.takeIf { it.isNotBlank() },
+            deadProps = when (parts.getOrNull(7)) {
+                "true" -> true
+                "false" -> false
+                else -> null
+            }
         )
     }
 
@@ -705,5 +728,62 @@ internal object SyncDeviceOperations {
             previousKey?.let { SyncCrypto.wipe(it) }
             newKey?.let { SyncCrypto.wipe(it) }
         }
+    }
+}
+
+/**
+ * 同步错误人话版：只说发生了什么、下一步做什么，
+ * 不展示传输诊断、临时地址与服务商响应体。
+ */
+internal fun syncProblemText(error: Exception, channel: SyncChannel? = null): String {
+    val reason = error.message.orEmpty()
+    return when {
+        "旧手机" in reason || "密钥" in reason || "钥匙" in reason ->
+            "旧同步数据读不了，已改用新位置同步，本机日记不会丢。"
+        "桶名已被占用" in reason || "BucketAlreadyExists" in reason ->
+            "存储桶名已被占用，请换一个桶名后重试。"
+        "建桶权限" in reason ->
+            "存储桶不存在，且当前密钥没有建桶权限；请先在服务商控制台建好桶，或换有权限的密钥。"
+        "NoSuchBucket" in reason || "桶不存在" in reason ->
+            "存储桶不存在，请检查桶名、端点和区域是否填对。"
+        "InvalidAccessKeyId" in reason || "SignatureDoesNotMatch" in reason ->
+            "Access Key 不对，请核对 Access Key ID 与 Secret，并确认区域填对。"
+        "文件夹不存在且无法自动新建" in reason ->
+            "网盘文件夹不存在且无法自动新建，请确认 WebDAV 地址正确，或先在网盘里建好该文件夹。"
+        "Digest" in reason ->
+            "这个 WebDAV 服务只支持 Digest 认证，暂时用不了；请换支持应用密码的服务（如坚果云、Nextcloud）。"
+        "507" in reason || "空间不足" in reason ->
+            "网盘空间不足，请清理后重试。"
+        "401" in reason -> when (channel) {
+            SyncChannel.WEBDAV ->
+                "账号或应用密码不对。坚果云要用应用密码（不是登录密码），请核对后重试。"
+            SyncChannel.S3 -> "Access Key 不对，请核对后重试。"
+            else -> "登录已失效，请重新登录网盘。"
+        }
+        "403" in reason || "AccessDenied" in reason || "授权" in reason -> when (channel) {
+            SyncChannel.S3 ->
+                "没有读写这个存储桶的权限，请检查密钥权限与桶策略。"
+            SyncChannel.WEBDAV ->
+                "没有读写权限，请确认应用密码有读写权限后重试。"
+            else -> "无法读写网盘，请重新授权。"
+        }
+        "404" in reason ->
+            "网盘里的数据没读完整，已停止同步，本机日记不受影响。请稍后重试。"
+        "409" in reason ->
+            "网盘文件夹对不上，请确认地址指向已存在的文件夹后重试。"
+        error is SyncException.Capability -> when (channel) {
+            SyncChannel.WEBDAV ->
+                "这个 WebDAV 服务不支持防覆盖写入，多台设备同时同步可能互相覆盖，已暂停。" +
+                    "可换坚果云、Nextcloud 或 NAS 的 WebDAV 再试。"
+            SyncChannel.S3 ->
+                "这个 S3 服务不支持防覆盖写入，多台设备同时同步可能互相覆盖，已暂停。" +
+                    "可换支持条件写的对象存储（如 R2、MinIO、AWS S3）再试。"
+            else -> "网盘暂时无法保证安全写入，已暂停同步。"
+        }
+        error is SyncException.Integrity ->
+            "没有读到完整的同步数据，已停止同步，本机日记不受影响。请稍后重试。"
+        error is SyncException.Transient ->
+            "连接中断，请检查网络后重试。待同步的日记不会丢。"
+        else -> "操作未完成，请核对网盘账号和设置后重试。"
     }
 }

@@ -55,12 +55,16 @@ internal fun monthName(month: YearMonth): String {
     }
 }
 
-/** The title and its hit area are measured inside the toolbar, never over the list. */
+/**
+ * 顶栏年月（照旅人节奏）：滚动时平滑收缩并向中间靠拢，
+ * 但容器高度恒定、只做图层缩放平移——布局高度一变，
+ * Scaffold 内容区跟着变，列表与邮票就会跳、会晃。
+ * 年月始终跟随当前滚动到的月份，星期栏单份固定在其下。
+ */
 @Composable
 internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boolean, pick: () -> Unit) {
-    val travel = with(LocalDensity.current) { 56.dp.toPx() }
+    val travel = with(LocalDensity.current) { 72.dp.toPx() }
     fun collapse(): Float {
-        // The timeline also has a leading gap and a date heading.
         val first = if (timeline) 2 else 0
         val progress = when {
             state.firstVisibleItemIndex < first -> 0f
@@ -70,12 +74,8 @@ internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boo
         return progress * progress * (3f - 2f * progress)
     }
     Layout(
-        modifier = Modifier.layout { measurable, constraints ->
-            // Move the 48dp touch target with the title, centred on its action row.
-            val child = measurable.measure(constraints)
-            val inset = (6.dp.toPx() * (1f - collapse())).roundToInt()
-            layout(child.width, child.height + inset * 2) { child.placeRelative(0, inset) }
-        }.clip(JournalStyle.field).clickable(onClick = pick),
+        modifier = Modifier.fillMaxWidth().height(52.dp)
+            .clip(JournalStyle.field).clickable(onClick = pick),
         content = {
             Text(monthName(month), style = MaterialTheme.typography.headlineSmall,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -87,18 +87,27 @@ internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boo
         val inset = 6.dp.roundToPx()
         val room = (free.maxWidth - 3 * inset - arrow.width).coerceAtLeast(1)
         val title = parts[0].measure(free.copy(maxWidth = (room * 1.5f).roundToInt()))
-        val t = collapse()
+        val c = collapse()
         val fit = room.toFloat() / title.width.coerceAtLeast(1)
-        val scale = minOf(1f, fit) * (1f - .24f * t)
-        val width = (title.width * scale).roundToInt()
-        val baseline = maxOf(48.dp.roundToPx(), (title.height * scale).roundToInt())
-        layout(minOf(free.maxWidth, width + 3 * inset + arrow.width), baseline) {
-            title.placeRelativeWithLayer(inset, (baseline - title.height) / 2) {
+        // 收缩到约六成半，与旅人滚动后居中小年月一致；不改布局尺寸。
+        val scale = minOf(1f, fit) * (1f - .36f * c)
+        val titleWidth = (title.width * scale).roundToInt()
+        val arrowGap = 2 * inset
+        val groupWidth = titleWidth + arrowGap + arrow.width
+        // 向中间靠拢：左对齐位置与居中位置之间按收缩进度插值。
+        val leftX = inset
+        val centerX = ((free.maxWidth - groupWidth) / 2).coerceAtLeast(leftX)
+        val x = (leftX + (centerX - leftX) * c).roundToInt()
+        layout(free.maxWidth, 52.dp.roundToPx()) {
+            title.placeRelativeWithLayer(x, (52.dp.roundToPx() - title.height) / 2) {
                 scaleX = scale
                 scaleY = scale
                 transformOrigin = TransformOrigin(0f, .5f)
             }
-            arrow.placeRelative(width + 2 * inset, (baseline - arrow.height) / 2)
+            arrow.placeRelative(
+                x + titleWidth + arrowGap,
+                (52.dp.roundToPx() - arrow.height) / 2
+            )
         }
     }
 }
@@ -120,6 +129,7 @@ internal fun MonthHeading(month: YearMonth, currentYear: Int) {
     val cn = arrayOf("一月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","十二月")
     val name = cn[month.monthValue - 1]
     Column(Modifier.fillMaxWidth()
+        .background(MaterialTheme.colorScheme.background)
         .padding(start = 18.dp, top = 22.dp, bottom = 12.dp)) {
         // A timeline spanning years must not show bare month names, but the
         // year rides as a quiet suffix: one fused "September 2024" string
@@ -194,7 +204,14 @@ internal class CalendarMonths(val start: YearMonth) {
 internal fun WeekdayRow() {
     val locale = uiLocale()
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 9.dp)) {
+    // 单份固定星期栏：不透明底、高度恒定，月份标题与日期
+    // 从其下方干净滚过，不透叠、不重复出现第二份。
+    Row(
+        Modifier.fillMaxWidth().height(36.dp)
+            .background(colors.background)
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         repeat(7) { n ->
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 val name = DayOfWeek.of(if (n == 0) 7 else n).getDisplayName(TextStyle.SHORT, locale)
@@ -246,7 +263,11 @@ private fun CalendarWeek(
             if (d in 1..month.lengthOfMonth()) month.atDay(d).format(format) else ""
         }
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 16.dp)
+    ) {
         repeat(7) { col ->
             val d = week * 7 + col - shift + 1
             if (d !in 1..month.lengthOfMonth()) {

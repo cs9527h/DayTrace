@@ -98,11 +98,7 @@ internal object SyncRunner {
             report
         } catch (e: SyncException) {
             SyncChannels.invalidateProbeCache(config)
-            config.lastError = when {
-                e.message?.contains("旧手机") == true ->
-                    "旧同步数据读不了，请重新开启同步，本机日记不会丢。"
-                else -> "同步已暂停，请检查登录、网络与网盘空间"
-            }
+            config.lastError = syncProblemText(e, channel)
             throw e
         } finally {
             SyncProgressBus.state.value = null

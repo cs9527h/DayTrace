@@ -57,6 +57,31 @@ class ProfileTest {
         )
     }
 
+    @Test fun stampWallMonthsGroupsRecentFirst() {
+        val entries = listOf(
+            entry(LocalDate.of(2027, 1, 5), "a"),
+            entry(LocalDate.of(2027, 3, 2), "b"),
+            entry(LocalDate.of(2027, 3, 20), "c"),
+            entry(LocalDate.of(2027, 3, 20), "d"),
+            entry(LocalDate.of(2026, 12, 31), "old")
+        )
+        val marks = setOf(LocalDate.of(2027, 2, 14))
+        val months = stampWallMonths(entries, marks, 2027)
+        assertEquals(
+            listOf(
+                java.time.YearMonth.of(2027, 3) to
+                    listOf(LocalDate.of(2027, 3, 20), LocalDate.of(2027, 3, 2)),
+                java.time.YearMonth.of(2027, 2) to
+                    listOf(LocalDate.of(2027, 2, 14)),
+                java.time.YearMonth.of(2027, 1) to
+                    listOf(LocalDate.of(2027, 1, 5))
+            ),
+            months
+        )
+        assertEquals(emptyList<Pair<java.time.YearMonth, List<LocalDate>>>(),
+            stampWallMonths(entries, marks, 2025))
+    }
+
     @Test fun byteFormatting() {
         assertEquals("0 B", formatBytes(0))
         assertEquals("512 B", formatBytes(512))
