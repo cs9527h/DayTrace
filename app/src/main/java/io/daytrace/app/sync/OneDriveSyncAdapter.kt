@@ -884,12 +884,14 @@ class OneDriveSyncAdapter internal constructor(
         var current = ""
         for (segment in remoteDir.split("/")) {
             current = if (current.isEmpty()) segment else "$current/$segment"
-            synchronized(ensuredDirs) { ensuredDirs[current] }?.let {
-                parentId = it
+            val cached = synchronized(ensuredDirs) { ensuredDirs[current] }
+            if (cached != null) {
+                parentId = cached
                 continue
             }
             // 已存在则直接取 id；同名文件占用明确报错。
-            pathEntry(current)?.let { existing ->
+            val existing = pathEntry(current)
+            if (existing != null) {
                 if (!existing.isFolder) throw SyncException.Permanent(
                     "OneDrive 应用目录中存在同名文件占用目录位置，已暂停同步"
                 )
