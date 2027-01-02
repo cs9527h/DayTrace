@@ -57,11 +57,11 @@ data class S3Config(
     val multipartThresholdBytes: Long = 16L * 1024 * 1024,
     /** 分片大小；真实 S3 要求除末片外每片 ≥5MiB，默认 8MiB。 */
     val partSizeBytes: Long = 8L * 1024 * 1024,
-    val connectTimeoutMs: Int = 10_000,
-    val readTimeoutMs: Int = 60_000,
-    val maxAttempts: Int = 4,
+    val connectTimeoutMs: Int = 8_000,
+    val readTimeoutMs: Int = 25_000,
+    val maxAttempts: Int = 3,
     val baseRetryDelayMs: Long = 500,
-    val maxRetryDelayMs: Long = 30_000
+    val maxRetryDelayMs: Long = 8_000
 ) {
     init {
         require(region.isNotBlank()) { "region 不得为空" }
@@ -375,6 +375,12 @@ class S3SyncAdapter(
     }
 
     /** 随机键验证拒绝重复创建、有效更新、拒绝过期版本与列举。 */
+    /** 恢复已缓存的探针结果；分片条件完成仍在首次大对象时实测。 */
+    fun restoreCapabilities(caps: Capabilities) {
+        capabilities = caps
+        blocked = !caps.supportsMultiDeviceWrite()
+    }
+
     @Synchronized
     fun probeCapabilities(): Capabilities {
         blocked = true

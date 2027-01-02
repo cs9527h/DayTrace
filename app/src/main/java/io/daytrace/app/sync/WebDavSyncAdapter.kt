@@ -49,11 +49,11 @@ data class WebDavConfig(
      * 对远程主机无效，生产配置不要打开。
      */
     val allowInsecureLocalhost: Boolean = false,
-    val connectTimeoutMs: Int = 10_000,
-    val readTimeoutMs: Int = 60_000,
-    val maxAttempts: Int = 4,
+    val connectTimeoutMs: Int = 8_000,
+    val readTimeoutMs: Int = 25_000,
+    val maxAttempts: Int = 3,
     val baseRetryDelayMs: Long = 500,
-    val maxRetryDelayMs: Long = 30_000
+    val maxRetryDelayMs: Long = 8_000
 ) {
     init {
         require(username.isNotBlank()) { "username 不得为空" }
@@ -98,11 +98,9 @@ class WebDavSyncAdapter(
     private val ensuredDirs = mutableSetOf<String>()
 
     /** 死属性支持：null 未知（尝试一次），false 已确认不支持则不再尝试。 */
-    @Volatile
-    private var deadPropsSupported: Boolean? = null
+    @Volatile private var deadPropsSupported: Boolean? = null
 
-    @Volatile
-    private var createStrategy: DavCreateStrategy = DavCreateStrategy.IF_NONE_MATCH
+    @Volatile private var createStrategy: DavCreateStrategy = DavCreateStrategy.IF_NONE_MATCH
 
     /**
      * 当前能力声明。初始保守，[probeCapabilities]

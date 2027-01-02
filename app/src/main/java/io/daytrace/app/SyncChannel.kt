@@ -100,9 +100,9 @@ internal data class SyncChannelParams(
     val serverAllowInsecureHttp: Boolean = false,
     // 网络参数
     val allowInsecureLocalhost: Boolean = false,
-    val connectTimeoutMs: Int = 10_000,
-    val readTimeoutMs: Int = 60_000,
-    val maxAttempts: Int = 4
+    val connectTimeoutMs: Int = 8_000,
+    val readTimeoutMs: Int = 25_000,
+    val maxAttempts: Int = 3
 ) {
     fun toMap(): Map<String, String> = mapOf(
         "s3Endpoint" to s3Endpoint,
@@ -166,9 +166,9 @@ internal data class SyncChannelParams(
                 serverDeviceName = str("serverDeviceName", defaults.serverDeviceName),
                 serverAllowInsecureHttp = BuildConfig.DEBUG && bool("serverAllowInsecureHttp"),
                 allowInsecureLocalhost = BuildConfig.DEBUG && bool("allowInsecureLocalhost"),
-                connectTimeoutMs = int("connectTimeoutMs", defaults.connectTimeoutMs),
-                readTimeoutMs = int("readTimeoutMs", defaults.readTimeoutMs),
-                maxAttempts = int("maxAttempts", defaults.maxAttempts)
+                connectTimeoutMs = int("connectTimeoutMs", defaults.connectTimeoutMs).coerceIn(1_000, 8_000),
+                readTimeoutMs = int("readTimeoutMs", defaults.readTimeoutMs).coerceIn(5_000, 30_000),
+                maxAttempts = int("maxAttempts", defaults.maxAttempts).coerceIn(1, 3)
             )
         }
     }
@@ -351,10 +351,10 @@ internal object SyncChannels {
                 bucket = params.s3Bucket.trim(),
                 accessKeyId = credentials[SyncCredentialKeys.S3_ACCESS_KEY_ID]
                     ?.takeIf { it.isNotBlank() }
-                    ?: throw SyncException.Permanent("尚未保存 S3 访问密钥 ID"),
+                    ?: throw SyncException.Permanent("尚未保存 S3 Access Key ID"),
                 secretAccessKey = credentials[SyncCredentialKeys.S3_SECRET]
                     ?.takeIf { it.isNotBlank() }
-                    ?: throw SyncException.Permanent("尚未保存 S3 访问密钥"),
+                    ?: throw SyncException.Permanent("尚未保存 S3 Secret Access Key"),
                 sessionToken = credentials[SyncCredentialKeys.S3_SESSION_TOKEN]
                     ?.takeIf { it.isNotBlank() },
                 prefix = params.s3Prefix.trim(),
@@ -452,6 +452,70 @@ internal object SyncChannels {
             }
             SyncChannel.LOCAL -> adapter.capabilities
         }
+
+    /**
+     * 带缓存的能力探测：账号/渠道/位置不变时恢复上次探针结果，
+     * 不再每轮跑全量探针（OneDrive 约 20 次串行请求）。
+     * [force] 时（首次登录/保存新配置）实测并刷新缓存；
+     * 同步失败由调用方 [invalidateProbeCache] 后下一轮重探。
+     * WebDAV 创建策略无法从能力恢复，不缓存。
+     */
+    fun probeCached(
+        config: SyncExperimentConfig,
+        channel: SyncChannel,
+        params: SyncChannelParams,
+        credentials: Map<String, String>,
+        spaceId: String?,
+        treeUri: String?,
+        adapter: SyncAdapter,
+        force: Boolean = false
+    ): Capabilities {
+        if (channel == SyncChannel.LOCAL || channel == SyncChannel.WEBDAV) {
+            return probe(channel, adapter)
+        }
+        val account = when (channel) {
+            SyncChannel.S3 -> credentials[SyncCredentialKeys.S3_ACCESS_KEY_ID].orEmpty()
+            SyncChannel.ONEDRIVE -> spaceId.orEmpty()
+            SyncChannel.SERVER -> params.serverUsername
+            else -> ""
+        }
+        val cacheKey = params.fingerprint(channel, spaceId, treeUri) + ":" +
+            sha256Hex(account.toByteArray(Charsets.UTF_8)).take(16)
+        if (!force && config.probeCacheKey == cacheKey) {
+            decodeProbeCache(config.probeCacheValue)?.let { caps ->
+                when (adapter) {
+                    is OneDriveSyncAdapter -> adapter.restoreCapabilities(caps)
+                    is S3SyncAdapter -> adapter.restoreCapabilities(caps)
+                    else -> return probe(channel, adapter)
+                }
+                return caps
+            }
+        }
+        val caps = probe(channel, adapter)
+        config.probeCacheKey = cacheKey
+        config.probeCacheValue = listOf(
+            caps.conditionalWrite, caps.consistentList, caps.atomicWrite,
+            caps.rangeRead, caps.maxObjectBytes, System.currentTimeMillis()
+        ).joinToString("|")
+        return caps
+    }
+
+    fun invalidateProbeCache(config: SyncExperimentConfig) {
+        config.clearProbeCache()
+    }
+
+    private fun decodeProbeCache(value: String?): Capabilities? {
+        val parts = value?.split("|") ?: return null
+        if (parts.size != 6) return null
+        val maxBytes = parts[4].toLongOrNull()?.takeIf { it > 0 } ?: return null
+        return Capabilities(
+            conditionalWrite = parts[0] == "true",
+            consistentList = parts[1] == "true",
+            atomicWrite = parts[2] == "true",
+            rangeRead = parts[3] == "true",
+            maxObjectBytes = maxBytes
+        )
+    }
 
     /** 历史单写者确认与手动能力声明不再授权写入。 */
     fun requireWritable(caps: Capabilities) {

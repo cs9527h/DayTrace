@@ -321,7 +321,7 @@ internal fun Profile(
                     Spacer(Modifier.height(16.dp))
                     // 存储占用：暖色横幅卡，文字/图片占比条
                     ProfileCard {
-                        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+                        Column(Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
                             val photo = photoBytes
                             val total = stats.textBytes + (photo ?: 0L)
                             Row(verticalAlignment = Alignment.Bottom) {
@@ -337,26 +337,29 @@ internal fun Profile(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            Spacer(Modifier.height(14.dp))
-                            // 占比条：文字 primary，图片 tertiary
+                            Spacer(Modifier.height(16.dp))
+                            // 精致细条：文字松绿、图片暖橙，克制不粗重
                             Row(
-                                Modifier.fillMaxWidth().height(6.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(colors.surfaceVariant)
+                                Modifier.fillMaxWidth().height(4.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.surfaceVariant),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 if (total > 0) {
                                     val textFraction = stats.textBytes.toFloat() / total
                                     if (textFraction > 0f) Box(
-                                        Modifier.weight(textFraction.coerceAtLeast(0.001f))
-                                            .fillMaxSize().background(colors.primary)
+                                        Modifier.weight(textFraction.coerceAtLeast(0.004f))
+                                            .fillMaxSize()
+                                            .background(colors.primary.copy(alpha = .85f), RoundedCornerShape(50))
                                     )
                                     if (textFraction < 1f) Box(
-                                        Modifier.weight((1f - textFraction).coerceAtLeast(0.001f))
-                                            .fillMaxSize().background(colors.tertiary)
+                                        Modifier.weight((1f - textFraction).coerceAtLeast(0.004f))
+                                            .fillMaxSize()
+                                            .background(JournalStyle.today.copy(alpha = .82f), RoundedCornerShape(50))
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(14.dp))
+                            Spacer(Modifier.height(18.dp))
                             StorageRow(
                                 colors.primary,
                                 tr("文字", "文字", "Text"),
@@ -364,9 +367,9 @@ internal fun Profile(
                                     "${stats.textChars} chars"),
                                 formatBytes(stats.textBytes)
                             )
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
                             StorageRow(
-                                colors.tertiary,
+                                JournalStyle.today,
                                 tr("图片", "相片", "Photos"),
                                 tr("${photoIds.size} 张", "${photoIds.size} 張",
                                     "${photoIds.size} photos"),
@@ -605,17 +608,19 @@ private fun StatDivider() {
 @Composable
 private fun StorageRow(dot: androidx.compose.ui.graphics.Color, name: String, detail: String, size: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(9.dp).clip(CircleShape).background(dot))
-        Spacer(Modifier.width(10.dp))
+        Box(Modifier.size(7.dp).clip(CircleShape).background(dot.copy(alpha = .88f)))
+        Spacer(Modifier.width(12.dp))
         Text(name, style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(10.dp))
         Text(
             detail, Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis
         )
-        Text(size, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        Text(size, style = MaterialTheme.typography.bodyMedium.copy(
+            fontFeatureSettings = "tnum"), fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End)
     }
 }
 

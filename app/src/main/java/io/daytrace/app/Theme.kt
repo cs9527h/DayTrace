@@ -25,7 +25,7 @@ internal object JournalStyle {
     val readingInset = 22.dp
     val photoGap = 4.dp
     val photoCorner = 12.dp
-    val rail = 56.dp
+    val rail = 64.dp
     val groupInsets = androidx.compose.foundation.layout.PaddingValues(
         start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp)
     val rowHeight = 54.dp
@@ -33,7 +33,7 @@ internal object JournalStyle {
     val group = RoundedCornerShape(18.dp)
     val field = RoundedCornerShape(14.dp)
     // Deep enough to read as text on the paper ground, not just as a fill.
-    val today = Color(0xffb85a19)
+    val today = Color(0xfff08a00)
     val onToday = Color.White
     val rule = .5.dp
 }
@@ -45,7 +45,7 @@ internal val light = lightColorScheme(
     // A deeper pine than a signal green: it carries text (tags, links,
     // buttons) at AA contrast on white and stays quiet as a large fill.
     primary = Color(0xff2e7d4f), onPrimary = Color.White,
-    secondary = Color(0xff527a63), tertiary = Color(0xffb85a19),
+    secondary = Color(0xff527a63), tertiary = Color(0xffe07b00),
     secondaryContainer = Color(0xffe9f1ed), onSecondaryContainer = Color(0xff275b41),
     primaryContainer = Color(0xffdff2e3), onPrimaryContainer = Color(0xff12593f),
     tertiaryContainer = Color(0xffffe5cd), onTertiaryContainer = Color(0xff86370f),

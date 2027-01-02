@@ -43,6 +43,15 @@ data class SyncReport(
     val succeeded: Boolean get() = failures == 0
 }
 
+/** 同步进度阶段（真实计数，不做假进度）。 */
+enum class SyncProgressStage { PREPARING, UPLOADING, DOWNLOADING, CONVERTING, FINISHING }
+
+data class SyncProgress(
+    val stage: SyncProgressStage,
+    val done: Int = 0,
+    val total: Int = 0
+)
+
 /**
  * 同步引擎：把本地副本的 outbox 推到适配器、把远端增量变更拉回本地。
  *
@@ -91,7 +100,8 @@ class SyncEngine(
     dataKey: ByteArray? = null,
     private val indexPageSize: Int = 128,
     previousDataKey: ByteArray? = null,
-    private val keyEpoch: Long = 1L
+    private val keyEpoch: Long = 1L,
+    private val parallelism: Int = 4
 ) {
 
     private val dataKeyCopy: ByteArray? = dataKey?.copyOf()
@@ -104,6 +114,7 @@ class SyncEngine(
 
     init {
         require(indexPageSize > 0) { "indexPageSize 必须为正数" }
+        require(parallelism in 1..8) { "parallelism 必须在 1..8" }
         require(keyEpoch >= 1) { "keyEpoch 必须为正数" }
         require(previousDataKeyCopy == null || dataKeyCopy != null) {
             "previousDataKey 只能与 dataKey 同时提供"
@@ -135,6 +146,35 @@ class SyncEngine(
     /** 状态变化回调（在调用线程同步触发），供上层刷新界面。 */
     var onStateChange: ((SyncState) -> Unit)? = null
 
+    /** 真实进度回调（阶段 + 已完成/总数），在工作线程触发。 */
+    @Volatile var onProgress: ((SyncProgress) -> Unit)? = null
+
+    private fun reportProgress(stage: SyncProgressStage, done: Int = 0, total: Int = 0) {
+        runCatching { onProgress?.invoke(SyncProgress(stage, done, total)) }
+    }
+
+    /** 有界并发执行独立对象传输，结果保持输入顺序。 */
+    private fun <T, R> parallelMap(items: List<T>, block: (T) -> R): List<R> {
+        if (items.size <= 1 || parallelism <= 1) return items.map(block)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(
+            minOf(parallelism, items.size)
+        )
+        try {
+            val futures = items.map { item ->
+                pool.submit<R> { block(item) }
+            }
+            return futures.map { future ->
+                try {
+                    future.get()
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    throw e.cause ?: e
+                }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     private fun setState(next: SyncState) {
         if (state == next) return
         state = next
@@ -158,12 +198,15 @@ class SyncEngine(
         requirePushCapability(adapter)
         val counters = Counters()
         try {
+            reportProgress(SyncProgressStage.PREPARING)
             setState(SyncState.PUSHING)
             pushPhase(adapter, counters)
             setState(SyncState.PULLING)
             pullPhase(adapter, counters)
-            // 设备确认尽力而为：失败只推迟墓碑回收，不影响本轮结果。
-            if (counters.failures == 0) {
+            reportProgress(SyncProgressStage.FINISHING)
+            // 设备确认尽力而为：只在本轮确有传输时写，避免无变化
+            // 同步多花两次请求；失败只推迟墓碑回收。
+            if (counters.failures == 0 && counters.pushed + counters.pulled > 0) {
                 counters.lastSpaceId?.let { spaceId ->
                     writeDeviceAck(adapter, spaceId, counters.lastIndexGeneration)
                 }
@@ -184,9 +227,10 @@ class SyncEngine(
         requirePushCapability(adapter)
         val counters = Counters()
         try {
+            reportProgress(SyncProgressStage.PREPARING)
             setState(SyncState.PUSHING)
             pushPhase(adapter, counters)
-            if (counters.failures == 0) {
+            if (counters.failures == 0 && counters.pushed > 0) {
                 counters.lastSpaceId?.let { spaceId ->
                     writeDeviceAck(adapter, spaceId, counters.lastIndexGeneration)
                 }
@@ -203,6 +247,7 @@ class SyncEngine(
         checkNotRunning()
         val counters = Counters()
         try {
+            reportProgress(SyncProgressStage.PREPARING)
             setState(SyncState.PULLING)
             pullPhase(adapter, counters)
         } catch (e: Exception) {
@@ -630,19 +675,36 @@ class SyncEngine(
 
         val pending = replica.pendingChanges()
         val heldEntityIds = heldByCollectedTombstone()
-        val preparedEntries = mutableListOf<IndexEntry>()
-        val preparedChanges = mutableListOf<SyncChange>()
-        for (change in pending) {
-            if (change.entityId in heldEntityIds) continue
-            if (pre.entry(change.changeId) != null) continue // 已恢复确认
+        val toUpload = pending.filter {
+            it.entityId !in heldEntityIds && pre.entry(it.changeId) == null
+        }
+        reportProgress(SyncProgressStage.UPLOADING, 0, toUpload.size)
+        val uploadDone = java.util.concurrent.atomic.AtomicInteger(0)
+        // 独立变更对象有界并发上传（附件/变更均为不可变对象，
+        // 索引 CAS 仍串行提交）；单条失败保留队列、其余继续。
+        val outcomes = parallelMap(toUpload) { change ->
             try {
                 val entry = uploadChange(adapter, pre.meta.spaceId, change, counters)
-                preparedEntries += entry
-                preparedChanges += change
+                change to Result.success(entry)
             } catch (e: SyncException) {
-                counters.recordFailure(e)
-                // 变更保留在 outbox，继续处理其余变更；重试重放同一对象。
+                change to Result.failure<IndexEntry>(e)
+            } finally {
+                reportProgress(
+                    SyncProgressStage.UPLOADING,
+                    uploadDone.incrementAndGet(), toUpload.size
+                )
             }
+        }
+        val preparedEntries = mutableListOf<IndexEntry>()
+        val preparedChanges = mutableListOf<SyncChange>()
+        for ((change, outcome) in outcomes) {
+            outcome.fold(
+                onSuccess = { entry ->
+                    preparedEntries += entry
+                    preparedChanges += change
+                },
+                onFailure = { counters.recordFailure(it as SyncException) }
+            )
         }
 
         val collectedToPublish = replica.collectedTombstoneRecords().filter { record ->
@@ -690,21 +752,23 @@ class SyncEngine(
             val committedIds = preparedChanges
                 .filter { it.changeId in committedEntryById }
                 .map { it.changeId }
-            replica.markPushed(committedIds)
-            committedIds.forEach { changeId ->
-                committedEntryById[changeId]?.let {
-                    replica.recordRemoteDigest(changeId, it.objectDigest)
-                }
-            }
             counters.pushed += committedIds.size
-            replica.clearPrepared(
-                preparedEntries.map { changeKey(it.changeId) } +
-                    preparedEntries.flatMap { entry ->
-                        entry.blobs.map { BLOB_PREFIX + it.objectId }
+            replica.batchPersist {
+                replica.markPushed(committedIds)
+                committedIds.forEach { changeId ->
+                    committedEntryById[changeId]?.let {
+                        replica.recordRemoteDigest(changeId, it.objectDigest)
                     }
-            )
-            replica.clearPendingCommit()
-            replica.updateIndexAnchor(IndexAnchor.of(index, indexHeadDigest))
+                }
+                replica.clearPrepared(
+                    preparedEntries.map { changeKey(it.changeId) } +
+                        preparedEntries.flatMap { entry ->
+                            entry.blobs.map { BLOB_PREFIX + it.objectId }
+                        }
+                )
+                replica.clearPendingCommit()
+                replica.updateIndexAnchor(IndexAnchor.of(index, indexHeadDigest))
+            }
         } catch (e: SyncException) {
             counters.recordFailure(e)
             // 未确认提交：全部保留在 outbox，未完成提交对拉取方不可见。
@@ -749,6 +813,7 @@ class SyncEngine(
         counters: Counters
     ) {
         val entryById = entries.associateBy { it.changeId }
+        replica.batchPersist {
         for (change in replica.pendingChanges()) {
             val entry = entryById[change.changeId] ?: continue
             try {
@@ -769,6 +834,7 @@ class SyncEngine(
                 counters.recordFailure(e)
             }
         }
+        }
         val pendingCommit = replica.pendingCommit()
         if (pendingCommit != null &&
             pendingCommit.changeIds.all { it in entryById }
@@ -788,30 +854,19 @@ class SyncEngine(
         val key = changeKey(change.changeId)
         val plain = SyncCodec.encodeChange(change).toByteArray(StandardCharsets.UTF_8)
 
-        val existing = adapter.get(key)
-        if (existing != null) {
-            // 已存在必须校验语义一致才算幂等成功；同 ID 异内容隔离。
-            verifyChangeObject(existing.bytes, change)
-            return IndexEntry(
-                seq = 1L, // 占位，入索引时由 CAS 构建赋真实序号
-                addedGeneration = 1L,
-                changeId = change.changeId,
-                entityId = change.entityId,
-                kind = change.kind,
-                tombstone = change.isTombstone,
-                objectDigest = sha256Hex(existing.bytes),
-                sizeBytes = existing.bytes.size.toLong(),
-                blobs = blobRefs
-            )
-        }
-        // 每次尝试重新变换：加密模式生成全新 nonce，绝不复用；
-        // 对象身份（键）确定，准备日志在上传前持久化。
+        // 直接条件创建：新对象一次请求完成；已存在时
+        // putIfAbsentVerified 读回校验语义一致才算幂等成功，
+        // 同 ID 异内容隔离。省掉旧版每条变更先 GET 的一轮往返。
         val bytes = transformBytes(key, plain)
         checkObjectSize(adapter, bytes.size)
-        replica.journalPrepared(
-            PreparedObject(key, sha256Hex(bytes), bytes.size.toLong())
-        )
-        val digest = putIfAbsentVerified(adapter, key, bytes) { stored ->
+        if (dataKeyCopy != null) {
+            // 加密模式每次全新 nonce，准备日志在上传前持久化；
+            // 明文对象确定性生成，重跑天然幂等，不逐条落盘。
+            replica.journalPrepared(
+                PreparedObject(key, sha256Hex(bytes), bytes.size.toLong())
+            )
+        }
+        val (digest, storedSize) = putIfAbsentVerifiedSized(adapter, key, bytes) { stored ->
             verifyChangeObject(stored, change)
         }
         return IndexEntry(
@@ -822,7 +877,7 @@ class SyncEngine(
             kind = change.kind,
             tombstone = change.isTombstone,
             objectDigest = digest,
-            sizeBytes = bytes.size.toLong(),
+            sizeBytes = storedSize,
             blobs = blobRefs
         )
     }
@@ -860,35 +915,33 @@ class SyncEngine(
         for (hash in payload.photoHashes.distinct()) {
             val key = blobKeyFor(spaceId, hash)
             val objectId = key.removePrefix(BLOB_PREFIX)
-            val existingHead = adapter.head(key)
-            if (existingHead != null) {
+            val localSize = replica.blobSize(hash)
+                ?: throw SyncException.Permanent("本地缺少附件本体，暂不推送变更: $hash")
+            val dataKey = dataKeyCopy
+            if (dataKey != null && localSize > CHUNKED_BLOB_THRESHOLD_BYTES &&
+                adapter.head(key) != null
+            ) {
+                // 大附件先探测，避免白白分片加密一遍；小/明文附件
+                // 直接条件创建，已存在才读回校验，省一次往返。
                 val (digest, size) = readBlobObjectVerified(adapter, key, hash)
                 refs += BlobRef(objectId, digest, size)
                 continue
             }
-            val localSize = replica.blobSize(hash)
-                ?: throw SyncException.Permanent("本地缺少附件本体，暂不推送变更: $hash")
-            val dataKey = dataKeyCopy
             if (dataKey == null || localSize <= CHUNKED_BLOB_THRESHOLD_BYTES) {
                 val local = replica.getBlob(hash)
                     ?: throw SyncException.Permanent("本地缺少附件本体，暂不推送变更: $hash")
                 val bytes = transformBytes(key, local)
                 checkObjectSize(adapter, bytes.size)
-                replica.journalPrepared(
+                if (dataKey != null) replica.journalPrepared(
                     PreparedObject(key, sha256Hex(bytes), bytes.size.toLong())
                 )
                 var uploadedHere = false
-                val digest = putIfAbsentVerified(adapter, key, bytes, onUploaded = {
-                    uploadedHere = true
-                }) { stored ->
+                val (digest, storedSize) = putIfAbsentVerifiedSized(
+                    adapter, key, bytes, onUploaded = { uploadedHere = true }
+                ) { stored ->
                     verifyBlobObject(key, stored, hash)
                 }
-                if (uploadedHere) counters.blobsUploaded++
-                val storedSize = if (digest == sha256Hex(bytes)) {
-                    bytes.size.toLong()
-                } else {
-                    adapter.head(key)?.sizeBytes ?: bytes.size.toLong()
-                }
+                if (uploadedHere) counters.blobsUploaded.incrementAndGet()
                 refs += BlobRef(objectId, digest, storedSize)
                 continue
             }
@@ -931,7 +984,7 @@ class SyncEngine(
                 ) {
                     readBlobObjectVerified(adapter, key, hash).first
                 }
-                if (uploadedHere) counters.blobsUploaded++
+                if (uploadedHere) counters.blobsUploaded.incrementAndGet()
                 val storedSize = if (digest == preparedDigest) {
                     containerSize
                 } else {
@@ -1144,7 +1197,15 @@ class SyncEngine(
         bytes: ByteArray,
         onUploaded: () -> Unit = {},
         verify: (ByteArray) -> Unit
-    ): String {
+    ): String = putIfAbsentVerifiedSized(adapter, key, bytes, onUploaded, verify).first
+
+    private fun putIfAbsentVerifiedSized(
+        adapter: SyncAdapter,
+        key: String,
+        bytes: ByteArray,
+        onUploaded: () -> Unit = {},
+        verify: (ByteArray) -> Unit
+    ): Pair<String, Long> {
         val written = try {
             adapter.putIfAbsent(key, bytes)
         } catch (e: SyncException) {
@@ -1156,16 +1217,16 @@ class SyncEngine(
             if (stored == null) throw e
             verify(stored.bytes)
             onUploaded()
-            return sha256Hex(stored.bytes)
+            return sha256Hex(stored.bytes) to stored.bytes.size.toLong()
         }
         if (written) {
             onUploaded()
-            return sha256Hex(bytes)
+            return sha256Hex(bytes) to bytes.size.toLong()
         }
         val stored = adapter.get(key)
             ?: throw SyncException.Transient("对象已存在但读回失败: $key")
         verify(stored.bytes)
-        return sha256Hex(stored.bytes)
+        return sha256Hex(stored.bytes) to stored.bytes.size.toLong()
     }
 
     /** 构造下一代索引：保留检查点登记，密钥世代取基与本机较大者。 */
@@ -1294,71 +1355,111 @@ class SyncEngine(
         } else {
             allEntries
         }
+        reportProgress(SyncProgressStage.DOWNLOADING, 0, entries.size)
+        val downloadDone = java.util.concurrent.atomic.AtomicInteger(0)
         for (page in entries.chunked(indexPageSize)) {
             if (stopped) break
-            for (entry in page) {
+            // 并发预取本页变更与附件（不可变对象），再按序号顺序
+            // 应用：网络等待并行，版本/冲突语义与串行完全一致。
+            val fetched = parallelMap(page) { entry ->
+              try {
                 if (replica.isSeen(entry.changeId)) {
+                    entry to Result.success<SyncChange?>(null)
+                } else {
                     try {
-                        replica.recordRemoteDigest(entry.changeId, entry.objectDigest)
-                        counters.duplicatesSkipped++
-                    } catch (e: SyncException) {
-                        counters.recordFailure(e)
-                        pullFailed = true
-                    }
-                    continue
-                }
-                try {
-                    val stored = adapter.get(changeKey(entry.changeId))
-                        ?: throw SyncException.Transient(
-                            "索引引用的变更对象读取不到: ${entry.changeId}"
-                        )
-                    if (sha256Hex(stored.bytes) != entry.objectDigest) {
-                        throw SyncException.Integrity(
-                            "变更对象摘要与索引不一致，已隔离: ${entry.changeId}"
-                        )
-                    }
-                    val text = String(
-                        inverseBytes(changeKey(entry.changeId), stored.bytes),
-                        StandardCharsets.UTF_8
-                    )
-                    val change = SyncCodec.decodeChange(text)
-                    if (change.changeId != entry.changeId ||
-                        change.entityId != entry.entityId ||
-                        change.kind != entry.kind ||
-                        change.isTombstone != entry.tombstone
-                    ) {
-                        throw SyncException.Integrity(
-                            "变更对象与索引条目不一致: ${entry.changeId}"
-                        )
-                    }
-                    // 先备齐并校验附件，再应用变更；失败不应用、不推进游标。
-                    downloadBlobs(adapter, pre.meta.spaceId, change, entry, counters)
-                    when (replica.applyRemote(change)) {
-                        ApplyOutcome.APPLIED -> counters.pulled++
-                        ApplyOutcome.CONFLICT -> {
-                            counters.pulled++
-                            counters.conflicts++
+                        val stored = adapter.get(changeKey(entry.changeId))
+                            ?: throw SyncException.Transient(
+                                "索引引用的变更对象读取不到: ${entry.changeId}"
+                            )
+                        if (sha256Hex(stored.bytes) != entry.objectDigest) {
+                            throw SyncException.Integrity(
+                                "变更对象摘要与索引不一致，已隔离: ${entry.changeId}"
+                            )
                         }
-                        ApplyOutcome.DUPLICATE -> counters.duplicatesSkipped++
-                        ApplyOutcome.STALE -> counters.staleSkipped++
+                        val text = String(
+                            inverseBytes(changeKey(entry.changeId), stored.bytes),
+                            StandardCharsets.UTF_8
+                        )
+                        val change = SyncCodec.decodeChange(text)
+                        if (change.changeId != entry.changeId ||
+                            change.entityId != entry.entityId ||
+                            change.kind != entry.kind ||
+                            change.isTombstone != entry.tombstone
+                        ) {
+                            throw SyncException.Integrity(
+                                "变更对象与索引条目不一致: ${entry.changeId}"
+                            )
+                        }
+                        // 先备齐并校验附件，再应用变更。
+                        downloadBlobs(adapter, pre.meta.spaceId, change, entry, counters)
+                        entry to Result.success<SyncChange?>(change)
+                    } catch (e: SyncException) {
+                        entry to Result.failure<SyncChange?>(e)
                     }
-                    replica.recordRemoteDigest(entry.changeId, entry.objectDigest)
-                    replica.markSeen(listOf(entry.changeId))
-                } catch (e: SyncException.Permanent) {
-                    // 协议版本过新等永久失败：暂停本轮拉取，不跳过该变更。
-                    counters.recordFailure(e)
-                    pullFailed = true
-                    stopped = true
-                    break
-                } catch (e: SyncException) {
-                    counters.recordFailure(e)
-                    pullFailed = true
                 }
+              } finally {
+                reportProgress(
+                    SyncProgressStage.DOWNLOADING,
+                    downloadDone.incrementAndGet(), entries.size
+                )
+              }
             }
-            if (!pullFailed) {
-                page.lastOrNull()?.let {
-                    replica.recordPullCursor(index.generation, it.seq)
+            // 整页一次落盘：逐条全状态持久化是首次拉取的本地瓶颈。
+            try {
+                replica.batchPersist {
+                    for ((entry, outcome) in fetched) {
+                        val change = outcome.getOrElse { error ->
+                            counters.recordFailure(error as SyncException)
+                            pullFailed = true
+                            if (error is SyncException.Permanent) stopped = true
+                            null
+                        }
+                        if (stopped && outcome.isFailure) break
+                        if (change == null) {
+                            if (outcome.isSuccess) {
+                                try {
+                                    replica.recordRemoteDigest(
+                                        entry.changeId, entry.objectDigest
+                                    )
+                                    counters.duplicatesSkipped++
+                                } catch (e: SyncException) {
+                                    counters.recordFailure(e)
+                                    pullFailed = true
+                                }
+                            }
+                            continue
+                        }
+                        try {
+                            when (replica.applyRemote(change)) {
+                                ApplyOutcome.APPLIED -> counters.pulled++
+                                ApplyOutcome.CONFLICT -> {
+                                    counters.pulled++
+                                    counters.conflicts++
+                                }
+                                ApplyOutcome.DUPLICATE -> counters.duplicatesSkipped++
+                                ApplyOutcome.STALE -> counters.staleSkipped++
+                            }
+                            replica.recordRemoteDigest(entry.changeId, entry.objectDigest)
+                            replica.markSeen(listOf(entry.changeId))
+                        } catch (e: SyncException.Permanent) {
+                            counters.recordFailure(e)
+                            pullFailed = true
+                            stopped = true
+                            break
+                        } catch (e: SyncException) {
+                            counters.recordFailure(e)
+                            pullFailed = true
+                        }
+                    }
+                    if (!pullFailed) {
+                        page.lastOrNull()?.let {
+                            replica.recordPullCursor(index.generation, it.seq)
+                        }
+                    }
                 }
+            } catch (e: SyncException) {
+                counters.recordFailure(e)
+                pullFailed = true
             }
         }
 
@@ -1443,7 +1544,7 @@ class SyncEngine(
                 throw lastMissing
                     ?: SyncException.Transient("远端缺少附件本体: $computedKey")
             }
-            counters.blobsDownloaded++
+            counters.blobsDownloaded.incrementAndGet()
         }
     }
 
@@ -1454,10 +1555,9 @@ class SyncEngine(
         expectedHash: String
     ) {
         val streaming = adapter as? StreamingSyncAdapter
-        val head = adapter.head(key)
-            ?: throw SyncException.Transient("远端缺少附件本体: $key")
+        // 索引已登记对象大小，不再先 HEAD 再 GET 多花一轮往返。
         if (streaming == null || dataKeyCopy == null ||
-            head.sizeBytes <= CHUNKED_BLOB_THRESHOLD_BYTES
+            (ref?.sizeBytes ?: 0L) <= CHUNKED_BLOB_THRESHOLD_BYTES
         ) {
             val stored = adapter.get(key)
                 ?: throw SyncException.Transient("远端缺少附件本体: $key")
@@ -1806,6 +1906,295 @@ class SyncEngine(
      *
      * @return 重加密的对象数（变更 + 附件 + 检查点）。
      */
+
+    /**
+     * 旧版加密空间转明文（0.2.5）：变更/附件/检查点/索引逐个转换，
+     * 索引 CAS 推进（keyEpoch+1 使本地锚点接受摘要变化），最后把
+     * 元数据改为 none-v1。中断可重跑：已明文对象直接识别复用，
+     * 索引已推进但元数据未改时也能收敛。无可用旧密钥且对象仍为
+     * 密文时抛 Permanent（文案含“旧手机”供上层提示），不写远端、
+     * 不作废旧数据。仅明文引擎可调用。
+     * @return 转换的对象数（变更+附件+检查点）；已是明文返回 0。
+     */
+    @Synchronized
+    fun convertEncryptedRemoteToPlaintext(
+        adapter: SyncAdapter,
+        legacyKeys: List<ByteArray>
+    ): Int {
+        checkNotRunning()
+        requirePushCapability(adapter)
+        check(dataKeyCopy == null) { "明文引擎才能转换旧空间" }
+        val metaObject = adapter.get(META_KEY) ?: return 0
+        val meta = SyncIndexCodec.decodeMeta(
+            String(metaObject.bytes, StandardCharsets.UTF_8)
+        )
+        if (meta.encryptionConfig == ENCRYPTION_NONE) return 0
+        if (meta.protocolVersion > SyncChange.CURRENT_PROTOCOL_VERSION) {
+            throw SyncException.Permanent("同步数据版本过新，请升级应用后重试")
+        }
+        if (expectedSpaceId != null && meta.spaceId != expectedSpaceId) {
+            throw SyncException.Permanent("网盘里是另一份同步数据，拒绝覆盖")
+        }
+        val bound = replica.boundSpaceId()
+        if (bound != null && bound != meta.spaceId) {
+            throw SyncException.Permanent("网盘里是另一份同步数据，拒绝覆盖")
+        }
+        val legacyKey = legacyKeys.firstOrNull { key ->
+            key.size == SyncCrypto.DATA_KEY_BYTES &&
+                meta.encryptionConfig == "aes256gcm-v1:" +
+                    SyncCrypto.spaceFingerprint(key, meta.spaceId)
+        }
+        val indexObject = adapter.get(INDEX_KEY)
+        if (indexObject == null) {
+            // 只有元数据、尚无索引：能读旧空间才改明文，否则如实提示。
+            if (legacyKey == null) throw SyncException.Permanent(
+                "请先在旧手机上同步一次，再用这台手机登录同一网盘"
+            )
+            replica.bindSpace(meta.spaceId)
+            writePlainMeta(adapter, meta, metaObject.bytes)
+            return 0
+        }
+        fun decodeMaybeEncrypted(key: String, bytes: ByteArray): ByteArray {
+            // 先试明文（中断重跑时对象可能已转换），再试旧密钥。
+            val text = String(bytes, StandardCharsets.UTF_8)
+            if (text.startsWith("DT-SYNC-")) return bytes
+            if (legacyKey == null) throw SyncException.Permanent(
+                "请先在旧手机上同步一次，再用这台手机登录同一网盘"
+            )
+            return try {
+                SyncCrypto.decrypt(legacyKey, bytes, key)
+            } catch (e: Exception) {
+                throw SyncException.Permanent(
+                    "请先在旧手机上同步一次，再用这台手机登录同一网盘", e
+                )
+            }
+        }
+        val index = SyncIndexCodec.decodeIndex(
+            String(decodeMaybeEncrypted(INDEX_KEY, indexObject.bytes), StandardCharsets.UTF_8)
+        )
+        if (index.spaceId != meta.spaceId) {
+            throw SyncException.Integrity("同步数据不一致，已停止同步")
+        }
+        var checkpointEntries: List<IndexEntry> = emptyList()
+        if (index.checkpointSeq > 0L) {
+            val key = checkpointKey(index.checkpointSeq)
+            val stored = adapter.get(key)
+                ?: throw SyncException.Integrity("同步数据不完整，已停止同步")
+            val checkpoint = SyncIndexCodec.decodeCheckpoint(
+                String(decodeMaybeEncrypted(key, stored.bytes), StandardCharsets.UTF_8)
+            )
+            if (checkpoint.spaceId != meta.spaceId ||
+                checkpoint.throughSeq != index.checkpointSeq ||
+                checkpoint.entries.size != index.checkpointEntryCount
+            ) throw SyncException.Integrity("同步数据不一致，已停止同步")
+            // 摘要不一致只允许出现在转换中断窗口（检查点已重写、
+            // 索引未推进）；此时条目应已是明文摘要，后续重写收敛。
+            checkpointEntries = checkpoint.entries
+        }
+        // 本地锚点校验：世代/条目不得倒退；摘要变化仅在 keyEpoch
+        // 已推进（转换已提交索引）时容忍。
+        replica.indexAnchor()?.let { anchor ->
+            if (index.generation < anchor.generation ||
+                index.checkpointSeq < anchor.checkpointSeq
+            ) throw SyncException.Integrity("同步数据疑似回滚，已停止同步")
+            val merged = (checkpointEntries + index.entries).associateBy { it.changeId }
+            val collected = index.collectedTombstones.map { it.entityId }.toSet()
+            for ((changeId, anchorEntry) in anchor.entries) {
+                val entry = merged[changeId]
+                if (entry == null) {
+                    if (anchorEntry.entityId !in collected) {
+                        throw SyncException.Integrity("同步数据疑似回滚，已停止同步")
+                    }
+                } else if (entry.objectDigest != anchorEntry.objectDigest &&
+                    index.keyEpoch <= anchor.keyEpoch
+                ) throw SyncException.Integrity("同步数据疑似回滚，已停止同步")
+            }
+        }
+        replica.bindSpace(meta.spaceId)
+        val allEntries = (checkpointEntries + index.entries).sortedBy { it.seq }
+        val total = allEntries.size + allEntries.sumOf { it.blobs.size } +
+            (if (index.checkpointSeq > 0L) 1 else 0) + 2
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        reportProgress(SyncProgressStage.CONVERTING, 0, total)
+        val oldBlobKeys = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val converted = parallelMap(allEntries) { entry ->
+            val newBlobs = entry.blobs.map { ref ->
+                val oldKey = BLOB_PREFIX + ref.objectId
+                val stored = adapter.get(oldKey)
+                    ?: throw SyncException.Transient("网盘缺少附件，请稍后重试")
+                val plain: ByteArray
+                val plainHash: String
+                if (isSha256Hex(ref.objectId) &&
+                    sha256Hex(stored.bytes) == ref.objectId
+                ) {
+                    plain = stored.bytes
+                    plainHash = ref.objectId
+                } else {
+                    if (legacyKey == null) throw SyncException.Permanent(
+                        "请先在旧手机上同步一次，再用这台手机登录同一网盘"
+                    )
+                    plain = try {
+                        decryptBlobWith(legacyKey, oldKey, stored.bytes)
+                    } catch (e: Exception) {
+                        throw SyncException.Permanent(
+                            "请先在旧手机上同步一次，再用这台手机登录同一网盘", e
+                        )
+                    }
+                    plainHash = sha256Hex(plain)
+                    val expectedId = SyncCrypto.blobObjectId(
+                        legacyKey, meta.spaceId, plainHash
+                    )
+                    if (expectedId != ref.objectId) {
+                        throw SyncException.Integrity("附件与同步记录不一致，已停止同步")
+                    }
+                }
+                val newKey = blobKey(plainHash)
+                checkObjectSize(adapter, plain.size)
+                val digest = putIfAbsentVerified(adapter, newKey, plain) { existing ->
+                    if (sha256Hex(existing) != plainHash) {
+                        throw SyncException.Integrity("附件与同步记录不一致，已停止同步")
+                    }
+                }
+                if (newKey != oldKey) oldBlobKeys += oldKey
+                reportProgress(
+                    SyncProgressStage.CONVERTING, done.incrementAndGet(), total
+                )
+                BlobRef(plainHash, digest, plain.size.toLong())
+            }
+            val changeKey = changeKey(entry.changeId)
+            val storedChange = adapter.get(changeKey)
+                ?: throw SyncException.Transient("网盘缺少同步记录，请稍后重试")
+            val plainChange = decodeMaybeEncrypted(changeKey, storedChange.bytes)
+            val change = SyncCodec.decodeChange(
+                String(plainChange, StandardCharsets.UTF_8)
+            )
+            if (change.changeId != entry.changeId ||
+                change.entityId != entry.entityId || change.kind != entry.kind
+            ) throw SyncException.Integrity("同步记录不一致，已停止同步")
+            val plainBytes = SyncCodec.encodeChange(change)
+                .toByteArray(StandardCharsets.UTF_8)
+            val finalBytes: ByteArray
+            if (storedChange.bytes.contentEquals(plainBytes)) {
+                finalBytes = plainBytes
+            } else {
+                checkObjectSize(adapter, plainBytes.size)
+                val written = adapter.putConditional(
+                    changeKey, plainBytes, sha256Hex(storedChange.bytes)
+                )
+                finalBytes = if (written != null) plainBytes else {
+                    val latest = adapter.get(changeKey)
+                        ?: throw SyncException.Transient("同步记录更新竞争，请重试")
+                    val latestPlain = decodeMaybeEncrypted(changeKey, latest.bytes)
+                    val latestChange = SyncCodec.decodeChange(
+                        String(latestPlain, StandardCharsets.UTF_8)
+                    )
+                    if (latestChange != change) {
+                        throw SyncException.Integrity("同步记录不一致，已停止同步")
+                    }
+                    if (latest.bytes.contentEquals(plainBytes)) plainBytes
+                    else throw SyncException.Transient("同步记录更新竞争，请重试")
+                }
+            }
+            reportProgress(
+                SyncProgressStage.CONVERTING, done.incrementAndGet(), total
+            )
+            entry.copy(
+                objectDigest = sha256Hex(finalBytes),
+                sizeBytes = finalBytes.size.toLong(),
+                blobs = newBlobs
+            )
+        }
+        val newById = converted.associateBy { it.changeId }
+        var newCheckpointDigest: String? = null
+        if (index.checkpointSeq > 0L) {
+            val newCheckpoint = IndexCheckpoint(
+                spaceId = meta.spaceId,
+                protocolVersion = SyncChange.CURRENT_PROTOCOL_VERSION,
+                throughSeq = index.checkpointSeq,
+                entries = checkpointEntries.map { newById[it.changeId] ?: it }
+            )
+            newCheckpointDigest = newCheckpoint.plainDigest
+            val key = checkpointKey(index.checkpointSeq)
+            val bytes = SyncIndexCodec.encodeCheckpoint(newCheckpoint)
+                .toByteArray(StandardCharsets.UTF_8)
+            checkObjectSize(adapter, bytes.size)
+            val existing = adapter.get(key)
+                ?: throw SyncException.Integrity("同步数据不完整，已停止同步")
+            if (!existing.bytes.contentEquals(bytes) &&
+                adapter.putConditional(key, bytes, sha256Hex(existing.bytes)) == null
+            ) {
+                val latest = adapter.get(key)
+                    ?: throw SyncException.Transient("同步数据更新竞争，请重试")
+                if (!latest.bytes.contentEquals(bytes)) {
+                    throw SyncException.Transient("同步数据更新竞争，请重试")
+                }
+            }
+            reportProgress(
+                SyncProgressStage.CONVERTING, done.incrementAndGet(), total
+            )
+        }
+        val committed = casIndex(
+            adapter, meta, index, sha256Hex(indexObject.bytes),
+            commitChangeIds = listOf("-index-plaintext-"),
+            initialCheckpointEntries = checkpointEntries
+        ) { base, _ ->
+            val baseIndex = base ?: index
+            if (baseIndex.generation != index.generation) {
+                throw SyncException.Transient("同步数据已变化，请重试")
+            }
+            SyncIndex(
+                spaceId = meta.spaceId,
+                protocolVersion = SyncChange.CURRENT_PROTOCOL_VERSION,
+                generation = baseIndex.generation + 1L,
+                parentDigest = baseIndex.plainDigest,
+                nextSeq = baseIndex.nextSeq,
+                entries = baseIndex.entries.map { newById[it.changeId] ?: it },
+                collectedTombstones = baseIndex.collectedTombstones,
+                keyEpoch = baseIndex.keyEpoch + 1L,
+                checkpointSeq = baseIndex.checkpointSeq,
+                checkpointDigest = newCheckpointDigest,
+                checkpointEntryCount = baseIndex.checkpointEntryCount
+            )
+        }
+        replica.batchPersist {
+            replica.updateIndexAnchor(IndexAnchor.of(committed.first, committed.second))
+            converted.forEach { replica.replaceRemoteDigest(it.changeId, it.objectDigest) }
+            replica.clearPendingCommit()
+        }
+        reportProgress(SyncProgressStage.CONVERTING, done.incrementAndGet(), total)
+        writePlainMeta(adapter, meta, metaObject.bytes)
+        reportProgress(SyncProgressStage.CONVERTING, total, total)
+        // 清理旧附件与旧设备确认/钥匙对象：尽力而为，失败不影响同步。
+        oldBlobKeys.distinct().forEach { key ->
+            runCatching { adapter.delete(key) }
+        }
+        runCatching {
+            adapter.list(DEVICE_PREFIX).forEach { meta ->
+                runCatching { adapter.delete(meta.key) }
+            }
+        }
+        runCatching { adapter.delete("meta/key.sync") }
+        return converted.size + converted.sumOf { it.blobs.size } +
+            (if (index.checkpointSeq > 0L) 1 else 0)
+    }
+
+    /** 元数据改明文配置（条件写；竞争时读回确认已是明文即成功）。 */
+    private fun writePlainMeta(adapter: SyncAdapter, meta: SpaceMeta, currentBytes: ByteArray) {
+        val plainMeta = meta.copy(encryptionConfig = ENCRYPTION_NONE)
+        val bytes = SyncIndexCodec.encodeMeta(plainMeta)
+            .toByteArray(StandardCharsets.UTF_8)
+        checkObjectSize(adapter, bytes.size)
+        if (adapter.putConditional(META_KEY, bytes, sha256Hex(currentBytes)) != null) return
+        val latest = adapter.get(META_KEY)
+            ?: throw SyncException.Transient("同步数据更新竞争，请重试")
+        val latestMeta = SyncIndexCodec.decodeMeta(
+            String(latest.bytes, StandardCharsets.UTF_8)
+        )
+        if (latestMeta.spaceId != meta.spaceId ||
+            latestMeta.encryptionConfig != ENCRYPTION_NONE
+        ) throw SyncException.Transient("同步数据更新竞争，请重试")
+    }
+
     @Synchronized
     fun reencryptRemote(adapter: SyncAdapter): Int {
         checkNotRunning()
@@ -1952,8 +2341,8 @@ class SyncEngine(
         var pulled = 0
         var conflicts = 0
         var failures = 0
-        var blobsUploaded = 0
-        var blobsDownloaded = 0
+        val blobsUploaded = java.util.concurrent.atomic.AtomicInteger(0)
+        val blobsDownloaded = java.util.concurrent.atomic.AtomicInteger(0)
         var duplicatesSkipped = 0
         var staleSkipped = 0
         var lastSpaceId: String? = null
@@ -1970,8 +2359,8 @@ class SyncEngine(
             pulled = pulled,
             conflicts = conflicts,
             failures = failures,
-            blobsUploaded = blobsUploaded,
-            blobsDownloaded = blobsDownloaded,
+            blobsUploaded = blobsUploaded.get(),
+            blobsDownloaded = blobsDownloaded.get(),
             duplicatesSkipped = duplicatesSkipped,
             staleSkipped = staleSkipped,
             state = state,

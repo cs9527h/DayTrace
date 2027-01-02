@@ -11,7 +11,6 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import io.daytrace.app.sync.SyncCrypto
 import io.daytrace.app.sync.SyncEngine
 import io.daytrace.app.sync.SyncException
 import io.daytrace.app.sync.SyncReport
@@ -35,25 +34,23 @@ import java.util.concurrent.TimeUnit
  * - 不常驻、不轮询、不使用前台服务；停止同步取消全部相关任务；
  * - 同步在 IO 线程运行，不阻塞日记编辑与保存。
  *
- * 会话原则（第六阶段统一渠道）：按配置渠道构造适配器 → 会话前
- * 能力探测（S3/WebDAV probeCapabilities、自建服务器兼容/会话核对）
- * → 能力不足则拒绝推送 → 轮换世代已推进时凭
- * 设备私钥取新密钥 → 本机未登记则登记、已被撤销则停机 → 引擎同步
- * （持当前+上一世代密钥）。凭据只从 Keystore 包装存储读取。
+ * 明文同步（0.2.5）：登录网盘即合并上传/下载，换机登录同一账号
+ * 自动拉取；不再创建/读取/上传数据密钥，不做设备登记与轮换。
+ * 能力探针结果缓存，账号/位置不变不重探。旧版加密空间迁移时
+ * 才用已有旧钥匙读一次转明文。凭据只从 Keystore 包装存储读取。
  */
 internal object SyncRunner {
     private val sessionLock = Mutex()
 
     /**
      * 执行一轮同步。未启用/未配置时直接返回 null 且不做任何 IO。
-     * 密钥错误时记录 pausedForKey 并抛 [SyncException.Permanent]。
      */
     suspend fun runOnce(context: Context): SyncReport? = sessionLock.withLock { runLocked(context) }
 
     private suspend fun runLocked(context: Context): SyncReport? = withContext(Dispatchers.IO) {
         val config = SyncExperimentConfig(context)
         val spaceId = config.spaceId
-        if (!config.enabled || config.pausedForKey || spaceId == null) return@withContext null
+        if (!config.enabled || spaceId == null) return@withContext null
         val channel = SyncChannel.fromId(config.channelId)
         val params = SyncChannelParams.fromConfig(config)
         val store = Store.get(context)
@@ -61,75 +58,54 @@ internal object SyncRunner {
         if (!status.joined || status.spaceId != spaceId) {
             throw SyncException.Permanent("本机尚未加入该同步空间")
         }
-        val deviceId = status.deviceId
-            ?: throw SyncException.Permanent("本机同步设备身份缺失，已暂停同步")
-        val keys = SyncSpaceKeys(context)
-        var dataKey = try {
-            keys.loadDataKey(spaceId)
-        } catch (e: SyncException.Permanent) {
-            config.pausedForKey = true
-            config.lastError = "同步已暂停，请检查授权、网络与同步空间"
-            throw e
-        }
-        var previousKey: ByteArray? = null
         try {
             val credentials = SyncCredentialStore(context).load(spaceId, channel)
             val adapter = SyncChannels.buildAdapter(
                 context, channel, params, credentials, spaceId, config.treeUri
             )
-            val caps = SyncChannels.probe(channel, adapter)
+            // 探针结果缓存：账号/位置不变不重探，失败后失效重探。
+            val caps = SyncChannels.probeCached(
+                config, channel, params, credentials, spaceId,
+                config.treeUri, adapter
+            )
             SyncChannels.requireWritable(caps)
-            // 轮换已发布：凭设备私钥取新世代密钥并切换（旧钥降为上一世代）。
-            val adopted = SyncDeviceOperations.adoptRotationIfNeeded(
-                adapter, spaceId, deviceId, keys
-            )
-            if (adopted != null) {
-                SyncCrypto.wipe(dataKey)
-                dataKey = adopted
+            // 旧版加密空间先转明文（能读才转，读不了如实提示不作废）。
+            SyncPlaintext.ensurePlaintext(context, adapter, store, spaceId) {
+                SyncProgressBus.state.value = it
             }
-            // 旧空间迁移：本机已有密钥时自动把钥匙存入网盘，
-            // 之后换手机登录同一账号即可自动取得，已上传数据不作废。
-            if (channel == SyncChannel.ONEDRIVE || channel == SyncChannel.S3) {
-                SyncCloudKey.ensureUploaded(adapter, spaceId, dataKey, keys.keyEpoch(spaceId))
-            }
-            previousKey = keys.loadPreviousDataKey(spaceId)
-            SyncDeviceOperations.ensureRegistered(
-                adapter, spaceId, deviceId, keys, dataKey,
-                keys.keyEpoch(spaceId), previousKey
-            )
             val replica = store.openSyncReplica()
             val engine = SyncEngine(
                 replica = replica,
-                // 引擎同样校验能力，避免自动任务绕过前置检查。
                 requireMultiDeviceSafety = true,
                 expectedSpaceId = spaceId,
-                dataKey = dataKey,
-                previousDataKey = previousKey,
-                keyEpoch = keys.keyEpoch(spaceId)
+                dataKey = null
             )
+            engine.onProgress = { SyncProgressBus.state.value = it }
             val report = engine.sync(adapter)
-            if (report.state == io.daytrace.app.sync.SyncState.CONFLICTED) {
-                config.lastError = "有不同版本的日记需要你确认。"
-            } else if (report.succeeded) {
-                config.lastSyncAt = System.currentTimeMillis()
-                config.lastError = null
-                config.pausedForKey = false
-            } else {
-                config.lastError = "同步未完成，请核对同步空间和网络"
+            when {
+                report.state == io.daytrace.app.sync.SyncState.CONFLICTED ->
+                    config.lastError = "有不同版本的日记需要你确认。"
+                report.succeeded -> {
+                    config.lastSyncAt = System.currentTimeMillis()
+                    config.lastError = null
+                    config.pausedForKey = false
+                }
+                else -> {
+                    config.lastError = "同步未完成，请检查网络和网盘空间后重试。"
+                    SyncChannels.invalidateProbeCache(config)
+                }
             }
             report
         } catch (e: SyncException) {
-            config.lastError = "同步已暂停，请检查授权、网络与同步空间"
-            if (e is SyncException.Permanent &&
-                (e.message?.contains("密钥") == true ||
-                    e.message?.contains("撤销") == true)
-            ) {
-                config.pausedForKey = true
+            SyncChannels.invalidateProbeCache(config)
+            config.lastError = when {
+                e.message?.contains("旧手机") == true ->
+                    "请先在旧手机上同步一次，再用这台手机登录同一网盘。"
+                else -> "同步已暂停，请检查登录、网络与网盘空间"
             }
             throw e
         } finally {
-            SyncCrypto.wipe(dataKey)
-            previousKey?.let { SyncCrypto.wipe(it) }
+            SyncProgressBus.state.value = null
         }
     }
 }

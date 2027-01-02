@@ -48,11 +48,11 @@ internal class HttpSyncResult(
 
 /** 重试与超时参数，两个网络适配器共用同一套语义。 */
 internal data class HttpSyncPolicy(
-    val connectTimeoutMs: Int = 10_000,
-    val readTimeoutMs: Int = 30_000,
-    val maxAttempts: Int = 4,
+    val connectTimeoutMs: Int = 8_000,
+    val readTimeoutMs: Int = 25_000,
+    val maxAttempts: Int = 3,
     val baseRetryDelayMs: Long = 500,
-    val maxRetryDelayMs: Long = 30_000
+    val maxRetryDelayMs: Long = 8_000
 ) {
     init {
         require(connectTimeoutMs > 0) { "connectTimeoutMs 必须为正数" }

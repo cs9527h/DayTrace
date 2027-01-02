@@ -78,6 +78,26 @@ class SyncReplica private constructor(
     private var pullCursorGeneration: Long = initial.pullCursorGeneration
     private var pullCursorSeq: Long = initial.pullCursorSeq
 
+    // 批量落盘：拉取一页/推送确认一轮只写一次后端，避免逐条
+    // 全状态导出与 SQLite 事务拖慢首次同步。中断时整批未落盘，
+    // 重跑靠幂等应用与游标未推进收敛，不丢数据。
+    private var persistDeferred = 0
+    private var persistPending = false
+
+    @Synchronized
+    fun <T> batchPersist(block: () -> T): T {
+        persistDeferred++
+        try {
+            return block()
+        } finally {
+            persistDeferred--
+            if (persistDeferred == 0 && persistPending) {
+                persistPending = false
+                backend?.persist(exportState())
+            }
+        }
+    }
+
     /** 导出当前全部状态（业务层同事务落盘用）；返回的集合均为副本。 */
     @Synchronized
     fun exportState(): ReplicaState = ReplicaState(
@@ -617,6 +637,15 @@ class SyncReplica private constructor(
     @Synchronized
     fun remoteDigest(changeId: String): String? = remoteDigests[changeId]
 
+    /** 明文迁移后更新已登记摘要（对象内容已验证等价时调用）。 */
+    @Synchronized
+    fun replaceRemoteDigest(changeId: String, digest: String) {
+        if (remoteDigests[changeId] != digest) {
+            remoteDigests[changeId] = digest
+            persist()
+        }
+    }
+
     /** 登记变更的远端对象摘要；与已登记不一致抛完整性失败。 */
     @Synchronized
     fun recordRemoteDigest(changeId: String, digest: String) {
@@ -850,6 +879,10 @@ class SyncReplica private constructor(
 
     /** 状态变更后经后端落盘；纯内存/业务 copy-on-write 构造时为无操作。 */
     private fun persist() {
+        if (persistDeferred > 0) {
+            persistPending = true
+            return
+        }
         backend?.persist(exportState())
     }
 

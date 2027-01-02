@@ -206,8 +206,8 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "只保存设备令牌（Keystore 加密），不保存密码。明文 HTTP 仅限本机，公网用 HTTPS。",
-                        "只保存裝置令牌（Keystore 加密），不保存密碼。明文 HTTP 僅限本機，公網用 HTTPS。",
+                        "只保存设备令牌，不保存密码。明文 HTTP 仅限本机，公网用 HTTPS。",
+                        "只保存裝置令牌，不保存密碼。明文 HTTP 僅限本機，公網用 HTTPS。",
                         "Only the device token is saved (Keystore-encrypted), never the password. Plain HTTP is loopback-only; use HTTPS publicly."
                     ),
                     style = MaterialTheme.typography.bodySmall,
@@ -230,19 +230,19 @@ internal fun ChannelForm(
                     state.s3Bucket, { state.s3Bucket = it }, enabled
                 )
                 FormField(
-                    tr("访问密钥 ID", "存取金鑰 ID", "Access key ID"),
+                    tr("Access Key ID", "Access Key ID", "Access Key ID"),
                     state.s3AccessKeyId, { state.s3AccessKeyId = it }, enabled,
                     secretHint
                 )
                 FormField(
-                    tr("访问密钥 Secret", "存取金鑰 Secret", "Secret access key"),
+                    tr("Secret Access Key", "Secret Access Key", "Secret Access Key"),
                     state.s3Secret, { state.s3Secret = it }, enabled,
                     secretHint, password = true
                 )
                 Text(
                     tr(
-                        "请用最小权限、可吊销的密钥；Keystore 加密保存，不进偏好/备份。MinIO/R2/OSS/AWS 未真实验证。",
-                        "請用最小權限、可撤銷的金鑰；Keystore 加密保存，不進偏好/備份。MinIO/R2/OSS/AWS 未真實驗證。",
+                        "请用最小权限、可吊销的 Access Key；安全保存在本机。MinIO/R2/OSS/AWS 未真实验证。",
+                        "請用最小權限、可撤銷的 Access Key；安全保存在本機。MinIO/R2/OSS/AWS 未真實驗證。",
                         "Use a least-privilege, revocable key; Keystore-encrypted, never in prefs or backups. MinIO/R2/OSS/AWS unverified on real services."
                     ),
                     style = MaterialTheme.typography.bodySmall,
@@ -293,8 +293,8 @@ internal fun ChannelForm(
                 )
                 Text(
                     tr(
-                        "推荐可吊销的应用密码；Keystore 加密保存。Nextcloud/坚果云未真实验证。",
-                        "推薦可撤銷的應用密碼；Keystore 加密保存。Nextcloud/堅果雲未真實驗證。",
+                        "推荐可吊销的应用密码，安全保存在本机。Nextcloud/坚果云未真实验证。",
+                        "推薦可撤銷的應用密碼，安全保存在本機。Nextcloud/堅果雲未真實驗證。",
                         "App passwords recommended (revocable); Keystore-encrypted. Nextcloud/Jianguoyun unverified on real services."
                     ),
                     style = MaterialTheme.typography.bodySmall,

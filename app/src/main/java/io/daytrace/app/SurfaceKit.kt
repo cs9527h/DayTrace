@@ -219,7 +219,7 @@ internal fun PaperMenu(expanded: Boolean, onDismissRequest: () -> Unit, content:
         alignment = Alignment.TopEnd, onDismissRequest = onDismissRequest,
         properties = androidx.compose.ui.window.PopupProperties(focusable = true)
     ) {
-        Surface(Modifier.padding(6.dp).widthIn(min = 184.dp, max = 300.dp),
+        Surface(Modifier.padding(6.dp).widthIn(min = 184.dp, max = 300.dp).popMotion(),
             shape = JournalStyle.group, color = colors.surface, shadowElevation = 6.dp,
             border = BorderStroke(JournalStyle.rule, colors.outlineVariant)) {
             Column(Modifier.width(IntrinsicSize.Max).verticalScroll(rememberScrollState())
@@ -260,7 +260,7 @@ internal fun PaperDialog(
         val colors = MaterialTheme.colorScheme
         Surface(
             modifier = Modifier.padding(horizontal = 26.dp, vertical = 16.dp).widthIn(max = 404.dp)
-                .fillMaxWidth(), shape = JournalStyle.panel, color = colors.surface,
+                .fillMaxWidth().popMotion(), shape = JournalStyle.panel, color = colors.surface,
             shadowElevation = 5.dp
         ) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {

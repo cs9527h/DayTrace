@@ -272,6 +272,7 @@ fun Journal(
                 } else if (main) {
                     Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically) {
+                        DayStamp(Modifier.size(34.dp).padding(start = 4.dp))
                         Box(Modifier.weight(1f)) {
                             MonthMasthead(visibleMonth, state, page == Section.Home) { picking = true }
                         }
@@ -319,7 +320,7 @@ fun Journal(
             // Reserve space for six rows. Switching months cannot change the baseline.
             val cellWidth = ((maxWidth.coerceAtMost(740.dp) - 26.dp) / 7 - 4.dp).coerceIn(0.dp, 66.dp)
             val label = with(LocalDensity.current) { 17.sp.toDp() }
-            val row = maxHeight / 6
+            val row = ((maxHeight - 76.dp) / 6).coerceAtLeast(64.dp)
             val head = (label + 3.dp).coerceAtLeast(21.dp) + 2.dp
             val cell = ((row - head - 8.dp) * .8f).coerceIn(cellWidth * .81f, cellWidth)
             Column(Modifier.widthIn(max = 740.dp).fillMaxSize().then(motion).background(homeBackdrop)) {
@@ -338,8 +339,8 @@ fun Journal(
                 } else key(state) {
                     val listSurface = Modifier.fillMaxWidth().weight(1f).clipToBounds().background(homeBackdrop)
                     LazyColumn(listSurface, state,
-                        contentPadding = PaddingValues(bottom = if (page == Section.Calendar) 0.dp else 24.dp)) {
-                        if (page == Section.Home) item("month") { Spacer(Modifier.height(6.dp)) }
+                        contentPadding = PaddingValues(bottom = 112.dp)) {
+                        if (page == Section.Home) item("month") { Spacer(Modifier.height(2.dp)) }
                         if (page == Section.Calendar) {
                             calendarMonths(months, today, days, store, cell, marked, ::openDay, ::add)
                             return@LazyColumn
@@ -380,9 +381,9 @@ fun Journal(
                                 when (row) {
                                     is JournalRow.Heading -> {
                                         if (page != Section.Home) DayHeading(row.day, today)
-                                        else if (row.newMonth && row !== rows.firstOrNull()) {
+                                        else if (row.newMonth) {
                                             MonthHeading(YearMonth.from(row.day), today.year)
-                                        } else Spacer(Modifier.height(if (row === rows.firstOrNull()) 2.dp else 6.dp))
+                                        } else Spacer(Modifier.height(10.dp))
                                     }
                                     is JournalRow.Record -> {
                                         val entry = row.entry
@@ -394,7 +395,8 @@ fun Journal(
                                                 { toggleFavorite(entry) }, { share(entry) },
                                                 { move(setOf(entry.id), true) },
                                                 cardFirst = row.first,
-                                                cardLast = nextRow !is JournalRow.Record || nextRow.day != row.day)
+                                                cardLast = nextRow !is JournalRow.Record || nextRow.day != row.day,
+                                                showDivider = nextRow is JournalRow.Record && nextRow.day == row.day)
                                         } else EntryRow(entry, store, onView, { detailId = entry.id },
                                             { toggleFavorite(entry) },
                                             { move(setOf(entry.id), !entry.deleted) }, { purge = listOf(entry.id) },
@@ -552,7 +554,8 @@ private fun RailEntry(
     entry: Entry, store: Store, date: LocalDate, today: LocalDate, day: List<Entry>?,
     onView: (List<String>, Int) -> Unit, read: () -> Unit, openDate: () -> Unit,
     favorite: () -> Unit, share: () -> Unit, delete: () -> Unit,
-    cardFirst: Boolean = false, cardLast: Boolean = false
+    cardFirst: Boolean = false, cardLast: Boolean = false,
+    showDivider: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     val time = remember(entry.time, entry.zone) {
@@ -566,33 +569,39 @@ private fun RailEntry(
     var menu by remember(entry.id) { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val optionsLabel = tr("日记操作", "日記操作", "Entry options")
-    // One paper group per date, including days that span several lazy items.
+    // 按天分组：左栏当天邮票+日期号只出现一次，右栏正文平铺，
+    // 同日多条共用当天邮票、发丝线分隔；不再每条一张大卡片。
     val firstOfDay = !day.isNullOrEmpty()
-    val topPad = when { dayView -> 10.dp; firstOfDay -> 14.dp; else -> 8.dp }
-    val group = if (dayView) Modifier else {
-        val top = if (cardFirst) 18.dp else 0.dp
-        val bottom = if (cardLast) 18.dp else 0.dp
-        Modifier.padding(start = JournalStyle.pageInset, end = JournalStyle.pageInset, bottom = if (cardLast) 8.dp else 0.dp)
-            .clip(RoundedCornerShape(top, top, bottom, bottom))
-    }
-    Row(Modifier.fillMaxWidth().then(group).background(colors.surface)) {
-        if (dayView || (card && !firstOfDay)) {
+    val topPad = when { dayView -> 10.dp; firstOfDay -> 16.dp; else -> 12.dp }
+    Row(Modifier.fillMaxWidth()) {
+        if (dayView) {
             Text(time, modifier = Modifier.width(JournalStyle.rail).padding(start = 8.dp, top = topPad + 3.dp),
                 color = colors.onSurfaceVariant, style = type.labelSmall, maxLines = 1,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        } else {
+        } else if (firstOfDay) {
             val showDay = tr("查看当天", "檢視當天", "Show day")
             Column(Modifier.width(JournalStyle.rail).clickable(onClickLabel = showDay, onClick = openDate)
-                .padding(start = 14.dp, top = topPad, bottom = 6.dp),
+                .padding(top = topPad, bottom = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Postage(date, day.orEmpty(), store, Modifier.width(34.dp))
-                Text(date.dayOfMonth.toString(), Modifier.padding(top = 3.dp), maxLines = 1,
-                    style = type.labelMedium,
-                    fontWeight = if (date == today) androidx.compose.ui.text.font.FontWeight.Bold else null,
-                    color = if (date == today) colors.tertiary else colors.onSurfaceVariant)
+                Postage(date, day.orEmpty(), store, Modifier.width(40.dp))
+                Spacer(Modifier.height(5.dp))
+                val dayText = date.dayOfMonth.toString().padStart(2, '0')
+                if (date == today) {
+                    Box(Modifier.size(26.dp).background(JournalStyle.today, CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Text(dayText, maxLines = 1, style = type.labelMedium,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            color = JournalStyle.onToday)
+                    }
+                } else {
+                    Text(dayText, maxLines = 1, style = type.labelMedium,
+                        color = colors.onSurfaceVariant.copy(alpha = .75f))
+                }
             }
+        } else {
+            Spacer(Modifier.width(JournalStyle.rail))
         }
-        Box(Modifier.weight(1f)) {
+        Box(Modifier.weight(1f).background(if (dayView) colors.surface else colors.surface)) {
         Column(Modifier.fillMaxWidth().combinedClickable(
                 interactionSource = pressSource, indication = ripple(),
                 onClickLabel = readLabel, onLongClickLabel = optionsLabel,
@@ -600,10 +609,10 @@ private fun RailEntry(
                 onLongClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true
                 })
-            .padding(start = 4.dp, top = topPad, end = 16.dp,
-                bottom = when { dayView -> 14.dp; cardLast -> 16.dp; else -> 6.dp })) {
+            .padding(start = 6.dp, top = topPad, end = 18.dp,
+                bottom = when { dayView -> 14.dp; cardLast -> 18.dp; else -> 12.dp })) {
             EntryBody(entry, store, onView, footer = false)
-            val showTime = card && firstOfDay
+            val showTime = card
             if (showTime || entry.favorite || entry.tags.isNotBlank() || entry.weather.isNotBlank() || entry.mood.isNotBlank()) {
                 Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     val meta = listOf(if (showTime) time else "", entry.mood, entry.weather)
@@ -628,6 +637,14 @@ private fun RailEntry(
             MenuOption(tr("移入回收站", "移至回收筒", "Move to trash"), Glyph.Bin, danger = true) {
                 menu = false; delete()
             }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(start = 6.dp, end = 18.dp),
+                thickness = JournalStyle.rule,
+                color = colors.outlineVariant.copy(alpha = .55f)
+            )
         }
         }
     }

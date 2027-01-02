@@ -335,8 +335,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     }
 
     /**
-     * 纯纯写作式开启同步：登录网盘后自动判断——网盘里已有同步数据
-     * 就取钥匙加入并拉取合并，没有就自动创建。用户不填任何密钥。
+     * 明文开启同步：登录网盘后自动判断——已有同步数据就合并拉取，
+     * 没有就新建；旧版数据能读则迁移转明文，读不了如实提示且
+     * 不落配置、不覆盖远端。用户不填任何额外信息。
      */
     fun setupObjectChannel(target: SyncChannel, confirmMerge: Boolean) {
         run {
@@ -347,50 +348,24 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             val adapter = SyncChannels.buildAdapter(
                 context, target, params, credentials, null, null
             )
-            val caps = SyncChannels.probe(target, adapter)
+            val caps = SyncChannels.probeCached(
+                config, target, params, credentials, null, null, adapter,
+                force = true
+            )
             SyncChannels.requireWritable(caps)
-            val keys = SyncSpaceKeys(context)
-            val cloud = SyncCloudKey.read(adapter)
-            val metaObject = if (cloud == null) adapter.get(SyncEngine.META_KEY) else null
+            val meta = SyncPlaintext.remoteMeta(adapter)
             val spaceId: String
-            if (cloud != null) {
-                try {
-                    SyncCloudKey.verifyAgainstMeta(adapter, cloud)
-                    spaceId = cloud.spaceId
-                    keys.installDataKey(spaceId, cloud.dataKey, cloud.epoch)
-                } finally {
-                    SyncCrypto.wipe(cloud.dataKey)
-                }
-            } else if (metaObject != null) {
-                // 旧版空间还没有网盘钥匙：本机若有该空间密钥则迁移上传，
-                // 否则请先在旧手机开启一次同步完成迁移，数据不作废。
-                val meta = SyncIndexCodec.decodeMeta(
-                    String(metaObject.bytes, Charsets.UTF_8)
-                )
-                if (!keys.hasKey(meta.spaceId)) {
+            if (meta != null) {
+                if (SyncPlaintext.isLegacyEncrypted(meta) &&
+                    !SyncPlaintext.canReadLegacy(context, adapter, meta)
+                ) {
                     throw SyncException.Permanent(
-                        "网盘里是旧版同步数据：请先在旧手机上打开同步一次，" +
-                            "完成自动迁移后再在这台手机登录"
+                        "请先在旧手机上同步一次，再用这台手机登录同一网盘"
                     )
-                }
-                val localKey = keys.loadDataKey(meta.spaceId)
-                try {
-                    SyncCloudKey.ensureUploaded(
-                        adapter, meta.spaceId, localKey, keys.keyEpoch(meta.spaceId)
-                    )
-                } finally {
-                    SyncCrypto.wipe(localKey)
                 }
                 spaceId = meta.spaceId
             } else {
-                val created = keys.createSpace()
-                spaceId = created.first
-                val dataKey = keys.loadDataKey(spaceId)
-                try {
-                    SyncCloudKey.ensureUploaded(adapter, spaceId, dataKey, 1L)
-                } finally {
-                    SyncCrypto.wipe(dataKey)
-                }
+                spaceId = "space-" + java.util.UUID.randomUUID().toString()
             }
             store.joinSync(spaceId, appearanceSync = false, confirmMerge)
             saveChannelConfig(
@@ -648,9 +623,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             ) {
                 Text(
                     tr(
-                        "换手机时登录同一网盘账号即可同步。解密密钥也保存在网盘，请保护好账号。同步仍在测试。",
-                        "登入網盤就能同步，換手機登入同一帳號自動拉取。網盤帳號就是鑰匙，請保護好。同步仍在測試。",
-                        "Sign in to your cloud to sync; on a new phone, sign in with the same account to pull everything back. Your cloud account is the key — keep it safe. Sync is still in testing."
+                        "登录同一网盘账号即可同步，请保护好账号。同步仍在测试。",
+                        "登入同一網盤帳號即可同步，請保護好帳號。同步仍在測試。",
+                        "Sign in with the same cloud account to sync. Keep your account safe. Sync is still in testing."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -661,7 +636,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         tr("同步开关", "同步開關", "Sync"),
                         when {
                             !joined -> tr("尚未加入同步空间", "尚未加入同步空間", "No sync space yet")
-                            config.pausedForKey -> tr("已暂停：密钥问题", "已暫停：金鑰問題", "Paused: key problem")
+                            config.pausedForKey -> tr("已暂停", "已暫停", "Paused")
                             config.enabled -> tr("已开启", "已開啟", "On")
                             else -> tr("已暂停", "已暫停", "Paused")
                         },
@@ -800,9 +775,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     if (wizardStep == 2) {
                         SyncGroup(channelName(channel)) {
-                            Text(tr("开启后会合并本机与网盘里的日记。解密密钥也保存在网盘中，能读取网盘文件的人可以解密日记。",
-                                "開啟後會合併本機與網盤裡的日記。解密金鑰也保存在網盤中，能讀取網盤檔案的人可以解密日記。",
-                                "Entries on this phone and in the cloud will merge. Anyone with access to your cloud files can also read the key and decrypt your journal."),
+                            Text(tr("开启后会合并本机与网盘里的日记。登录同一网盘账号即可同步，请保护好账号。",
+                                "開啟後會合併本機與網盤裡的日記。登入同一網盤帳號即可同步，請保護好帳號。",
+                                "Entries on this phone and in the cloud will merge. Sign in with the same cloud account to sync, and keep your account safe."),
                                 modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
                         }
                         Row(Modifier.fillMaxWidth().padding(JournalStyle.pageInset),
@@ -971,9 +946,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             text = {
                 Text(
                     tr(
-                        "暂停同步并取消后台任务；日记、空间与密钥保留，可重新开启。",
-                        "暫停同步並取消背景工作；日記、空間與金鑰保留，可重新開啟。",
-                        "Sync pauses and background work is cancelled; diaries, space and key stay."
+                        "暂停同步并取消后台任务；日记保留，可重新开启。",
+                        "暫停同步並取消背景工作；日記保留，可重新開啟。",
+                        "Sync pauses and background work is cancelled; diaries stay."
                     )
                 )
             },
@@ -1026,7 +1001,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             }
                         }
                         if (spaceId != null) {
-                            SyncSpaceKeys(context).forgetSpace(spaceId)
+                            // 旧钥匙文件保留：旧版数据未迁移前删掉会
+                            // 失去唯一可读材料；明文同步不再使用它。
                             SyncCredentialStore(context).deleteAll(spaceId)
                         }
                         // 暂存令牌一并清除，不留无主凭据。
@@ -1073,13 +1049,42 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         )
     }
     if (busy) {
+        val progress by SyncProgressBus.state.collectAsState()
         PaperDialog(
             onDismissRequest = {},
             confirmButton = null,
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text(tr("处理中…", "處理中…", "Working…"))
+                    val current = progress
+                    if (current != null && current.total > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (current.done.toFloat() / current.total).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    Text(
+                        when (current?.stage) {
+                            io.daytrace.app.sync.SyncProgressStage.UPLOADING ->
+                                tr("正在上传 ${current.done}/${current.total}",
+                                    "正在上傳 ${current.done}/${current.total}",
+                                    "Uploading ${current.done}/${current.total}")
+                            io.daytrace.app.sync.SyncProgressStage.DOWNLOADING ->
+                                tr("正在下载 ${current.done}/${current.total}",
+                                    "正在下載 ${current.done}/${current.total}",
+                                    "Downloading ${current.done}/${current.total}")
+                            io.daytrace.app.sync.SyncProgressStage.CONVERTING ->
+                                tr("正在整理旧同步数据 ${current.done}/${current.total}",
+                                    "正在整理舊同步資料 ${current.done}/${current.total}",
+                                    "Preparing existing sync data ${current.done}/${current.total}")
+                            io.daytrace.app.sync.SyncProgressStage.FINISHING ->
+                                tr("即将完成…", "即將完成…", "Finishing…")
+                            else -> tr("处理中…", "處理中…", "Working…")
+                        }
+                    )
                 }
             }
         )
@@ -1095,7 +1100,7 @@ private fun syncProblem(error: Exception): String {
         "401" in reason || "登录" in reason -> "登录已失效，请重新登录网盘。"
         "403" in reason || "授权" in reason -> "无法读写网盘，请重新授权。"
         "507" in reason -> "网盘空间不足，请清理后重试。"
-        "密钥" in reason || "钥匙" in reason -> "无法确认解密密钥，已停止同步。请核对网盘账号并保留旧手机上的日记。"
+        "密钥" in reason || "钥匙" in reason -> "请先在旧手机上同步一次，再用这台手机登录同一网盘。"
         error is SyncException.Integrity -> "没有读到完整的同步数据，已停止同步。请稍后重试。"
         error is SyncException.Capability -> "网盘暂时无法保证安全写入，已暂停同步。"
         error is SyncException.Transient -> "连接中断，请检查网络后重试。"
@@ -1133,8 +1138,8 @@ private fun loginMissingLabel(key: String): String = when (key) {
     "endpoint" -> tr("端点", "端點", "endpoint")
     "region" -> tr("区域", "區域", "region")
     "bucket" -> tr("存储桶", "儲存桶", "bucket")
-    "accessKeyId" -> tr("访问密钥 ID", "存取金鑰 ID", "access key ID")
-    "secret" -> tr("访问密钥 Secret", "存取金鑰 Secret", "secret key")
+    "accessKeyId" -> tr("Access Key ID", "Access Key ID", "Access Key ID")
+    "secret" -> tr("Secret Access Key", "Secret Access Key", "Secret Access Key")
     "appPassword" -> tr("应用密码", "應用密碼", "app password")
     "password" -> tr("密码", "密碼", "password")
     "oneDriveLogin" -> tr("登录 Microsoft 账号", "登入 Microsoft 帳號", "Microsoft sign-in")

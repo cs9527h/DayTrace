@@ -135,11 +135,13 @@ private fun Diary(
     val opening = remember { Animatable(if (reducedMotion) 1f else 0f) }
     LaunchedEffect(entries != null) {
         if (entries != null && opening.value < 1f)
-            opening.animateTo(1f, tween(300, easing = Motion.Ease))
+            opening.animateTo(1f, tween(360, easing = Motion.Ease))
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).graphicsLayer {
         alpha = opening.value
-        translationY = (1f - opening.value) * 3.dp.toPx()
+        translationY = (1f - opening.value) * 4.dp.toPx()
+        scaleX = 1f - (1f - opening.value) * .004f
+        scaleY = scaleX
     }) {
         if (entries != null) pages.SaveableStateProvider("timeline") {
             Journal(entries!!, store, appearance.calendar, draft != null,
@@ -157,14 +159,18 @@ private fun Diary(
         }
         // Keep navigation and the browsing index, never an outgoing page or its popups.
         if (session.settings) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).enterMotion()) {
             Settings(store,guard,appearance,change,{
                 session.settings = false
                 reload()
                 drafts.read()
             },privacy,fail)
+            }
         } else if (session.profile && entries != null) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).enterMotion()) {
             pages.SaveableStateProvider("profile") {
                 Profile(entries!!, store, { session.profile = false }, { session.settings = true }, fail)
+            }
             }
         }
         session.editing?.let { initial ->

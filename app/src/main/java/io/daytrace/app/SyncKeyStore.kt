@@ -218,12 +218,24 @@ internal class SyncExperimentConfig(context: Context) {
         get() = prefs.getBoolean("paused_key", false)
         set(value) = prefs.edit { putBoolean("paused_key", value) }
 
+    /** 能力探针缓存：键含渠道/位置/账号指纹，值含能力与时间。 */
+    var probeCacheKey: String?
+        get() = prefs.getString("probe_cache_key", null)
+        set(value) = prefs.edit { putString("probe_cache_key", value) }
+    var probeCacheValue: String?
+        get() = prefs.getString("probe_cache_value", null)
+        set(value) = prefs.edit { putString("probe_cache_value", value) }
+    fun clearProbeCache() = prefs.edit {
+        remove("probe_cache_key"); remove("probe_cache_value")
+    }
+
     fun clearSpace() = prefs.edit {
         remove("space_id"); remove("tree_uri")
         putBoolean("enabled", false)
         putBoolean("single_writer_ack", false)
         remove("single_writer_ack_for")
         putBoolean("paused_key", false)
+        remove("probe_cache_key"); remove("probe_cache_value")
         remove("last_error")
         // 渠道非秘密参数保留，方便重新加入时预填；凭据由
         // SyncCredentialStore 在退出流程中单独删除。

@@ -17,6 +17,7 @@ import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.*
@@ -69,12 +70,7 @@ internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boo
         return progress * progress * (3f - 2f * progress)
     }
     Layout(
-        modifier = Modifier.layout { measurable, constraints ->
-            // Move the 48dp touch target with the title, centred on its action row.
-            val child = measurable.measure(constraints)
-            val inset = (6.dp.toPx() * (1f - collapse())).roundToInt()
-            layout(child.width, child.height + inset * 2) { child.placeRelative(0, inset) }
-        }.clip(JournalStyle.field).clickable(onClick = pick),
+        modifier = Modifier.clip(JournalStyle.field).clickable(onClick = pick),
         content = {
             Text(monthName(month), style = MaterialTheme.typography.headlineSmall,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -119,13 +115,15 @@ internal fun MonthHeading(month: YearMonth, currentYear: Int) {
     val cn = arrayOf("一月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","十二月")
     val name = cn[month.monthValue - 1]
     Column(Modifier.fillMaxWidth()
-        .padding(start = 16.dp, top = 18.dp, bottom = 7.dp)) {
+        .padding(start = 18.dp, top = 22.dp, bottom = 12.dp)) {
         // A timeline spanning years must not show bare month names.
         Text(tr(if (month.year == currentYear) name else "${month.year}年$name",
                 if (month.year == currentYear) name else "${month.year}年$name",
                 month.month.getDisplayName(TextStyle.FULL, uiLocale()) +
                     if (month.year == currentYear) "" else " ${month.year}"),
             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.padding(top = 5.dp).width(32.dp).height(3.5.dp)
+            .background(JournalStyle.today, RoundedCornerShape(50)))
     }
 }
 
@@ -148,8 +146,8 @@ internal fun DateNumber(day: LocalDate, today: LocalDate, filled: Boolean = true
             color = when {
                 active -> JournalStyle.onToday
                 chosen -> ink.onPrimaryContainer
-                filled -> ink.onSurface
-                else -> ink.onSurfaceVariant
+                filled -> ink.onSurfaceVariant
+                else -> ink.onSurfaceVariant.copy(alpha = .62f)
             })
     }
 }
@@ -162,7 +160,7 @@ internal class CalendarMonths(val start: YearMonth) {
         for (i in 0 until count) {
             val month = start.plusMonths(i.toLong())
             val weeks = (month.atDay(1).dayOfWeek.value % 7 + month.lengthOfMonth() + 6) / 7
-            this[i + 1] = this[i] + weeks + (if (i == 0) 0 else 1)
+            this[i + 1] = this[i] + weeks + 1
         }
     }
     val size get() = offsets.last()
@@ -175,7 +173,7 @@ internal class CalendarMonths(val start: YearMonth) {
         return start.plusMonths((if (match >= 0) match else -match - 2).toLong())
     }
     fun weekAt(row: Int, month: YearMonth = monthAt(row)): Int =
-        row - index(month) - (if (month == start) 0 else 1)
+        row - index(month) - 1
 }
 
 @Composable
@@ -190,9 +188,8 @@ internal fun WeekdayRow() {
                     else "周" + "日一二三四五六"[n]
                 Text(tr(title, title, name),
                     maxLines = 1, style = MaterialTheme.typography.labelMedium,
-                    color = if (n == 0 || n == 6) MaterialTheme.colorScheme.tertiary
-                        else colors.onSurfaceVariant.copy(alpha = .82f),
-                    fontWeight = FontWeight.SemiBold)
+                    color = colors.onSurfaceVariant.copy(alpha = .66f),
+                    fontWeight = FontWeight.Medium)
             }
         }
     }

@@ -6,6 +6,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -86,8 +88,10 @@ internal fun EntryActions(day: Boolean, draft: Boolean, action: () -> Unit) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = active,
                 modifier = anchor.then(if (active) Modifier else Modifier.clearAndSetSemantics { }),
-                enter = fadeIn(tween(if (reduced) 0 else Motion.Fade, easing = Motion.Ease)),
-                exit = fadeOut(tween(if (reduced) 0 else Motion.Press))
+                enter = fadeIn(tween(if (reduced) 0 else Motion.Fade, easing = Motion.Ease)) +
+                    scaleIn(tween(if (reduced) 0 else Motion.Fade, easing = Motion.Ease), initialScale = .92f),
+                exit = fadeOut(tween(if (reduced) 0 else Motion.Press)) +
+                    scaleOut(tween(if (reduced) 0 else Motion.Press), targetScale = .94f)
             ) {
                 NewEntryButton(draft) { if (active) action() }
             }
