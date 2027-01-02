@@ -584,6 +584,7 @@ class OneDriveSyncAdapter internal constructor(
             // 先验证正常提交。故意制造同名冲突可能使个人版会话失效，
             // 不能把会话消失后读到的竞争文件当作分片成功的证据。
             if (conditionalCreate && conditionalUpdate) {
+              try {
                 val payload = "daytrace-probe-session".toByteArray()
                 val other = "daytrace-probe-other".toByteArray()
                 fun freshKey() = ("daytrace-probe/" + UUID.randomUUID()).also { cleanup += it }
@@ -623,6 +624,16 @@ class OneDriveSyncAdapter internal constructor(
                 }
                 sessionCreateOk = race(update = false)
                 sessionUpdateOk = race(update = true)
+              } catch (e: Exception) {
+                // 上传会话在个人账号实测不稳定（分片 404）：会话
+                // 探针失败只降级大对象走简单上传，不阻断同步；
+                // 条件创建/更新已由简单上传实测证明。
+                if (e is SyncException.Permanent &&
+                    ("401" in e.message.orEmpty() || "403" in e.message.orEmpty())
+                ) throw e
+                sessionCreateOk = false
+                sessionUpdateOk = false
+              }
             }
 
             rangeOk = getRange(probeKey, 0, 1)?.size == 1 && capabilities.rangeRead
@@ -631,11 +642,9 @@ class OneDriveSyncAdapter internal constructor(
             primary = e
         } finally {
             for (key in cleanup) {
-                try {
-                    deleteRaw(key)
-                } catch (e: Throwable) {
-                    if (primary == null) primary = e
-                }
+                // 探针清理尽力而为：随机名残留无害，不能因清理
+                // 失败把已通过的探针判失败阻断同步。
+                runCatching { deleteRaw(key) }
             }
         }
         primary?.let { throw it }
@@ -697,21 +706,25 @@ class OneDriveSyncAdapter internal constructor(
      * itemNotFound，会话已死，必须重建父目录并重建会话重传。
      */
     private fun <T> withHeal(op: String, block: () -> T): T {
-        return try {
-            block()
-        } catch (e: ParentMissing) {
-            approotId = null
-            dirIds.clear()
-            fileIds.clear()
-            childrenCache.clear()
+        var lastMissing: ParentMissing? = null
+        // 新建目录后 Graph 传播延迟会短暂 404：清缓存退避重试
+        // 三次，仍 404 如实抛 Permanent，绝不假成功。
+        for (attempt in 0..2) {
             try {
-                block()
-            } catch (e2: ParentMissing) {
-                throw SyncException.Permanent(
-                    "$op: OneDrive 重试后仍找不到文件或目录（HTTP 404），同步已暂停"
-                )
+                return block()
+            } catch (e: ParentMissing) {
+                lastMissing = e
+                approotId = null
+                dirIds.clear()
+                fileIds.clear()
+                childrenCache.clear()
+                if (attempt < 2) sleeper(300L * (attempt + 1))
             }
         }
+        throw SyncException.Permanent(
+            "$op: OneDrive 重试后仍找不到文件或目录（HTTP 404），同步已暂停",
+            lastMissing
+        )
     }
 
     /**
@@ -1309,8 +1322,13 @@ class OneDriveSyncAdapter internal constructor(
     }
 
     companion object {
-        /** 应用选择 4 MiB 为分片阈值，低于 Graph 简单上传的 250 MB 上限。 */
-        const val SIMPLE_UPLOAD_MAX_BYTES: Long = 4L * 1024 * 1024
+        /**
+         * 简单上传阈值取内存安全上限（≤64 MiB）：Graph 简单上传
+         * 上限 250 MB，照片原图走单请求条件写即可。上传会话在
+         * 个人账号实测分片 PUT 回 404 itemNotFound 不稳定，能不用
+         * 就不用；超过内存上限的对象本就被 maxObjectBytes 拒绝。
+         */
+        const val SIMPLE_UPLOAD_MAX_BYTES: Long = 64L * 1024 * 1024
 
         private const val GRAPH_APPROOT =
             "https://graph.microsoft.com/v1.0/me/drive/special/approot"

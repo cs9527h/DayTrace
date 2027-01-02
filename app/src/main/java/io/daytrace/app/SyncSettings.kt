@@ -345,6 +345,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
      */
     fun setupObjectChannel(target: SyncChannel, confirmMerge: Boolean) {
         run {
+          var stage = "probe"
+          try {
             var params = formState.toParams()
             val credentials = formState.credentials(
                 target, credentialSource(target, emptyMap())
@@ -399,6 +401,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             }
             var spaceId: String = meta?.spaceId
                 ?: ("space-" + java.util.UUID.randomUUID().toString())
+            stage = "join"
             if (degraded) store.rebindSyncFresh(spaceId)
             else store.joinSync(spaceId, appearanceSync = false, confirmMerge)
             saveChannelConfig(
@@ -411,10 +414,26 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             }
             withContext(Dispatchers.Main) { formState.clearSecrets() }
             config.lastSyncAt = 0L
-            var first = try {
-                SyncRunner.runOnce(context)
-            } catch (e: Exception) {
-                if (degraded || !incomplete(e)) throw e else null
+            stage = "first-sync"
+            var first: io.daytrace.app.sync.SyncReport? = null
+            var firstError: Exception? = null
+            // 空白加入首次同步失败自动重试同空间续传（已上传对象
+            // 幂等跳过），Graph 传播延迟/会话 404 不直接判死。
+            for (attempt in 0..2) {
+                try {
+                    first = SyncRunner.runOnce(context)
+                    firstError = null
+                    break
+                } catch (e: Exception) {
+                    firstError = e
+                    if (!degraded || attempt == 2 ||
+                        !(incomplete(e) || e is SyncException.Transient)
+                    ) break
+                    kotlinx.coroutines.delay(800L * (attempt + 1))
+                }
+            }
+            if (first == null && firstError != null) {
+                if (degraded || !incomplete(firstError)) throw firstError
             }
             if (!degraded && (first == null || !first.succeeded) &&
                 incomplete(SyncException.Permanent(config.lastError ?: ""))
@@ -432,12 +451,27 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 config.lastSyncAt = 0L
                 first = SyncRunner.runOnce(context)
             }
+            val done = first
             when {
-                first == null -> "尚未开始同步，请检查网盘设置。"
-                first.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
-                !first.succeeded -> "首次同步未完成：" + (config.lastError ?: "请检查网盘和网络后重试。")
-                else -> "首次同步完成。上传 ${first.pushed} 条，下载 ${first.pulled} 条。"
+                done == null -> "尚未开始同步，请检查网盘设置。"
+                done.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
+                !done.succeeded -> "首次同步未完成：" + (config.lastError ?: "请检查网盘和网络后重试。")
+                else -> "首次同步完成。上传 ${done.pushed} 条，下载 ${done.pulled} 条。"
             }
+          } catch (e: Exception) {
+            android.util.Log.w(
+                "DayTraceSync",
+                "setup stage=" + stage + " channel=" + target +
+                    " error=" + e.javaClass.simpleName + ": " + e.message
+            )
+            val tagged = "阶段:" + stage + " " + (e.message ?: "同步失败")
+            throw when (e) {
+                is SyncException.Capability -> SyncException.Capability(tagged, e)
+                is SyncException.Integrity -> SyncException.Integrity(tagged, e)
+                is SyncException.Transient -> SyncException.Transient(tagged, e)
+                else -> SyncException.Permanent(tagged, e)
+            }
+          }
         }
     }
 

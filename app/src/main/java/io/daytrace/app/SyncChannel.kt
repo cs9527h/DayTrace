@@ -742,7 +742,7 @@ internal object SyncDeviceOperations {
  */
 internal fun syncProblemText(error: Exception, channel: SyncChannel? = null): String {
     val reason = error.message.orEmpty()
-    return when {
+    val text = when {
         "旧手机" in reason || "密钥" in reason || "钥匙" in reason ->
             "旧同步数据读不了，已改用新位置同步，本机日记不会丢。"
         "桶名已被占用" in reason || "BucketAlreadyExists" in reason ->
@@ -799,4 +799,13 @@ internal fun syncProblemText(error: Exception, channel: SyncChannel? = null): St
             "连接中断，请检查网络后重试。待同步的日记不会丢。"
         else -> "操作未完成，请核对网盘账号和设置后重试。"
     }
+    // 诊断码只含阶段/操作/HTTP 状态，不含账号、地址与响应体，
+    // 截图即可定位卡在哪一步。
+    val diag = Regex("(OneDrive|S3|WebDAV) [A-Za-z()]+").find(reason)?.value
+    val status = Regex("HTTP (\\d{3})").find(reason)?.groupValues?.get(1)
+        ?: Regex("\\b(404|409|412|416)\\b").find(reason)?.value
+    val stage = Regex("阶段:([a-z-]+)").find(reason)?.groupValues?.get(1)
+    val parts = listOfNotNull(stage, diag, status).distinct()
+    return if (parts.isEmpty()) text
+    else text + "（诊断 " + parts.joinToString(" ") + "）"
 }

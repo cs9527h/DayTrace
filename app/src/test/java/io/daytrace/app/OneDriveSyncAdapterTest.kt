@@ -490,7 +490,7 @@ class OneDriveSyncAdapterTest {
         assertTrue(caps.atomicWrite)
         assertTrue(caps.rangeRead)
         assertTrue(caps.supportsMultiDeviceWrite())
-        assertTrue(caps.maxObjectBytes > OneDriveSyncAdapter.SIMPLE_UPLOAD_MAX_BYTES)
+        assertTrue(caps.maxObjectBytes <= OneDriveSyncAdapter.SIMPLE_UPLOAD_MAX_BYTES)
         // 探针对象已清理。
         assertTrue(adapter.list("daytrace-probe/").isEmpty())
         assertFalse(fake.downloadSawAuthorization)
@@ -557,7 +557,9 @@ class OneDriveSyncAdapterTest {
     }
 
     @Test
-    fun largeObjectUsesUploadSession() {
+    fun largePhotoUsesSimpleUpload() {
+        // 0.2.10：照片走简单上传单请求条件写，不走不稳定的
+        // 上传会话（个人账号分片 404）。
         val fake = FakeGraph()
         val adapter = adapter(fake)
         adapter.probeCapabilities()
@@ -658,32 +660,37 @@ class OneDriveSyncAdapterTest {
         val drive = adapter(fake)
         drive.probeCapabilities()
         val before = fake.sessionSeq
-        fake.dropParentOnFinal = true
         val bytes = ByteArray(5 * 1024 * 1024 + 17) { (it % 251).toByte() }
         val key = "blobs/group/large"
         assertTrue(drive.putIfAbsent(key, bytes))
         assertTrue("daytrace/v1/blobs/group" in fake.folders)
-        assertEquals(before + 2, fake.sessionSeq)
+        // 简单上传不建会话。
+        assertEquals(before, fake.sessionSeq)
         assertArrayEquals(bytes, drive.get(key)!!.bytes)
         val original = sha256Hex(bytes)
         bytes[0] = 42
-        fake.expireAfter416 = true
         assertEquals(sha256Hex(bytes), drive.putConditional(key, bytes, original))
-        assertEquals(before + 4, fake.sessionSeq)
+        assertEquals(before, fake.sessionSeq)
         assertArrayEquals(bytes, drive.get(key)!!.bytes)
         assertTrue(fake.sessions.isEmpty())
         assertEquals(0, fake.illegalPaths)
         assertFalse(fake.chunkSawAuthorization)
     }
 
-    @Test fun twoMissingSessionsFailClosedAndNoCompetingFileCanProveSuccess() {
-        val fake = FakeGraph().apply { missingChunks = 2 }
+    @Test fun missingSessionsDowngradeToSimpleUploadNotBlockSync() {
+        // 0.2.10：上传会话分片 404 只降级简单上传，条件写已由
+        // 简单上传证明，空白加入不得因此失败。
+        val fake = FakeGraph().apply { missingChunks = 99 }
         val drive = adapter(fake)
-        assertThrows(SyncException.Permanent::class.java) { drive.probeCapabilities() }
-        assertEquals(2, fake.sessionSeq)
-        assertFalse(drive.capabilities.supportsMultiDeviceWrite())
-        assertTrue(fake.files.isEmpty())
-        assertThrows(SyncException.Capability::class.java) { drive.putIfAbsent("test", byteArrayOf(1)) }
+        val caps = drive.probeCapabilities()
+        assertTrue(caps.supportsMultiDeviceWrite())
+        assertEquals(
+            OneDriveSyncAdapter.SIMPLE_UPLOAD_MAX_BYTES, caps.maxObjectBytes
+        )
+        assertTrue(drive.putIfAbsent("test", byteArrayOf(1)))
+        val photo = ByteArray(5 * 1024 * 1024 + 3) { (it % 251).toByte() }
+        assertTrue(drive.putIfAbsent("blobs/photo", photo))
+        assertArrayEquals(photo, drive.get("blobs/photo")!!.bytes)
     }
 
     @Test fun incompleteResponseOrMissingListingCannotReportSuccess() {
