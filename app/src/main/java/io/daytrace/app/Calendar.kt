@@ -71,6 +71,14 @@ internal fun MonthMasthead(
         else (state.firstVisibleItemScrollOffset / travel).coerceIn(0f, 1f)
     Box(Modifier.fillMaxWidth().windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
         contentAlignment = Alignment.TopCenter) {
+        // Opaque toolbar strip: scrolling month headings and date rows pass
+        // under solid paper, never ghosting through the compact title.
+        Box(Modifier.fillMaxWidth().height(54.dp)
+            .background(MaterialTheme.colorScheme.surface))
+        Box(Modifier.fillMaxWidth().height(54.dp), contentAlignment = Alignment.BottomCenter) {
+            HorizontalDivider(thickness = JournalStyle.rule,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
+        }
         Box(Modifier.widthIn(max = 740.dp).fillMaxWidth().height(112.dp).padding(horizontal = 13.dp)) {
             Layout(
                 modifier = Modifier.offset {
@@ -142,11 +150,9 @@ internal fun MonthHeading(month: YearMonth, currentYear: Int) {
                 month.month.getDisplayName(TextStyle.FULL, uiLocale()) +
                     if (month.year == currentYear) "" else " ${month.year}"),
             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
-        if (month.year == currentYear && month.monthValue == LocalDate.now().monthValue) {
-            Spacer(Modifier.height(3.dp))
-            Box(Modifier.width(38.dp).height(4.dp)
-                .background(JournalStyle.today, CircleShape))
-        } else Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(4.dp))
+        Box(Modifier.width(30.dp).height(3.5.dp)
+            .background(JournalStyle.today, CircleShape))
     }
 }
 
@@ -170,7 +176,7 @@ internal fun DateNumber(day: LocalDate, today: LocalDate, filled: Boolean = true
                 active -> JournalStyle.onToday
                 chosen -> ink.onPrimaryContainer
                 filled -> ink.onSurface
-                else -> ink.onSurfaceVariant
+                else -> ink.onSurfaceVariant.copy(alpha = .72f)
             })
     }
 }
@@ -179,8 +185,11 @@ internal fun DateNumber(day: LocalDate, today: LocalDate, filled: Boolean = true
 // heading item plus one item per week, so the sticky title can follow the
 // week actually on screen. Item 0 is the masthead spacer and item 1 the
 // sticky weekday row in Journal; month items start at 2.
-internal val calendarStartMonth: YearMonth = YearMonth.of(1900, 1)
-private const val calendarMonthCount = 201 * 12
+// The calendar stops at the current month: it scrolls forward into future
+// months but never back into past ones. Older entries stay reachable from
+// the timeline and search.
+internal val calendarStartMonth: YearMonth = YearMonth.now()
+private const val calendarMonthCount = 100 * 12
 
 private fun monthWeeks(month: YearMonth): Int =
     (month.atDay(1).dayOfWeek.value % 7 + month.lengthOfMonth() + 6) / 7
@@ -215,9 +224,7 @@ internal fun WeekdayRow() {
     val colors = MaterialTheme.colorScheme
     // Sticky weekday bar with a soft fade beneath it: scrolling months
     // dissolve under the bar instead of being hard-clipped by it.
-    Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(
-        0f to colors.surface, .72f to colors.surface,
-        1f to colors.surface.copy(alpha = 0f)))) {
+    Column(Modifier.fillMaxWidth().background(colors.surface)) {
     Row(Modifier.fillMaxWidth()
         .padding(start = 13.dp, end = 13.dp, top = 7.dp, bottom = 2.dp)) {
         repeat(7) { n ->
@@ -227,12 +234,16 @@ internal fun WeekdayRow() {
                     else "周" + "日一二三四五六"[n]
                 Text(tr(title, title, name),
                     maxLines = 1, style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant.copy(alpha = .82f),
+                    color = if (n == 0 || n == 6) JournalStyle.today
+                        else colors.onSurfaceVariant.copy(alpha = .82f),
                     fontWeight = FontWeight.SemiBold)
             }
         }
     }
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(6.dp))
+    HorizontalDivider(Modifier.padding(horizontal = 13.dp), thickness = JournalStyle.rule,
+        color = colors.outlineVariant.copy(alpha = .5f))
+    Spacer(Modifier.height(8.dp))
     }
 }
 

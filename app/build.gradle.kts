@@ -17,9 +17,9 @@ android {
         applicationId = "io.daytrace.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
+        versionCode = 13
         buildConfigField("boolean", "SYNC_AVAILABLE", network.toString())
-        versionName = "0.2.1"
+        versionName = "0.2.2"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

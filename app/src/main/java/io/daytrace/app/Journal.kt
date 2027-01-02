@@ -84,8 +84,7 @@ fun Journal(
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
     val home = rememberLazyListState()
-    val calendar = rememberLazyListState(
-        initialFirstVisibleItemIndex = calendarScrollIndex(YearMonth.from(today)))
+    val calendar = rememberLazyListState()
     // A new search starts at the top. Keep the text field outside the result
     // list's composition so changing a filter never replaces the IME target.
     val subpage = if (page == Section.Search) {

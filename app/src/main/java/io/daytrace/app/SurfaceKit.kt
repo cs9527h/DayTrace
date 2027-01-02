@@ -37,7 +37,7 @@ internal fun Ink(
     Canvas(modifier.size(22.dp).then(if (label == null) Modifier else Modifier.semantics {
         contentDescription = label
     })) {
-        val pen = Stroke(width = 1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val pen = Stroke(width = 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         fun line(x: Int, y: Int, a: Int, b: Int) =
             drawLine(color, Offset(x.toFloat(), y.toFloat()), Offset(a.toFloat(), b.toFloat()), pen.width, StrokeCap.Round)
         fun circle(x: Int, y: Int, r: Float) = drawCircle(color, r, Offset(x.toFloat(), y.toFloat()), style = pen)
@@ -211,7 +211,7 @@ internal fun RoundAction(
 internal fun PaperMenu(expanded: Boolean, onDismissRequest: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     DropdownMenu(
         expanded, onDismissRequest, shape = JournalStyle.group, containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp, shadowElevation = 5.dp, content = content
+        tonalElevation = 0.dp, shadowElevation = 4.dp, content = content
     )
 }
 
@@ -244,7 +244,7 @@ internal fun PaperDialog(
         Surface(
             modifier = Modifier.padding(horizontal = 26.dp, vertical = 16.dp).widthIn(max = 404.dp)
                 .fillMaxWidth(), shape = JournalStyle.panel, color = colors.surface,
-            shadowElevation = 6.dp
+            shadowElevation = 5.dp
         ) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (title != null) {

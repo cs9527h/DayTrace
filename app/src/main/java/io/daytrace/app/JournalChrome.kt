@@ -75,8 +75,8 @@ internal fun NewEntryButton(draft: Boolean, action: () -> Unit) {
             else {
                 val ink = LocalContentColor.current
                 Canvas(Modifier.size(23.dp).semantics { contentDescription = label }) {
-                    drawLine(ink, Offset(0f, center.y), Offset(size.width, center.y), 2.dp.toPx(), StrokeCap.Round)
-                    drawLine(ink, Offset(center.x, 0f), Offset(center.x, size.height), 2.dp.toPx(), StrokeCap.Round)
+                    drawLine(ink, Offset(1f, center.y), Offset(size.width - 1f, center.y), 1.9.dp.toPx(), StrokeCap.Round)
+                    drawLine(ink, Offset(center.x, 1f), Offset(center.x, size.height - 1f), 1.9.dp.toPx(), StrokeCap.Round)
                 }
             }
         }

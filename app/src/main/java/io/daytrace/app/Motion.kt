@@ -104,6 +104,6 @@ internal fun Modifier.pageMotion(place: Place): Modifier {
         scaleX = 1f + (spec.scale - 1f) * left
         scaleY = scaleX
         // More of the transition is carried by the fade, less by travel.
-        alpha = 1f - .55f * left
+        alpha = 1f - .72f * left
     }
 }

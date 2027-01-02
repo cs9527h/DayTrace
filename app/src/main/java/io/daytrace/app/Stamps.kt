@@ -134,8 +134,8 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
         return
     }
     if (entries.isEmpty()) {
-        val paper = if (dark) Color(0xD62a3136) else Color(0xF2f7f8fc)
-        val quiet = if (dark) Color(0x5f7d94a8) else Color(0x66a8aed0)
+        val paper = if (dark) Color(0xD62a3136) else Color.White
+        val quiet = if (dark) Color(0x5f7d94a8) else Color(0x4d8a9a90)
         Spacer(shape.perforated(paper, quiet.copy(alpha = .17f))
             .postmark(quiet.copy(alpha = .8f)))
         return

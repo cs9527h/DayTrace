@@ -38,8 +38,8 @@ internal object JournalStyle {
 
 // Neutral ground for browsing, untinted paper for the text itself.
 internal val light = lightColorScheme(
-    background = Color(0xfff4f6f3), surface = Color.White,
-    onSurface = Color(0xff202628), onBackground = Color(0xff202628),
+    background = Color(0xfff2f5f2), surface = Color.White,
+    onSurface = Color(0xff1c2320), onBackground = Color(0xff1c2320),
     // A deeper pine than a signal green: it carries text (tags, links,
     // buttons) at AA contrast on white and stays quiet as a large fill.
     primary = Color(0xff2e7d4f), onPrimary = Color.White,
@@ -51,7 +51,7 @@ internal val light = lightColorScheme(
     surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
     surfaceContainer = Color(0xfff3f5f4), surfaceContainerHigh = Color(0xffecf0ee),
     surfaceContainerHighest = Color(0xffe4e8e6), surfaceTint = Color.Transparent,
-    outline = Color(0xff7e8a84), outlineVariant = Color(0xffdee3e0),
+    outline = Color(0xff7e8a84), outlineVariant = Color(0xffe2e7e2),
     error = Color(0xffbb3930), inverseSurface = Color(0xff272e2e),
     inverseOnSurface = Color.White, inversePrimary = Color(0xff8fe3bd)
 )
@@ -74,14 +74,14 @@ internal val night = darkColorScheme(
 
 private val journalType = Typography(
     headlineSmall = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-.4).sp),
-    titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold),
+    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = .2.sp),
     titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
     titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
     labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, letterSpacing = .15.sp),
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, letterSpacing = .2.sp),
     labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
     bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 25.sp, letterSpacing = .15.sp),
-    bodyMedium = TextStyle(fontSize = 15.sp, lineHeight = 23.sp),
+    bodyMedium = TextStyle(fontSize = 15.sp, lineHeight = 23.sp, letterSpacing = .1.sp),
     bodySmall = TextStyle(fontSize = 13.sp, lineHeight = 19.sp)
 )
 private val journalShapes = Shapes(
