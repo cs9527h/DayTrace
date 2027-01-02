@@ -99,11 +99,19 @@ private fun Modifier.perforated(face: Color, rim: Color) = drawWithCache {
 internal fun defaultStampIndex(day: LocalDate): Int =
     Math.floorMod(day.toEpochDay() * 5L + day.monthValue, 48L).toInt()
 
-/** 空邮票：淡紫细线内框、月亮星点与低丘，安静精致不抢正文。 */
+/** 空邮票：灰绿细线内框、月亮星点与低丘，安静精致不抢正文。 */
 private fun Modifier.postmark(ink: Color) = drawWithCache {
     val w = size.width
     val h = size.height
     val pen = Stroke(width = .5.dp.toPx(), cap = StrokeCap.Round)
+    val hills = Path().apply {
+        moveTo(.16f * w, .68f * h)
+        cubicTo(.36f * w, .52f * h, .48f * w, .60f * h, .64f * w, .55f * h)
+        cubicTo(.74f * w, .52f * h, .80f * w, .58f * h, .84f * w, .60f * h)
+        moveTo(.16f * w, .74f * h)
+        cubicTo(.40f * w, .66f * h, .60f * w, .72f * h, .84f * w, .68f * h)
+    }
+    val stars = listOf(Offset(.30f * w, .24f * h), Offset(.44f * w, .34f * h), Offset(.78f * w, .46f * h))
     onDrawBehind {
         // 内框
         drawRect(
@@ -114,16 +122,8 @@ private fun Modifier.postmark(ink: Color) = drawWithCache {
         // 月亮
         drawCircle(ink, .075f * w, Offset(.66f * w, .30f * h), style = pen)
         // 星点
-        listOf(.30f to .24f, .44f to .34f, .78f to .46f).forEach { (x, y) ->
-            drawCircle(ink, .012f * w, Offset(x * w, y * h))
-        }
-        // 低丘两线
-        val hills = Path().apply {
-            moveTo(.16f * w, .68f * h)
-            cubicTo(.36f * w, .52f * h, .48f * w, .60f * h, .64f * w, .55f * h)
-            cubicTo(.74f * w, .52f * h, .80f * w, .58f * h, .84f * w, .60f * h)
-            moveTo(.16f * w, .74f * h)
-            cubicTo(.40f * w, .66f * h, .60f * w, .72f * h, .84f * w, .68f * h)
+        stars.forEach { star ->
+            drawCircle(ink, .012f * w, star)
         }
         drawPath(hills, ink, style = pen)
     }
@@ -151,9 +151,9 @@ internal fun Postage(day: LocalDate, entries: List<Entry>, store: Store, modifie
         }
         return
     }
-    val emptyPaper = if (dark) colors.surfaceVariant else Color(0xFFFBFAFD)
-    val ink = if (dark) Color(0xFFB9A8D8).copy(alpha = .5f)
-        else Color(0xFF9A86C8).copy(alpha = .55f)
+    val emptyPaper = if (dark) colors.surfaceVariant else Color(0xFFFCFDFB)
+    val ink = if (dark) Color(0xFFB7C8BE).copy(alpha = .5f)
+        else Color(0xFF88A296).copy(alpha = .55f)
     Spacer(shape.perforated(emptyPaper, rim).postmark(ink))
 }
 

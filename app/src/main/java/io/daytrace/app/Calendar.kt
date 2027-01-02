@@ -135,14 +135,14 @@ internal fun MonthHeading(month: YearMonth, currentYear: Int) {
     val name = cn[month.monthValue - 1]
     Column(Modifier.fillMaxWidth()
         .background(MaterialTheme.colorScheme.background)
-        .padding(start = 18.dp, top = 22.dp, bottom = 12.dp)) {
+        .padding(start = 18.dp, top = 16.dp, bottom = 10.dp)) {
         // A timeline spanning years must not show bare month names, but the
         // year rides as a quiet suffix: one fused "September 2024" string
         // would duplicate the masthead title verbatim.
         Row(verticalAlignment = Alignment.Bottom) {
             Text(tr(name, name,
                     month.month.getDisplayName(TextStyle.FULL, uiLocale())),
-                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             if (month.year != currentYear) {
                 Spacer(Modifier.width(8.dp))
                 Text(tr("${month.year}年", "${month.year}年", "${month.year}"),
@@ -176,7 +176,7 @@ internal fun DateNumber(day: LocalDate, today: LocalDate, filled: Boolean = true
                 active -> JournalStyle.onToday
                 chosen -> ink.onPrimaryContainer
                 filled -> ink.onSurfaceVariant
-                else -> ink.onSurfaceVariant.copy(alpha = .62f)
+                else -> ink.onSurfaceVariant.copy(alpha = .84f)
             })
     }
 }
@@ -224,7 +224,7 @@ internal fun WeekdayRow() {
                     else "周" + "日一二三四五六"[n]
                 Text(tr(title, title, name),
                     maxLines = 1, style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant.copy(alpha = .66f),
+                    color = colors.onSurfaceVariant.copy(alpha = .88f),
                     fontWeight = FontWeight.Medium)
             }
         }
