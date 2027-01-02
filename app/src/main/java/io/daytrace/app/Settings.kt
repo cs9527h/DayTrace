@@ -427,22 +427,18 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     AnimatedVisibility(
         visible = tagsOpen,
         enter = if (reducedMotion) EnterTransition.None
-            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } +
-                fadeIn(tween(Motion.Press)),
+            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 },
         exit = if (reducedMotion) ExitTransition.None
-            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 } +
-                fadeOut(tween(Motion.State))
+            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 }
     ) {
         TagManagement(store, job, { tagsOpen = false }, fail, active = tagsOpen)
     }
     AnimatedVisibility(
         visible = BuildConfig.SYNC_AVAILABLE && syncOpen,
         enter = if (reducedMotion) EnterTransition.None
-            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } +
-                fadeIn(tween(Motion.Press)),
+            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 },
         exit = if (reducedMotion) ExitTransition.None
-            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 } +
-                fadeOut(tween(Motion.State))
+            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 }
     ) {
         SyncSettings(store, { syncOpen = false }, fail)
     }

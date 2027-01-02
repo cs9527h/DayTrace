@@ -387,9 +387,9 @@ Spacer(Modifier.width(48.dp))
                         itemsIndexed(rows, key = { _, row -> row.key },
                             contentType = { _, row -> row is JournalRow.Heading }) { rowIndex, row ->
                           Box(Modifier.animateItem(
-                              fadeInSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
+                              fadeInSpec = null,
                               placementSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
-                              fadeOutSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease))) {
+                              fadeOutSpec = null)) {
                             Column {
                             when (row) {
                                 is JournalRow.Heading -> {
@@ -495,9 +495,9 @@ private fun DayList(
             }
             items(records, key = { entry -> entry.id }) { entry ->
                 Box(Modifier.animateItem(
-                    fadeInSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
+                    fadeInSpec = null,
                     placementSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
-                    fadeOutSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease))) {
+                    fadeOutSpec = null)) {
                     RailEntry(entry, store, date, today, null, onView, { detail(entry) }, {},
                         { favorite(entry) }, { share(entry) }, { delete(entry) })
                 }

@@ -71,19 +71,11 @@ internal fun MonthMasthead(
         else (state.firstVisibleItemScrollOffset / travel).coerceIn(0f, 1f)
     Box(Modifier.fillMaxWidth().windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
         contentAlignment = Alignment.TopCenter) {
-        // Opaque toolbar strip: scrolling month headings and date rows pass
-        // under solid paper, never ghosting through the compact title.
-        Box(Modifier.fillMaxWidth().height(54.dp)
-            .background(MaterialTheme.colorScheme.surface))
-        Box(Modifier.fillMaxWidth().height(54.dp), contentAlignment = Alignment.BottomCenter) {
-            HorizontalDivider(thickness = JournalStyle.rule,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
-        }
-        Box(Modifier.widthIn(max = 740.dp).fillMaxWidth().height(112.dp).padding(horizontal = 13.dp)) {
+        Box(Modifier.widthIn(max = 740.dp).fillMaxWidth().height((94f - 48f * collapse()).dp).padding(horizontal = 13.dp)) {
             Layout(
                 modifier = Modifier.offset {
-                    IntOffset(0, (54.dp.toPx() - 51.dp.toPx() * collapse()).roundToInt())
-                }.clip(JournalStyle.field).clickable(onClick = pick),
+                    IntOffset(0, (46.dp.toPx() - 43.dp.toPx() * collapse()).roundToInt())
+                }.background(MaterialTheme.colorScheme.surface).clip(JournalStyle.field).clickable(onClick = pick),
                 content = {
                     DayStamp(Modifier.size(32.dp))
                     Text(monthName(month), style = MaterialTheme.typography.headlineSmall,

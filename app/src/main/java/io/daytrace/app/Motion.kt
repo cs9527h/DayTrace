@@ -103,7 +103,8 @@ internal fun Modifier.pageMotion(place: Place): Modifier {
         translationY = spec.y.dp.toPx() * left
         scaleX = 1f + (spec.scale - 1f) * left
         scaleY = scaleX
-        // More of the transition is carried by the fade, less by travel.
-        alpha = 1f - .72f * left
+        // Opaque throughout: a faded page lets the previous page's
+        // text ghost through. Travel and scale carry the transition.
+        alpha = 1f
     }
 }

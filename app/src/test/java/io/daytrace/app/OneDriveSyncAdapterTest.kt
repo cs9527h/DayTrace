@@ -44,7 +44,9 @@ class OneDriveSyncAdapterTest {
         /** children 分页 nextLink 是否指向异主机。 */
         var evilNextLink: Boolean = false,
         /** 建目录带 conflictBehavior 时回 400（真实账号实测）。 */
-        var mkdirRejectsConflictBehavior: Boolean = false
+        var mkdirRejectsConflictBehavior: Boolean = false,
+        /** 首个分片 PUT 回 404 itemNotFound 且会话作废（真实账号实测）。 */
+        var chunk404Once: Boolean = false
     ) : OneDriveTransport {
 
         class Stored(var bytes: ByteArray, var version: Int)
@@ -155,6 +157,11 @@ class OneDriveSyncAdapterTest {
         ): HttpSyncResult {
             val id = url.path.removePrefix("/session/")
             val session = sessions[id] ?: return error(404, "itemNotFound")
+            if (chunk404Once && method == "PUT") {
+                chunk404Once = false
+                sessions.remove(id)
+                return error(404, "itemNotFound")
+            }
             if (method == "DELETE") {
                 sessions.remove(id)
                 return result(204)
@@ -216,36 +223,91 @@ class OneDriveSyncAdapterTest {
             if (path == approot) {
                 return result(200, "{\"id\":\"approot-id\",\"name\":\"DayTrace\",\"folder\":{},\"specialFolder\":{}}")
             }
-            // 按 item id 建目录（真实个人版唯一可用路由）
+            // 真实个人账号：special/approot 子路径一律 404 itemNotFound，
+            // 必须先解析 approot item id 再走 items/{id} 路由。
+            if (path.startsWith("$approot/") || path.startsWith("$approot:/")) {
+                return error(404, "itemNotFound")
+            }
             val itemsPrefix = "/v1.0/me/drive/items/"
-            if (path.startsWith(itemsPrefix) && path.endsWith("/children") && method == "POST") {
-                val parentId = path.removePrefix(itemsPrefix).removeSuffix("/children")
-                val dir = if (parentId == "approot-id") "" else parentId.removePrefix("id:")
-                val text = String(body ?: ByteArray(0), StandardCharsets.UTF_8)
-                if (mkdirRejectsConflictBehavior && text.contains("conflictBehavior")) {
-                    return error(400, "invalidRequest")
+            if (!path.startsWith(itemsPrefix)) return error(404, "itemNotFound")
+            val rest = path.removePrefix(itemsPrefix)
+            fun dirOf(id: String) = if (id == "approot-id") "" else id.removePrefix("id:")
+            fun parentExists(dir: String) = dir.isEmpty() || dir in folders
+            fun listChildren(dir: String): HttpSyncResult {
+                if (!parentExists(dir)) return error(404, "itemNotFound")
+                val entries = mutableListOf<String>()
+                for (folder in folders) {
+                    if (folder.substringBeforeLast('/', "") == dir) {
+                        entries += entryJson(folder.substringAfterLast('/'), null, folder)
+                    }
                 }
-                val name = Regex("\"name\":\"([^\"]+)\"").find(text)
-                    ?.groupValues?.get(1) ?: return error(400, "invalidRequest")
-                val child = if (dir.isEmpty()) name else "$dir/$name"
-                if (child in folders || child in files) {
+                for ((filePath, stored) in files) {
+                    if (filePath.substringBeforeLast('/', "") == dir) {
+                        entries += entryJson(filePath.substringAfterLast('/'), stored, filePath)
+                    }
+                }
+                val nextLink = if (evilNextLink) {
+                    ",\"@odata.nextLink\":\"https://evil.example/next\""
+                } else ""
+                return result(200, "{\"value\":[${entries.joinToString(",")}]$nextLink}")
+            }
+            fun putContent(itemPath: String, create: Boolean): HttpSyncResult {
+                val existing = files[itemPath]
+                if (create && !ignoreConflictFail &&
+                    url.query.orEmpty().contains("conflictBehavior=fail") && existing != null
+                ) return error(409, "nameAlreadyExists")
+                val ifMatch = headers["If-Match"]
+                if (ifMatch != null && (existing == null || etagOf(existing) != ifMatch)) {
+                    return error(412, "preconditionFailed")
+                }
+                val stored = Stored(body ?: ByteArray(0), (existing?.version ?: 0) + 1)
+                files[itemPath] = stored
+                return result(
+                    if (existing == null) 201 else 200,
+                    entryJson(itemPath.substringAfterLast('/'), stored, itemPath)
+                )
+            }
+            fun newSession(itemPath: String): HttpSyncResult {
+                val text = String(body ?: ByteArray(0), StandardCharsets.UTF_8)
+                val behavior = Regex("conflictBehavior\\":\"(\\w+)\"").find(text)
+                    ?.groupValues?.get(1) ?: "fail"
+                val existing = files[itemPath]
+                if (behavior == "fail" && existing != null) {
                     return error(409, "nameAlreadyExists")
                 }
-                folders += child
-                return result(201, entryJson(name, null, child))
+                val ifMatch = headers["If-Match"]
+                if (ifMatch != null && (existing == null || etagOf(existing) != ifMatch)) {
+                    return error(412, "preconditionFailed")
+                }
+                val id = "s${++sessionSeq}"
+                sessions[id] = Session(itemPath, behavior, ifMatch)
+                return result(
+                    200,
+                    "{\"uploadUrl\":\"https://upload.example/session/$id\"," +
+                        "\"expirationDateTime\":\"2027-01-02T00:00:00Z\"}"
+                )
             }
-            // 子条目列举 / 建目录
-            if (path == "$approot/children" || path.endsWith(":/children")) {
-                val dir = if (path == "$approot/children") {
-                    ""
-                } else {
-                    path.removePrefix("$approot:/").removeSuffix(":/children")
+            // items/{parentId}:/{filename}:/content|createUploadSession（新建）
+            if (":/" in rest) {
+                val parentId = rest.substringBefore(":/")
+                val tail = rest.substringAfter(":/")
+                val dir = dirOf(parentId)
+                if (!parentExists(dir)) return error(404, "itemNotFound")
+                val fileName = tail.substringBefore(":/")
+                val itemPath = if (dir.isEmpty()) fileName else "$dir/$fileName"
+                return when {
+                    tail.endsWith(":/content") && method == "PUT" -> putContent(itemPath, true)
+                    tail.endsWith(":/createUploadSession") && method == "POST" ->
+                        newSession(itemPath)
+                    else -> error(400, "invalidRequest")
                 }
+            }
+            if (rest.endsWith("/children")) {
+                val parentId = rest.removeSuffix("/children")
+                val dir = dirOf(parentId)
+                if (method == "GET") return listChildren(dir)
                 if (method == "POST") {
-                    // 真实个人版：special/approot/children 建目录回 400。
-                    return error(400, "invalidRequest")
-                }
-                if (false) {
+                    if (!parentExists(dir)) return error(404, "itemNotFound")
                     val text = String(body ?: ByteArray(0), StandardCharsets.UTF_8)
                     if (mkdirRejectsConflictBehavior && text.contains("conflictBehavior")) {
                         return error(400, "invalidRequest")
@@ -257,109 +319,41 @@ class OneDriveSyncAdapterTest {
                         return error(409, "nameAlreadyExists")
                     }
                     folders += child
-                    return result(201, entryJson(name, null))
+                    return result(201, entryJson(name, null, child))
                 }
-                if (dir.isNotEmpty() && dir !in folders) {
-                    return error(404, "itemNotFound")
-                }
-                val entries = mutableListOf<String>()
-                for (folder in folders) {
-                    val parent = folder.substringBeforeLast('/', "")
-                    if (parent == dir) entries += entryJson(folder.substringAfterLast('/'), null, folder)
-                }
-                for ((filePath, stored) in files) {
-                    val parent = filePath.substringBeforeLast('/', "")
-                    if (parent == dir) {
-                        entries += entryJson(filePath.substringAfterLast('/'), stored, filePath)
-                    }
-                }
-                val nextLink = if (evilNextLink) {
-                    ",\"@odata.nextLink\":\"https://evil.example/next\""
-                } else {
-                    ""
-                }
-                return result(200, "{\"value\":[${entries.joinToString(",")}]$nextLink}")
+                return error(400, "invalidRequest")
             }
-            val remote = path.removePrefix("$approot:/")
-            val itemPath = remote.substringBefore(":/")
-            return when {
-                remote.endsWith(":/content") && method == "PUT" -> {
-                    val query = url.query.orEmpty()
-                    val existing = files[itemPath]
-                    if (!ignoreConflictFail &&
-                        query.contains("conflictBehavior=fail") && existing != null
-                    ) {
-                        return error(409, "nameAlreadyExists")
-                    }
-                    val ifMatch = headers["If-Match"]
-                    if (ifMatch != null &&
-                        (existing == null || etagOf(existing) != ifMatch)
-                    ) {
-                        return error(412, "preconditionFailed")
-                    }
-                    val stored = Stored(body ?: ByteArray(0), (existing?.version ?: 0) + 1)
-                    files[itemPath] = stored
-                    result(
-                        if (existing == null) 201 else 200,
-                        entryJson(itemPath.substringAfterLast('/'), stored)
-                    )
+            if (rest.endsWith("/content")) {
+                val itemPath = rest.removeSuffix("/content").removePrefix("id:")
+                return when (method) {
+                    "PUT" -> if (itemPath in files) putContent(itemPath, false)
+                        else error(404, "itemNotFound")
+                    "GET" -> if (itemPath in files) {
+                        result(302, "", mapOf("location" to listOf(
+                            "https://download.example/dl/" + itemPath.replace("/", "%2F"))))
+                    } else error(404, "itemNotFound")
+                    else -> error(400, "invalidRequest")
                 }
-                remote.endsWith(":/content") && method == "GET" -> {
-                    if (itemPath !in files) {
-                        error(404, "itemNotFound")
-                    } else {
-                        result(
-                            302, "",
-                            mapOf(
-                                "location" to listOf(
-                                    "https://download.example/dl/" +
-                                        itemPath.replace("/", "%2F")
-                                )
-                            )
-                        )
-                    }
-                }
-                remote.endsWith(":/createUploadSession") && method == "POST" -> {
-                    val text = String(body ?: ByteArray(0), StandardCharsets.UTF_8)
-                    val behavior = Regex("conflictBehavior\":\"(\\w+)\"").find(text)
-                        ?.groupValues?.get(1) ?: "fail"
-                    val existing = files[itemPath]
-                    if (behavior == "fail" && existing != null) {
-                        return error(409, "nameAlreadyExists")
-                    }
-                    val ifMatch = headers["If-Match"]
-                    if (ifMatch != null &&
-                        (existing == null || etagOf(existing) != ifMatch)
-                    ) {
-                        return error(412, "preconditionFailed")
-                    }
-                    val id = "s${++sessionSeq}"
-                    sessions[id] = Session(itemPath, behavior, ifMatch)
-                    result(
-                        200,
-                        "{\"uploadUrl\":\"https://upload.example/session/$id\"," +
-                            "\"expirationDateTime\":\"2027-01-02T00:00:00Z\"}"
-                    )
-                }
-                method == "GET" -> {
+            }
+            if (rest.endsWith("/createUploadSession") && method == "POST") {
+                val itemPath = rest.removeSuffix("/createUploadSession").removePrefix("id:")
+                if (itemPath !in files) return error(404, "itemNotFound")
+                return newSession(itemPath)
+            }
+            val itemPath = rest.removePrefix("id:")
+            return when (method) {
+                "GET" -> {
                     val stored = files[itemPath]
                     when {
-                        stored != null -> result(
-                            200, entryJson(itemPath.substringAfterLast('/'), stored, itemPath)
-                        )
-                        itemPath in folders -> result(
-                            200, entryJson(itemPath.substringAfterLast('/'), null, itemPath)
-                        )
+                        stored != null -> result(200,
+                            entryJson(itemPath.substringAfterLast('/'), stored, itemPath))
+                        itemPath in folders -> result(200,
+                            entryJson(itemPath.substringAfterLast('/'), null, itemPath))
                         else -> error(404, "itemNotFound")
                     }
                 }
-                method == "DELETE" -> {
-                    if (files.remove(itemPath) != null) {
-                        result(204)
-                    } else {
-                        error(404, "itemNotFound")
-                    }
-                }
+                "DELETE" -> if (files.remove(itemPath) != null) result(204)
+                    else error(404, "itemNotFound")
                 else -> error(400, "invalidRequest")
             }
         }
@@ -603,9 +597,21 @@ class OneDriveSyncAdapterTest {
     }
 
     @Test
+    fun chunk404HealsByRecreatingSession() {
+        // 真实账号：首个分片 PUT 回 404 itemNotFound。
+        // 探针须清缓存、重建父目录与会话重试，最终通过且不假成功。
+        val fake = FakeGraph(chunk404Once = true)
+        val adapter = adapter(fake)
+        val caps = adapter.probeCapabilities()
+        assertTrue(caps.supportsMultiDeviceWrite())
+        assertTrue(adapter.list("daytrace-probe/").isEmpty())
+    }
+
+    @Test
     fun evilNextLinkRejected() {
         val fake = FakeGraph(evilNextLink = true)
         // 前缀目录须先存在，否则 children 直接 404 不走分页。
+        fake.folders += "daytrace"
         fake.folders += "daytrace/v1"
         val adapter = adapter(fake)
         assertThrows(SyncException.Integrity::class.java) {

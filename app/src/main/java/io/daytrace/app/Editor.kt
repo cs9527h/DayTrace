@@ -285,9 +285,9 @@ fun Editor(
                                 itemsIndexed(entry.photos, key = { _, id -> id }) { index, id ->
                                     val dragging = dragPhoto == id
                                     Box(Modifier.animateItem(
-                                        fadeInSpec = if (reducedMotion) null else tween(Motion.Photo, easing = Motion.Ease),
+                                        fadeInSpec = null,
                                         placementSpec = if (reducedMotion) null else tween(Motion.State, easing = Motion.Ease),
-                                        fadeOutSpec = if (reducedMotion) null else tween(Motion.Press)
+                                        fadeOutSpec = null
                                     ).zIndex(if (dragging) 1f else 0f)
                                         .graphicsLayer {
                                             translationX = if (dragging) dragOffset else 0f

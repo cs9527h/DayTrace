@@ -159,9 +159,9 @@ private fun Diary(
         if (entries != null) androidx.compose.animation.AnimatedVisibility(
             visible = session.profile,
             enter = if (reducedMotion) EnterTransition.None
-                else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } + fadeIn(tween(Motion.State)),
+                else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 },
             exit = if (reducedMotion) ExitTransition.None
-                else slideOutHorizontally(tween(Motion.State)) { it / 8 } + fadeOut(tween(Motion.State))
+                else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 }
         ) {
             Profile(entries!!, store, { session.profile = false },
                 { session.settings = true }, fail, active = !session.settings)
@@ -169,9 +169,9 @@ private fun Diary(
         androidx.compose.animation.AnimatedVisibility(
             visible = session.settings,
             enter = if (reducedMotion) EnterTransition.None
-                else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 } + fadeIn(tween(Motion.State)),
+                else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 },
             exit = if (reducedMotion) ExitTransition.None
-                else slideOutHorizontally(tween(Motion.State)) { it / 8 } + fadeOut(tween(Motion.State))
+                else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 }
         ) {
             Settings(store,guard,appearance,change,{
                 session.settings = false
@@ -190,9 +190,9 @@ private fun Diary(
         androidx.compose.animation.AnimatedVisibility(
             visible = session.viewer != null,
             enter = if (reducedMotion) EnterTransition.None
-                else scaleIn(tween(Motion.Photo, easing = Motion.Ease), .92f) + fadeIn(tween(Motion.State)),
+                else scaleIn(tween(Motion.Photo, easing = Motion.Ease), .98f),
             exit = if (reducedMotion) ExitTransition.None
-                else scaleOut(tween(Motion.State), .96f) + fadeOut(tween(Motion.State))
+                else scaleOut(tween(Motion.State, easing = Motion.Ease), .98f)
         ) {
             // Preserve only the IDs during exit. Disposal releases the image subtree.
             var previous by remember { mutableStateOf(session.viewer) }
