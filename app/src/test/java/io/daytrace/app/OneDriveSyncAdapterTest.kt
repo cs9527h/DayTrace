@@ -712,7 +712,7 @@ class OneDriveSyncAdapterTest {
     fun unauthorizedRefreshesTokenOnceAndPersists() {
         val fake = FakeGraph(rejectFirstToken = true)
         var persisted: OneDriveTokens? = null
-        val adapter = adapter(fake) { persisted = it }
+        val adapter = adapter(fake, onRefreshed = { persisted = it })
         val caps = adapter.probeCapabilities()
         assertTrue(caps.supportsMultiDeviceWrite())
         assertEquals("access-2", persisted!!.accessToken)
