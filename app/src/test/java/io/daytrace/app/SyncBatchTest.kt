@@ -1,5 +1,7 @@
 package io.daytrace.app
 
+import io.daytrace.app.sync.SyncAdapter
+import io.daytrace.app.sync.SyncException
 import io.daytrace.app.sync.EntryPayload
 import io.daytrace.app.sync.MemoryAdapter
 import io.daytrace.app.sync.SyncEngine
@@ -45,5 +47,65 @@ class SyncBatchTest {
         assertTrue(idle.succeeded)
         assertFalse(idle.backgroundPending)
         assertEquals(0, idle.pushed + idle.pulled)
+    }
+
+    @Test
+    fun interruptedFirstIndexRetainsAll78UntilVerifiedAcrossRestarts() {
+        for (falseSuccess in listOf(true, false)) {
+            val remote = MemoryAdapter()
+            val interrupted = object : SyncAdapter by remote {
+                override fun putConditional(key: String, bytes: ByteArray, expectedEtag: String?): String? {
+                    if (key != SyncEngine.INDEX_KEY) return remote.putConditional(key, bytes, expectedEtag)
+                    if (falseSuccess) return "ack"
+                    throw SyncException.Transient("S3 PUT HTTP 503")
+                }
+            }
+            var local = SyncReplica.inMemory("phone")
+            repeat(78) { local.upsertEntry("d$it", entry("合成记录 $it")) }
+            val failed = SyncEngine(local, pushBatchLimit = 20).sync(interrupted)
+            assertFalse(failed.succeeded)
+            assertEquals(78, local.pendingChanges().size)
+            assertEquals(20, remote.list("changes/").size)
+            repeat(4) {
+                local = SyncReplica.fromState(local.exportState())
+                val engine = SyncEngine(local, pushBatchLimit = 20)
+                assertTrue(engine.pull(remote).succeeded)
+                val result = engine.sync(remote)
+                assertTrue(result.errors.toString(), result.succeeded)
+            }
+            assertTrue(local.pendingChanges().isEmpty())
+            val other = SyncReplica.inMemory("reader")
+            val engine = SyncEngine(other, pullBatchLimit = 40)
+            assertEquals(40, engine.pull(remote).pulled)
+            assertEquals(38, engine.pull(remote).pulled)
+            assertEquals(local.exportState().entities, other.exportState().entities)
+            assertEquals(0, engine.sync(remote).pulled)
+        }
+    }
+
+    @Test
+    fun missingIndexWithUnrecognizedChangesIsNeverAdopted() {
+        val remote = MemoryAdapter()
+        val writer = SyncReplica.inMemory("first")
+        writer.upsertEntry("record", entry("合成记录"))
+        assertTrue(SyncEngine(writer).sync(remote).succeeded)
+        remote.delete(SyncEngine.INDEX_KEY)
+        val stranger = SyncReplica.inMemory("second")
+        assertFalse(SyncEngine(stranger).sync(remote).succeeded)
+        assertFalse(SyncEngine(writer).sync(remote).succeeded)
+        assertTrue(remote.get(SyncEngine.INDEX_KEY) == null)
+    }
+
+    @Test fun threeParallelTargetsIsolateOneFailure() = kotlinx.coroutines.runBlocking {
+        val gate = java.util.concurrent.CountDownLatch(3)
+        val results = SyncRunner.runParallel(listOf("onedrive", "s3", "webdav")) { id ->
+            gate.countDown()
+            check(gate.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            if (id == "s3") throw SyncException.Transient("S3 GET HTTP 503")
+            id
+        }
+        assertEquals("onedrive", results[0].getOrThrow())
+        assertTrue(results[1].exceptionOrNull() is SyncException.Transient)
+        assertEquals("webdav", results[2].getOrThrow())
     }
 }

@@ -29,6 +29,11 @@ data class SyncProblem(
             return SyncProblem(
                 operation ?: when {
                     "附件" in messages -> "照片"
+                    "索引缺失" in messages -> "索引缺失"
+                    "索引提交后未确认" in messages -> "索引写入待确认"
+                    "索引条件写" in messages -> "索引更新冲突"
+                    "索引" in messages && "回滚" in messages -> "索引版本异常"
+                    "索引" in messages && "解压" in messages -> "索引解压失败"
                     "索引" in messages -> "索引"
                     "元数据" in messages -> "空间信息"
                     "变更" in messages -> "日记"

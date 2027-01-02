@@ -310,12 +310,11 @@ class SyncEngine(
         val checkpointEntries: List<IndexEntry> = emptyList()
     ) {
         /** 检查点 + 索引头合并条目（按 seq 排序，完整历史视图）。 */
-        val allEntries: List<IndexEntry>
-            get() = (checkpointEntries + (index?.entries ?: emptyList()))
+        val allEntries: List<IndexEntry> = (checkpointEntries + (index?.entries ?: emptyList()))
                 .sortedBy { it.seq }
 
-        fun entry(changeId: String): IndexEntry? =
-            allEntries.firstOrNull { it.changeId == changeId }
+        private val byId = allEntries.associateBy { it.changeId }
+        fun entry(changeId: String): IndexEntry? = byId[changeId]
     }
 
     /**
@@ -433,7 +432,7 @@ class SyncEngine(
 
         val indexObject = adapter.get(INDEX_KEY)
             ?: run {
-                if (replica.indexAnchor() != null || adapter.list(CHANGE_PREFIX).isNotEmpty()) {
+                if (replica.indexAnchor() != null || !recoverableGenesis(adapter)) {
                     throw SyncException.Integrity(
                         "远端存在变更对象但索引缺失，拒绝跟随未知状态"
                     )
@@ -449,6 +448,22 @@ class SyncEngine(
             meta, index, sha256Hex(indexObject.bytes),
             checkpointEntries = checkpointEntries
         )
+    }
+
+    // 首次写入可能在上传不可变对象之后、提交索引之前被中断。
+    // 只允许恢复本机待提交的原件。陌生对象、版本冲突、缺页一律停下。
+    private fun recoverableGenesis(adapter: SyncAdapter): Boolean {
+        val objects = adapter.list(CHANGE_PREFIX)
+        if (objects.isEmpty()) return true
+        val pending = replica.pendingChanges().associateBy { newChangeKey(it.changeId) }
+        val journal = replica.pendingCommit()
+        if (journal != null && journal.baseGeneration != 0L) return false
+        if (objects.any { it.key !in pending }) return false
+        for (obj in objects) {
+            val stored = adapter.get(obj.key) ?: return false
+            verifyChangeObject(obj.key, stored.bytes, pending.getValue(obj.key))
+        }
+        return true
     }
 
     /**
@@ -1687,6 +1702,11 @@ class SyncEngine(
                 null
             }
             if (result != null) {
+                // 确认网盘已保存本次索引后才能出队。旧读、丢写均保留提交日志。
+                val confirmed = adapter.get(INDEX_KEY)
+                if (confirmed == null || sha256Hex(confirmed.bytes) != nextDigest) {
+                    throw SyncException.Transient("索引提交后未确认，请稍后重试")
+                }
                 return next to nextDigest
             }
             // CAS 竞争失败：读回最新索引，校验后合并重试，绝不覆盖。
@@ -2668,7 +2688,7 @@ class SyncEngine(
             }
         }
         val index = SyncIndexCodec.decodeIndex(
-            String(decodeMaybeEncrypted(INDEX_KEY, indexObject.bytes), StandardCharsets.UTF_8)
+            SyncIndexCompression.unpack(decodeMaybeEncrypted(INDEX_KEY, indexObject.bytes))
         )
         if (index.spaceId != meta.spaceId) {
             throw SyncException.Integrity("同步数据不一致，已停止同步")
@@ -2679,7 +2699,7 @@ class SyncEngine(
             val stored = adapter.get(key)
                 ?: throw SyncException.Integrity("同步数据不完整，已停止同步")
             val checkpoint = SyncIndexCodec.decodeCheckpoint(
-                String(decodeMaybeEncrypted(key, stored.bytes), StandardCharsets.UTF_8)
+                SyncIndexCompression.unpack(decodeMaybeEncrypted(key, stored.bytes))
             )
             if (checkpoint.spaceId != meta.spaceId ||
                 checkpoint.throughSeq != index.checkpointSeq ||

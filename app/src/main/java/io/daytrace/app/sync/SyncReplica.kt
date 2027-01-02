@@ -629,6 +629,7 @@ class SyncReplica private constructor(
     @Synchronized
     fun updateIndexAnchor(anchor: IndexAnchor) {
         val current = indexAnchor
+        if (current == anchor) return
         if (current != null && anchor.generation < current.generation) {
             throw SyncException.Integrity("锚点世代不得倒退")
         }
