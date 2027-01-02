@@ -471,9 +471,10 @@ class WebDavSyncAdapter(
      */
     private fun ensureBaseCollection() {
         if (basePath.isEmpty()) return
-        val probe = execute(
-            "WebDAV PROPFIND", "PROPFIND", logicalKey = "",
-            collection = true, headers = mapOf("Depth" to "0")
+        // 查 baseUrl 集合本身：execute("") 会带上配置前缀，
+        // 前缀目录尚不存在时会误判 base 集合不存在且永远验不过。
+        val probe = executeAbsolutePath(
+            "WebDAV PROPFIND", "PROPFIND", basePath, mapOf("Depth" to "0")
         )
         if (probe.status in 200..299) return
         if (probe.status == 401 || probe.status == 403) {
@@ -495,9 +496,8 @@ class WebDavSyncAdapter(
                 )
             }
         }
-        val verify = execute(
-            "WebDAV PROPFIND", "PROPFIND", logicalKey = "",
-            collection = true, headers = mapOf("Depth" to "0")
+        val verify = executeAbsolutePath(
+            "WebDAV PROPFIND", "PROPFIND", basePath, mapOf("Depth" to "0")
         )
         if (verify.status == 404) {
             throw SyncException.Permanent(
@@ -509,14 +509,20 @@ class WebDavSyncAdapter(
     }
 
     /** 对站点绝对路径发集合请求（建 baseUrl 集合用）。 */
-    private fun executeAbsolutePath(op: String, method: String, absolutePath: String): HttpSyncResult {
+    private fun executeAbsolutePath(
+        op: String, method: String, absolutePath: String,
+        headers: Map<String, String> = emptyMap()
+    ): HttpSyncResult {
         val portPart = if (baseUrlParsed.port != -1) ":${baseUrlParsed.port}" else ""
         val url = URL(
             "${baseUrlParsed.protocol}://${baseUrlParsed.host}$portPart" +
                 percentEncode(absolutePath, keepSlash = true) + "/"
         )
         return httpSyncWithRetry(policy, op, sleeper) {
-            httpSyncRequest(policy, method, url, mapOf("Authorization" to authorization), null)
+            httpSyncRequest(
+                policy, method, url,
+                mapOf("Authorization" to authorization) + headers, null
+            )
         }
     }
 

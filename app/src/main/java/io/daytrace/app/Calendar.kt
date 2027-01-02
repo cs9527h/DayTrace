@@ -98,15 +98,18 @@ internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boo
         val leftX = inset
         val centerX = ((free.maxWidth - groupWidth) / 2).coerceAtLeast(leftX)
         val x = (leftX + (centerX - leftX) * c).roundToInt()
+        // 滚动收缩时标题实际位置上移（容器高度不变，不晃列表），
+        // 点击区域随标题一起走，与旅人顶栏收缩一致。
+        val lift = (inset * c).roundToInt()
         layout(free.maxWidth, 52.dp.roundToPx()) {
-            title.placeRelativeWithLayer(x, (52.dp.roundToPx() - title.height) / 2) {
+            title.placeRelativeWithLayer(x, (52.dp.roundToPx() - title.height) / 2 - lift) {
                 scaleX = scale
                 scaleY = scale
                 transformOrigin = TransformOrigin(0f, .5f)
             }
             arrow.placeRelative(
                 x + titleWidth + arrowGap,
-                (52.dp.roundToPx() - arrow.height) / 2
+                (52.dp.roundToPx() - arrow.height) / 2 - lift
             )
         }
     }
