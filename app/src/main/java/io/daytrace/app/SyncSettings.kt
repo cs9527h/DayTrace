@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -169,7 +170,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = "无法打开浏览器登录 OneDrive：" + (e.message ?: "请重试")
+                message = "无法打开微软登录页，请检查浏览器后重试。"
             }
         }
     }
@@ -337,7 +338,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
      * 纯纯写作式开启同步：登录网盘后自动判断——网盘里已有同步数据
      * 就取钥匙加入并拉取合并，没有就自动创建。用户不填任何密钥。
      */
-    fun setupObjectChannel(target: SyncChannel, create: Boolean, confirmMerge: Boolean) {
+    fun setupObjectChannel(target: SyncChannel, confirmMerge: Boolean) {
         run {
             val params = formState.toParams()
             val credentials = formState.credentials(
@@ -350,7 +351,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             SyncChannels.requireWritable(caps)
             val keys = SyncSpaceKeys(context)
             val cloud = SyncCloudKey.read(adapter)
-            val metaExists = adapter.get(SyncEngine.META_KEY) != null
+            val metaObject = if (cloud == null) adapter.get(SyncEngine.META_KEY) else null
             val spaceId: String
             if (cloud != null) {
                 try {
@@ -360,11 +361,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 } finally {
                     SyncCrypto.wipe(cloud.dataKey)
                 }
-            } else if (metaExists) {
+            } else if (metaObject != null) {
                 // 旧版空间还没有网盘钥匙：本机若有该空间密钥则迁移上传，
                 // 否则请先在旧手机开启一次同步完成迁移，数据不作废。
                 val meta = SyncIndexCodec.decodeMeta(
-                    String(adapter.get(SyncEngine.META_KEY)!!.bytes, Charsets.UTF_8)
+                    String(metaObject.bytes, Charsets.UTF_8)
                 )
                 if (!keys.hasKey(meta.spaceId)) {
                     throw SyncException.Permanent(
@@ -391,11 +392,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     SyncCrypto.wipe(dataKey)
                 }
             }
-            try {
-                store.joinSync(spaceId, appearanceSync = false, confirmMerge)
-            } catch (e: Exception) {
-                throw e
-            }
+            store.joinSync(spaceId, appearanceSync = false, confirmMerge)
             saveChannelConfig(
                 target, spaceId, params,
                 formState.credentials(target, credentialSource(target, credentials)),
@@ -405,8 +402,14 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 OneDriveAuthStaging.clearStagedTokens(context)
             }
             withContext(Dispatchers.Main) { formState.clearSecrets() }
-            SyncScheduler.enqueueManual(context)
-            "同步已开启，正在同步。"
+            config.lastSyncAt = 0L
+            val first = SyncRunner.runOnce(context)
+            when {
+                first == null -> "尚未开始同步，请检查网盘设置。"
+                first.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
+                !first.succeeded -> "首次同步未完成，请检查网盘和网络后重试。"
+                else -> "首次同步完成。上传 ${first.pushed} 条，下载 ${first.pulled} 条。"
+            }
         }
     }
 
@@ -637,15 +640,15 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             ).widthIn(max = 640.dp).fillMaxSize()
         ) {
             PreferencesHeader(tr("网盘同步", "網盤同步", "Cloud sync")) {
-                if (!busy) close()
+                if (!busy) { if (!joined && wizardStep > 0) wizardStep-- else close() }
             }
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                Modifier.fillMaxWidth().weight(1f).clipToBounds().verticalScroll(key(joined, wizardStep) { rememberScrollState() })
                     .padding(bottom = 40.dp)
             ) {
                 Text(
                     tr(
-                        "登录网盘就能同步，换手机登录同一账号自动拉取。网盘账号就是钥匙，请保护好。同步仍在测试。",
+                        "换手机时登录同一网盘账号即可同步。解密密钥也保存在网盘，请保护好账号。同步仍在测试。",
                         "登入網盤就能同步，換手機登入同一帳號自動拉取。網盤帳號就是鑰匙，請保護好。同步仍在測試。",
                         "Sign in to your cloud to sync; on a new phone, sign in with the same account to pull everything back. Your cloud account is the key — keep it safe. Sync is still in testing."
                     ),
@@ -717,6 +720,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 val report = SyncRunner.runOnce(context)
                                 when {
                                     report == null -> "同步未开启"
+                                    report.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
                                     report.succeeded ->
                                         "同步完成：推送 ${report.pushed}，拉取 ${report.pulled}" +
                                             if (report.conflicts > 0) "，新冲突 ${report.conflicts}" else ""
@@ -727,6 +731,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                 }
                 if (!joined) {
+                    WizardSteps(wizardStep)
                     if (wizardStep == 0) {
                     SyncGroup(tr("选择网盘", "選擇網盤", "Choose cloud")) {
                         syncWizardChannels.forEach { option ->
@@ -740,24 +745,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 testMessage = null
                             }
                         }
-                        Text(
-                            tr(
-                                "百度网盘、115 暂不支持。",
-                                "百度網盤、115 暫不支援。",
-                                "Baidu Netdisk and 115 aren't supported yet."
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
                     }
-                    SyncGroup(tr("下一步", "下一步", "Next")) {
-                        SyncRow(
-                            tr("下一步", "下一步", "Next"),
-                            channelName(channel),
-                            enabled = !busy,
-                            actionLabel = tr("继续", "繼續", "Continue")
-                        ) { wizardStep = 1 }
+                    Button(onClick = { wizardStep = 1 }, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = JournalStyle.pageInset, vertical = 16.dp)
+                            .heightIn(min = 48.dp)) {
+                        Text(tr("下一步", "下一步", "Continue"))
                     }
                     }
                     if (wizardStep == 1) {
@@ -771,7 +763,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         )
                         val missing = channelLoginMissing(channel, formState)
                         if (missing.isNotEmpty()) {
-                            var missingText = tr("还差：", "還差：", "Still needed: ")
+                            var missingText = tr("还需要", "還需要", "Still needed: ")
                             for ((index, key) in missing.withIndex()) {
                                 if (index > 0) missingText += "、"
                                 missingText += loginMissingLabel(key)
@@ -786,34 +778,46 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             )
                         }
                     }
-                    SyncGroup(tr("下一步", "下一步", "Next")) {
-                        SyncRow(
-                            tr("上一步", "上一步", "Back"),
-                            null,
-                            enabled = !busy,
-                            actionLabel = tr("返回", "返回", "Back")
-                        ) { wizardStep = 0 }
-                        if (channel == SyncChannel.WEBDAV) {
-                            Text(
-                                tr("这个 WebDAV 服务还不能保证多台设备同时写入不出错，暂不开放同步。", "這個 WebDAV 服務還不能保證多台裝置同時寫入不出錯，暫不開放同步。", "This WebDAV service can't yet guarantee safe writes from several devices, so sync stays off for now."),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                            )
-                        } else {
-                            SyncRow(
-                                tr("开启同步", "開啟同步", "Turn on sync"),
-                                tr("登录同一网盘账号的手机会自动同步", "登入同一網盤帳號的手機會自動同步", "Phones signed in to the same cloud account sync automatically"),
-                                enabled = !busy &&
-                                    channelLoginMissing(channel, formState).isEmpty(),
-                                actionLabel = tr("开启", "開啟", "Turn on")
-                            ) {
-                                askMerge { confirm ->
-                                    setupObjectChannel(channel, true, confirm)
-                                }
-                            }
+                    if (channel == SyncChannel.WEBDAV) {
+                        Text(tr("WebDAV 暂时无法保证多台设备同时写入时不丢失日记，暂不开启同步。",
+                            "WebDAV 暫時無法保證多台裝置同時寫入時不遺失日記，暫不開啟同步。",
+                            "Safe writes from multiple devices are unavailable for WebDAV. Sync stays off."),
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(JournalStyle.pageInset))
+                    }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = JournalStyle.pageInset, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = { wizardStep = 0 }, enabled = !busy,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                            Text(tr("上一步", "上一步", "Back"))
+                        }
+                        Button(onClick = { wizardStep = 2 },
+                            enabled = !busy && channel != SyncChannel.WEBDAV &&
+                                channelLoginMissing(channel, formState).isEmpty(),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                            Text(tr("下一步", "下一步", "Next"))
                         }
                     }
+                    }
+                    if (wizardStep == 2) {
+                        SyncGroup(channelName(channel)) {
+                            Text(tr("开启后会合并本机与网盘里的日记。解密密钥也保存在网盘中，能读取网盘文件的人可以解密日记。",
+                                "開啟後會合併本機與網盤裡的日記。解密金鑰也保存在網盤中，能讀取網盤檔案的人可以解密日記。",
+                                "Entries on this phone and in the cloud will merge. Anyone with access to your cloud files can also read the key and decrypt your journal."),
+                                modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Row(Modifier.fillMaxWidth().padding(JournalStyle.pageInset),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton(onClick = { wizardStep = 1 }, enabled = !busy,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                Text(tr("上一步", "上一步", "Back"))
+                            }
+                            Button(onClick = { askMerge { confirm -> setupObjectChannel(channel, confirm) } },
+                                enabled = !busy && channel != SyncChannel.WEBDAV && channelLoginMissing(channel, formState).isEmpty(),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                Text(tr("开启同步", "開啟同步", "Turn on sync"))
+                            }
+                        }
                     }
                 }
                 if (joined) {
@@ -1148,9 +1152,9 @@ private fun channelSubtitle(channel: SyncChannel): String = when (channel) {
         "For R2, MinIO and similar storage"
     )
     SyncChannel.WEBDAV -> tr(
-        "坚果云、Nextcloud、NAS · 暂只能测试",
-        "堅果雲、Nextcloud、NAS · 暫只能測試",
-        "Jianguoyun, Nextcloud, NAS · Test only for now"
+        "坚果云、Nextcloud、NAS · 暂不可同步",
+        "堅果雲、Nextcloud、NAS · 暫不可同步",
+        "Jianguoyun, Nextcloud, NAS · Sync unavailable"
     )
     SyncChannel.ONEDRIVE -> tr(
         "用 Microsoft 账号登录",

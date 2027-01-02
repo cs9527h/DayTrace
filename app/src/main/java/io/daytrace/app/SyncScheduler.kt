@@ -89,7 +89,9 @@ internal object SyncRunner {
             }
             // 旧空间迁移：本机已有密钥时自动把钥匙存入网盘，
             // 之后换手机登录同一账号即可自动取得，已上传数据不作废。
-            SyncCloudKey.ensureUploaded(adapter, spaceId, dataKey, keys.keyEpoch(spaceId))
+            if (channel == SyncChannel.ONEDRIVE || channel == SyncChannel.S3) {
+                SyncCloudKey.ensureUploaded(adapter, spaceId, dataKey, keys.keyEpoch(spaceId))
+            }
             previousKey = keys.loadPreviousDataKey(spaceId)
             SyncDeviceOperations.ensureRegistered(
                 adapter, spaceId, deviceId, keys, dataKey,
@@ -106,7 +108,9 @@ internal object SyncRunner {
                 keyEpoch = keys.keyEpoch(spaceId)
             )
             val report = engine.sync(adapter)
-            if (report.succeeded) {
+            if (report.state == io.daytrace.app.sync.SyncState.CONFLICTED) {
+                config.lastError = "有不同版本的日记需要你确认。"
+            } else if (report.succeeded) {
                 config.lastSyncAt = System.currentTimeMillis()
                 config.lastError = null
                 config.pausedForKey = false

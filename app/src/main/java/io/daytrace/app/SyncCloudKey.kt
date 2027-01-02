@@ -47,30 +47,24 @@ internal object SyncCloudKey {
 
     /** 上传钥匙（已存在则核对一致，绝不覆盖已有钥匙）。 */
     fun ensureUploaded(adapter: SyncAdapter, spaceId: String, dataKey: ByteArray, epoch: Long) {
+        // Confirm the destination before publishing a local key, even for
+        // migration. A stale account or folder must never receive another key.
+        require(dataKey.size == SyncCrypto.DATA_KEY_BYTES && epoch > 0)
+        verifyAgainstMeta(adapter, CloudKey(spaceId, dataKey, epoch))
         val existing = read(adapter)
-        if (existing != null) {
-            try {
-                if (existing.spaceId != spaceId ||
-                    !java.security.MessageDigest.isEqual(existing.dataKey, dataKey)
-                ) {
-                    throw SyncException.Permanent("网盘里已有另一份同步数据，拒绝覆盖")
-                }
-                return
-            } finally {
-                SyncCrypto.wipe(existing.dataKey)
-            }
+        if (existing == null) {
+            adapter.putIfAbsent(KEY_OBJECT, encode(spaceId, dataKey, epoch))
         }
-        if (!adapter.putIfAbsent(KEY_OBJECT, encode(spaceId, dataKey, epoch))) {
-            // 并发写入：读回核对。
-            val raced = read(adapter)
-                ?: throw SyncException.Transient("同步钥匙上传竞争，请重试")
-            try {
-                if (raced.spaceId != spaceId ||
-                    !java.security.MessageDigest.isEqual(raced.dataKey, dataKey)
-                ) throw SyncException.Permanent("网盘里已有另一份同步数据，拒绝覆盖")
-            } finally {
-                SyncCrypto.wipe(raced.dataKey)
-            }
+        // Even a successful create receipt is insufficient. Check the exact
+        // bytes that another phone would read, including a concurrent winner.
+        val stored = existing ?: read(adapter)
+            ?: throw SyncException.Transient("网盘未能保存同步密钥，请稍后重试")
+        try {
+            if (stored.spaceId != spaceId || stored.epoch != epoch ||
+                !java.security.MessageDigest.isEqual(stored.dataKey, dataKey)
+            ) throw SyncException.Permanent("网盘中的同步数据不一致，已暂停写入")
+        } finally {
+            SyncCrypto.wipe(stored.dataKey)
         }
     }
 

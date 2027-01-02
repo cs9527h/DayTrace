@@ -1,7 +1,7 @@
 package io.daytrace.app
 
 import android.graphics.Bitmap
-import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.daytrace.app.sync.EntryPayload
@@ -66,12 +66,12 @@ class PairedSyncTest {
                 ))
                 config.enabled = true
                 if (phase == "create") {
-                    val file = File(ctx.cacheDir, "synthetic.png")
+                    val file = File(File(ctx.cacheDir, "camera").apply { mkdirs() }, "synthetic.png")
                     val picture = Bitmap.createBitmap(160, 100, Bitmap.Config.ARGB_8888)
                     picture.eraseColor(0xff32826a.toInt())
                     file.outputStream().use { check(picture.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                     picture.recycle()
-                    val photo = store.importPhoto(Uri.fromFile(file), false)
+                    val photo = store.importPhoto(FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file), false)
                     store.save(Entry(text = "湖边", tags = "散步", photos = listOf(photo), favorite = true))
                     store.setStamp(day, "hope")
                 }
