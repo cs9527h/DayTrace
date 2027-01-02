@@ -70,7 +70,12 @@ internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boo
         return progress * progress * (3f - 2f * progress)
     }
     Layout(
-        modifier = Modifier.clip(JournalStyle.field).clickable(onClick = pick),
+        modifier = Modifier.layout { measurable, constraints ->
+            // Move the 48dp touch target with the title, centred on its action row.
+            val child = measurable.measure(constraints)
+            val inset = (6.dp.toPx() * (1f - collapse())).roundToInt()
+            layout(child.width, child.height + inset * 2) { child.placeRelative(0, inset) }
+        }.clip(JournalStyle.field).clickable(onClick = pick),
         content = {
             Text(monthName(month), style = MaterialTheme.typography.headlineSmall,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
