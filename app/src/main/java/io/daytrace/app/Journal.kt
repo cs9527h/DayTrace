@@ -318,11 +318,18 @@ fun Journal(
     ) { padding ->
         BoxWithConstraints(Modifier.padding(padding).fillMaxSize().clipToBounds(), contentAlignment = Alignment.TopCenter) {
             // Reserve space for six rows. Switching months cannot change the baseline.
-            val cellWidth = ((maxWidth.coerceAtMost(740.dp) - 26.dp) / 7 - 4.dp).coerceIn(0.dp, 66.dp)
-            val label = with(LocalDensity.current) { 17.sp.toDp() }
+            val cellWidth = ((maxWidth.coerceAtMost(740.dp) - 32.dp) / 7).coerceIn(0.dp, 66.dp)
+            val density = LocalDensity.current
+            val label = with(density) { 17.sp.toDp() }
             val row = ((maxHeight - 76.dp) / 6).coerceAtLeast(64.dp)
             val head = (label + 3.dp).coerceAtLeast(21.dp) + 2.dp
-            val cell = ((row - head - 8.dp) * .8f).coerceIn(cellWidth * .81f, cellWidth)
+            // 邮票小一圈留呼吸感，并随字号设置联动密度：
+            // 调小字体邮票同步缩小，调大略放大但不占满格子。
+            val fontFactor = density.fontScale.coerceIn(.82f, 1.1f)
+            val cell = minOf(
+                cellWidth * .84f * fontFactor,
+                (row - head - 14.dp) * .8f
+            ).coerceIn(24.dp, cellWidth * .92f)
             Column(Modifier.widthIn(max = 740.dp).fillMaxSize().then(motion).background(homeBackdrop)) {
                 if (page == Section.Search) {
                     SearchBarFields(search, { search = it }, tag, { tag = it }, index?.tags.orEmpty(),

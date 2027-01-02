@@ -232,7 +232,7 @@ private fun CalendarWeek(
             if (d in 1..month.lengthOfMonth()) month.atDay(d).format(format) else ""
         }
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         repeat(7) { col ->
             val d = week * 7 + col - shift + 1
             if (d !in 1..month.lengthOfMonth()) {
@@ -254,11 +254,11 @@ private fun CalendarWeek(
                             this.selected = chosen
                             onLongClick(quickLabel) { quick(date); true }
                         }
-                        .padding(start = 2.dp, end = 2.dp, bottom = 8.dp),
+                        .padding(start = 3.dp, end = 3.dp, bottom = 13.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     DateNumber(date, today, entries.isNotEmpty(), chosen)
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(4.dp))
                     Postage(date, entries, store, Modifier.width(face))
                 }
             }
