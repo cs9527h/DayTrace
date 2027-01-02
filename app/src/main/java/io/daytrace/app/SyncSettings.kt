@@ -95,6 +95,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     var stopConfirm by remember { mutableStateOf(false) }
     var forgetConfirm by remember { mutableStateOf(false) }
     var editOpen by rememberSaveable { mutableStateOf(false) }
+    var addingChannel by rememberSaveable { mutableStateOf(false) }
     // 未加入空间时的向导步：0 选渠道 → 1 登录 → 2 完成。已加入不显示向导。
     var wizardStep by rememberSaveable { mutableIntStateOf(0) }
     var devices by remember { mutableStateOf<List<DeviceRegistration>>(emptyList()) }
@@ -220,6 +221,16 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
         config.enabled = true
         config.pausedForKey = false
         config.lastError = null
+        // 多网盘并行：登记为目标，不覆盖其他已启用网盘。
+        config.upsertTarget(SyncTarget(
+            id = SyncTarget.idOf(targetChannel.id, spaceId),
+            channelId = targetChannel.id, spaceId = spaceId,
+            params = params.toMap(), treeUri = treeUri,
+            enabled = true, lastSyncAt = config.lastSyncAt,
+            lastError = null,
+            plaintextVerifiedFor = config.plaintextVerifiedFor
+        ))
+        config.activeTargetId = SyncTarget.idOf(targetChannel.id, spaceId)
         SyncScheduler.updatePeriodic(context)
     }
 
@@ -344,6 +355,8 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
     fun setupObjectChannel(target: SyncChannel, confirmMerge: Boolean) {
         run {
           var stage = "probe"
+          // 添加新网盘前保存当前目标状态快照，旧网盘继续并行同步。
+          config.activeTargetId?.let { store.saveSyncTargetSnapshot(it) }
           try {
             var params = formState.toParams()
             var credentials = formState.credentials(target, credentialSource(target, emptyMap()))
@@ -414,7 +427,15 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 val id = selectedId ?: meta?.spaceId ?: ("space-" + java.util.UUID.randomUUID())
                 stage = "join"
                 if (fresh) store.rebindSyncFresh(id)
-                else store.joinSync(id, appearanceSync = false, confirmMergeExisting = true)
+                else if (config.spaceId != null && config.spaceId != id) {
+                    // 多网盘并行：已绑定其他网盘时 joinSync 会以
+                    // WRONG_SPACE 拒绝。改走该目标独立状态激活
+                    // （有快照恢复锚点/队列，无快照以本机数据为
+                    // 基线），旧网盘快照已在开始时保存，不受影响。
+                    store.activateSyncTarget(
+                        SyncTarget.idOf(target.id, id), id
+                    )
+                } else store.joinSync(id, appearanceSync = false, confirmMergeExisting = true)
                 credentials = credentialSource(target, credentials)
                 config.lastSyncAt = 0L
                 saveChannelConfig(target, id, params, credentials, null)
@@ -425,6 +446,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 stage = if (mergeFirst) "merge" else "new-upload"
                 SyncRunner.runOnce(context, mergeFirst)
             })
+            withContext(Dispatchers.Main) { addingChannel = false }
             when {
                 !done.succeeded -> "首次同步未完成，请检查网盘后重试。" +
                     (done.problem?.let { "（" + it.diagnostic(stage) + "）" } ?: "")
@@ -770,7 +792,47 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         }
                     }
                 }
-                if (!joined) {
+                if (joined && !addingChannel) {
+                    SyncGroup(tr("已启用网盘", "已啟用網盤", "Enabled clouds")) {
+                        config.targets().forEach { target ->
+                            SyncRow(
+                                channelName(SyncChannel.fromId(target.channelId)),
+                                target.lastError ?: if (target.lastSyncAt == 0L)
+                                    tr("尚未同步", "尚未同步", "Not synced yet")
+                                else tr("上次同步 ", "上次同步 ", "Last synced ") +
+                                    DateFormat.getDateTimeInstance()
+                                        .format(Date(target.lastSyncAt)),
+                                checked = target.enabled,
+                                enabled = !busy
+                            ) {
+                                config.saveTargets(config.targets().map {
+                                    if (it.id == target.id)
+                                        it.copy(enabled = !it.enabled) else it
+                                })
+                                config.enabled =
+                                    config.targets().any { it.enabled }
+                                if (config.enabled) {
+                                    SyncScheduler.updatePeriodic(context)
+                                    SyncScheduler.enqueueManual(context)
+                                } else SyncScheduler.cancelAll(context)
+                                revision++
+                            }
+                        }
+                        SyncRow(
+                            tr("添加网盘", "新增網盤", "Add cloud"),
+                            tr("多个网盘同时同步", "多個網盤同時同步",
+                                "Sync to several clouds at once"),
+                            enabled = !busy
+                        ) {
+                            selectedChannel = syncWizardChannels.first {
+                                it != currentChannel
+                            }.id
+                            wizardStep = 0
+                            addingChannel = true
+                        }
+                    }
+                }
+                if (!joined || addingChannel) {
                     WizardSteps(wizardStep)
                     if (wizardStep == 0) {
                     SyncGroup(tr("选择网盘", "選擇網盤", "Choose cloud")) {
@@ -853,7 +915,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         }
                     }
                 }
-                if (joined) {
+                if (joined && !addingChannel) {
                     SyncGroup(tr("自动同步", "自動同步", "Automatic sync")) {
                         SyncRow(
                             tr("自动同步", "自動同步", "Automatic sync"),
@@ -1416,4 +1478,7 @@ private fun describePayload(record: VersionedRecord): String =
         }
         is StampPayload -> "${payload.dateIso} · 邮票 ${payload.stampId}"
         is AppearancePayload -> "外观设置 ${payload.values.size} 项"
+        is io.daytrace.app.sync.ProfilePayload ->
+            "个人资料" + if (payload.nickname.isNotEmpty())
+                " · ${payload.nickname}" else ""
     }

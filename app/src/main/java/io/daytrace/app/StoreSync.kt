@@ -16,6 +16,7 @@ import io.daytrace.app.sync.EntryPayload
 import io.daytrace.app.sync.JoinClassification
 import io.daytrace.app.sync.PendingCommit
 import io.daytrace.app.sync.PreparedObject
+import io.daytrace.app.sync.FileReplicaBackend
 import io.daytrace.app.sync.ReplicaBackend
 import io.daytrace.app.sync.ReplicaState
 import io.daytrace.app.sync.StampPayload
@@ -1502,4 +1503,94 @@ internal suspend fun Store.setProfile(payload: ProfilePayload) {
         revision.value += 1
     }
     SyncScheduler.enqueueAfterSave(context)
+}
+
+// ---- 多网盘并行：每目标独立同步状态快照 ----
+// DB sync_* 表是“当前目标”的状态；切换目标前把整份状态存到
+// 该目标目录，换入目标快照并把业务表与快照的差异补成变更
+// 入队（其他网盘上发生的新增/修改/删除由此传播到本目标）。
+// 锚点/outbox/游标随目标隔离，网盘之间世代不同不再误判回滚。
+
+private fun Store.syncTargetDir(targetId: String): File =
+    File(context.filesDir, "sync-targets/" +
+        sha256Hex(targetId.toByteArray(Charsets.UTF_8)).take(32))
+
+/** 保存当前 DB 同步状态为该目标快照。未加入空间时无操作。 */
+internal suspend fun Store.saveSyncTargetSnapshot(targetId: String) = database {
+    val state = lastSyncState ?: loadReplicaState() ?: return@database
+    if (state.boundSpaceId == null) return@database
+    FileReplicaBackend(syncTargetDir(targetId)).persist(state)
+}
+
+/**
+ * 换入目标状态：有快照则加载并对账业务差异；无快照且当前
+ * 已绑定同一空间则沿用；否则以当前业务数据为基线新建。
+ */
+internal suspend fun Store.activateSyncTarget(targetId: String, spaceId: String) {
+    val snapshot = runCatching {
+        FileReplicaBackend(syncTargetDir(targetId)).load()
+    }.getOrNull()
+    if (snapshot == null || snapshot.boundSpaceId != spaceId) {
+        val currentSpace = database { syncMeta("space_id") }
+        if (currentSpace == spaceId) return
+        rebindSyncFresh(spaceId)
+        return
+    }
+    database {
+        var newState: ReplicaState? = null
+        transaction {
+            val replica = SyncReplica.fromState(snapshot)
+            // 业务表当前载荷与快照记录对账：差异补变更入队。
+            val entryIds = rawQuery(
+                "SELECT slot FROM records WHERE slot!='draft'", null
+            ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+            for (id in entryIds) {
+                entryPayloadDb(id)?.let { payload ->
+                    runCatching {
+                        recordLocalChange(replica, id, EntityKind.ENTRY, payload)
+                    }
+                }
+            }
+            val stamps = stampMarksDb()
+            for ((day, stampId) in stamps) {
+                val date = stampDateOrNull(day) ?: continue
+                runCatching {
+                    recordLocalChange(replica, day, EntityKind.STAMP,
+                        stampPayload(date, stampId))
+                }
+            }
+            val profile = profilePayloadDb()
+            if (profile.nickname.isNotEmpty() || profile.avatarBase64.isNotEmpty() ||
+                replica.record(SyncReplica.PROFILE_ENTITY_ID) != null) {
+                runCatching {
+                    recordLocalChange(replica, SyncReplica.PROFILE_ENTITY_ID,
+                        EntityKind.PROFILE, profile)
+                }
+            }
+            if (syncMeta("appearance_sync") == "1") {
+                runCatching {
+                    recordLocalChange(replica, SyncReplica.APPEARANCE_ENTITY_ID,
+                        EntityKind.APPEARANCE, appearancePayload(appearanceValuesDb()))
+                }
+            }
+            // 快照里有、业务表已无的实体 = 在其他网盘/本地删掉，
+            // 补墓碑传播到本目标；冲突实体不动，等用户确认。
+            for (record in snapshot.entities.values) {
+                if (record.isTombstone) continue
+                val gone = when (record.kind) {
+                    EntityKind.ENTRY -> record.entityId !in entryIds
+                    EntityKind.STAMP -> record.entityId !in stamps
+                    else -> false
+                }
+                if (gone) runCatching {
+                    recordLocalChange(replica, record.entityId, record.kind, null)
+                }
+            }
+            val state = replica.exportState()
+            writeReplicaState(state, null)
+            newState = state
+        }
+        syncJoined = true
+        lastSyncState = newState
+    }
 }

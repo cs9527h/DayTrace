@@ -144,12 +144,17 @@ internal data class SyncChannelParams(
     }
 
     companion object {
-        fun fromConfig(config: SyncExperimentConfig): SyncChannelParams {
-            fun str(key: String, fallback: String) =
-                config.channelParam(key) ?: fallback
-            fun bool(key: String) = config.channelParam(key) == "true"
+        fun fromConfig(config: SyncExperimentConfig): SyncChannelParams =
+            fromMap { config.channelParam(it) }
+
+        fun fromMap(values: Map<String, String>): SyncChannelParams =
+            fromMap { values[it] }
+
+        private fun fromMap(lookup: (String) -> String?): SyncChannelParams {
+            fun str(key: String, fallback: String) = lookup(key) ?: fallback
+            fun bool(key: String) = lookup(key) == "true"
             fun int(key: String, fallback: Int) =
-                config.channelParam(key)?.toIntOrNull() ?: fallback
+                lookup(key)?.toIntOrNull() ?: fallback
             val defaults = SyncChannelParams()
             return SyncChannelParams(
                 s3Endpoint = str("s3Endpoint", defaults.s3Endpoint),

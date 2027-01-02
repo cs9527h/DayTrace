@@ -52,7 +52,79 @@ internal object SyncRunner {
      * 执行一轮同步。未启用/未配置时直接返回 null 且不做任何 IO。
      */
     suspend fun runOnce(context: Context, mergeFirst: Boolean = false): SyncReport? =
-        sessionLock.withLock { runLocked(context, mergeFirst) }
+        sessionLock.withLock { runAllTargets(context, mergeFirst) }
+
+    /**
+     * 多网盘并行：每个已启用目标各跑一轮，状态快照逐个换入，
+     * 一个网盘失败不挡其他网盘；汇总报告返回。mergeFirst 只
+     * 适用于刚加入的当前目标，其余目标正常增量同步。
+     */
+    private suspend fun runAllTargets(
+        context: Context, mergeFirst: Boolean
+    ): SyncReport? {
+        val config = SyncExperimentConfig(context)
+        if (!config.enabled) return null
+        val targets = config.targets().filter { it.enabled }
+        if (targets.isEmpty()) return null
+        val store = Store.get(context)
+        var aggregate: SyncReport? = null
+        var firstError: Exception? = null
+        for (target in targets) {
+            try {
+                config.activeTargetId?.takeIf { it != target.id }?.let {
+                    store.saveSyncTargetSnapshot(it)
+                }
+                // 当前目标的 DB 状态最新（本地编辑已入队），
+                // 不用旧快照覆盖；只有切换目标才换入快照对账。
+                val alreadyActive = config.activeTargetId == target.id &&
+                    store.syncStatus().spaceId == target.spaceId
+                if (!alreadyActive) {
+                    store.activateSyncTarget(target.id, target.spaceId)
+                }
+                config.applyTarget(target)
+                val report = runLocked(
+                    context, mergeFirst && target.id == targets.last().id
+                )
+                config.captureActiveTarget()
+                store.saveSyncTargetSnapshot(target.id)
+                if (report != null) {
+                    aggregate = aggregate?.let { a ->
+                        a.copy(
+                            pushed = a.pushed + report.pushed,
+                            pulled = a.pulled + report.pulled,
+                            conflicts = a.conflicts + report.conflicts,
+                            failures = a.failures + report.failures,
+                            blobsUploaded = a.blobsUploaded + report.blobsUploaded,
+                            blobsDownloaded = a.blobsDownloaded + report.blobsDownloaded,
+                            duplicatesSkipped = a.duplicatesSkipped + report.duplicatesSkipped,
+                            staleSkipped = a.staleSkipped + report.staleSkipped,
+                            state = if (report.conflicts > 0) report.state else a.state,
+                            errors = a.errors + report.errors,
+                            problem = a.problem ?: report.problem,
+                            backgroundPending = a.backgroundPending || report.backgroundPending,
+                            remaining = a.remaining + report.remaining
+                        )
+                    } ?: report
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 单个网盘失败记录后继续其他网盘，不整轮陪葬。
+                config.captureActiveTarget()
+                runCatching { store.saveSyncTargetSnapshot(target.id) }
+                if (firstError == null) firstError = e
+                aggregate = (aggregate ?: SyncReport()).let { a ->
+                    a.copy(failures = a.failures + 1,
+                        errors = a.errors + (e.message ?: "同步失败"))
+                }
+            }
+        }
+        // 全部失败才抛错让调用方提示；部分成功返回汇总。
+        if (aggregate != null && aggregate.pushed + aggregate.pulled == 0 &&
+            aggregate.failures >= targets.size && firstError != null &&
+            targets.size == 1) throw firstError
+        return aggregate
+    }
 
     private suspend fun runLocked(context: Context, mergeFirst: Boolean): SyncReport? = withContext(Dispatchers.IO) {
         val config = SyncExperimentConfig(context)

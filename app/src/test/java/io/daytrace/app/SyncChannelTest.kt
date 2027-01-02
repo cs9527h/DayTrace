@@ -125,4 +125,21 @@ class SyncChannelTest {
             decodeCredentialMap(encodeCredentialMap(credentials))
         )
     }
+
+    @Test
+    fun syncTargetCodecRoundTrip() {
+        val target = SyncTarget(
+            id = SyncTarget.idOf("s3", "space-1"), channelId = "s3",
+            spaceId = "space-1",
+            params = mapOf("s3Bucket" to "reeden66", "s3Prefix" to "daytrace/space-1"),
+            treeUri = null, enabled = true, lastSyncAt = 123L,
+            lastError = "同步未完成（同步 · 索引）", plaintextVerifiedFor = "mark"
+        )
+        assertEquals(target, SyncTarget.decode(target.encode()))
+        assertEquals(null, SyncTarget.decode("garbage"))
+        // 参数 map 还原渠道参数不丢字段。
+        val params = SyncChannelParams.fromMap(target.params)
+        assertEquals("reeden66", params.s3Bucket)
+        assertEquals("daytrace/space-1", params.s3Prefix)
+    }
 }

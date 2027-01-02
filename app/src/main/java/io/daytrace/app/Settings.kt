@@ -380,6 +380,12 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                     }
                     Group(tr("清除缓存","清除快取","Clear cache")) {
                         val stats = cacheStats
+                        val noOriginalText = tr("没有可清除的已同步原图",
+                            "沒有可清除的已同步原圖",
+                            "No synced originals to clear")
+                        val noThumbText = tr("没有可清除的缩略图",
+                            "沒有可清除的縮略圖",
+                            "No thumbnails to clear")
                         Setting(
                             tr("原图缓存","原圖快取","Original photo cache"),
                             value = stats?.let { formatBytes(it.originalBytes) }
@@ -390,9 +396,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             if (stats != null && stats.clearableOriginalCount > 0) {
                                 clearConfirm = "original"
                             } else {
-                                job.result = tr("没有可清除的已同步原图",
-                                    "沒有可清除的已同步原圖",
-                                    "No synced originals to clear")
+                                job.result = noOriginalText
                             }
                         }
                         Setting(
@@ -406,9 +410,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             if (stats != null && stats.thumbBytes > 0) {
                                 clearConfirm = "thumb"
                             } else {
-                                job.result = tr("没有可清除的缩略图",
-                                    "沒有可清除的縮略圖",
-                                    "No thumbnails to clear")
+                                job.result = noThumbText
                             }
                         }
                     }

@@ -248,6 +248,67 @@ internal class SyncExperimentConfig(context: Context) {
         get() = prefs.getString("plaintext_verified_for", null)
         set(value) = prefs.edit { putString("plaintext_verified_for", value) }
 
+    // ---- 多网盘并行同步：目标列表 ----
+    // 每个目标 = 一个网盘账号/位置 + 独立同步空间；凭据仍按
+    // spaceId+channel 存 Keystore，这里只存非秘密参数。当前
+    // channel/space/params 字段是“正在运行的目标”的镜像，
+    // 旧代码路径不变；切换目标时整组换入。
+    fun targets(): List<SyncTarget> {
+        val raw = prefs.getString("targets_v1", null)
+        val parsed = raw?.lines()?.mapNotNull { SyncTarget.decode(it) } ?: emptyList()
+        if (parsed.isNotEmpty()) return parsed
+        val space = spaceId ?: return emptyList()
+        val migrated = SyncTarget(
+            id = SyncTarget.idOf(channelId, space), channelId = channelId,
+            spaceId = space,
+            params = SyncChannelParams.fromConfig(this).toMap(),
+            treeUri = treeUri, enabled = enabled,
+            lastSyncAt = lastSyncAt, lastError = lastError,
+            plaintextVerifiedFor = plaintextVerifiedFor
+        )
+        saveTargets(listOf(migrated))
+        activeTargetId = migrated.id
+        return listOf(migrated)
+    }
+    fun saveTargets(targets: List<SyncTarget>) = prefs.edit {
+        putString("targets_v1", targets.joinToString("\n") { it.encode() })
+    }
+    var activeTargetId: String?
+        get() = prefs.getString("active_target", null)
+        set(value) = prefs.edit { putString("active_target", value) }
+    fun upsertTarget(target: SyncTarget) {
+        val list = targets().filter { it.id != target.id } + target
+        saveTargets(list)
+    }
+    fun removeTarget(id: String) {
+        saveTargets(targets().filter { it.id != id })
+        if (activeTargetId == id) activeTargetId = targets().firstOrNull()?.id
+    }
+    /** 把目标换入当前镜像字段（运行/编辑该目标前调用）。 */
+    fun applyTarget(target: SyncTarget) {
+        channelId = target.channelId
+        putChannelParams(target.params)
+        spaceId = target.spaceId
+        treeUri = target.treeUri
+        lastSyncAt = target.lastSyncAt
+        lastError = target.lastError
+        plaintextVerifiedFor = target.plaintextVerifiedFor
+        activeTargetId = target.id
+    }
+    /** 把当前镜像字段写回目标列表（运行/编辑后调用）。 */
+    fun captureActiveTarget() {
+        val id = activeTargetId ?: return
+        val space = spaceId ?: return
+        val existing = targets().firstOrNull { it.id == id }
+        upsertTarget(SyncTarget(
+            id = id, channelId = channelId, spaceId = space,
+            params = SyncChannelParams.fromConfig(this).toMap(),
+            treeUri = treeUri, enabled = existing?.enabled ?: enabled,
+            lastSyncAt = lastSyncAt, lastError = lastError,
+            plaintextVerifiedFor = plaintextVerifiedFor
+        ))
+    }
+
     fun clearSpace() = prefs.edit {
         remove("space_id"); remove("tree_uri")
         putBoolean("enabled", false)
@@ -256,6 +317,12 @@ internal class SyncExperimentConfig(context: Context) {
         putBoolean("paused_key", false)
         remove("probe_cache_key"); remove("probe_cache_value")
         remove("last_error")
+        // 多网盘：只移除当前目标，其余网盘继续同步。
+        activeTargetId?.let { id ->
+            putString("targets_v1", targets().filter { it.id != id }
+                .joinToString("\n") { it.encode() })
+            remove("active_target")
+        }
         // 渠道非秘密参数保留，方便重新加入时预填；凭据由
         // SyncCredentialStore 在退出流程中单独删除。
     }
@@ -632,5 +699,53 @@ internal class SyncSpaceKeys(context: Context) {
             val bytes = ByteArray(16).also { random.nextBytes(it) }
             return "space-" + sha256Hex(bytes).take(32)
         }
+    }
+}
+
+/** 一个并行同步目标（网盘账号/位置 + 独立空间）。非秘密参数。 */
+internal data class SyncTarget(
+    val id: String,
+    val channelId: String,
+    val spaceId: String,
+    val params: Map<String, String>,
+    val treeUri: String?,
+    val enabled: Boolean,
+    val lastSyncAt: Long,
+    val lastError: String?,
+    val plaintextVerifiedFor: String?
+) {
+    fun encode(): String {
+        fun b64(v: String?) = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString((v ?: "").toByteArray(Charsets.UTF_8))
+        val paramsText = params.entries.sortedBy { it.key }
+            .joinToString(",") { it.key + "=" + b64(it.value) }
+        return listOf(
+            b64(id), b64(channelId), b64(spaceId), b64(paramsText),
+            b64(treeUri), if (enabled) "1" else "0",
+            lastSyncAt.toString(), b64(lastError), b64(plaintextVerifiedFor)
+        ).joinToString(";")
+    }
+    companion object {
+        fun idOf(channelId: String, spaceId: String) = channelId + ":" + spaceId
+        fun decode(line: String): SyncTarget? = runCatching {
+            fun unb64(v: String) = String(
+                java.util.Base64.getUrlDecoder().decode(v), Charsets.UTF_8
+            ).takeIf { it.isNotEmpty() }
+            val f = line.split(";")
+            if (f.size != 9) return null
+            val params = unb64(f[3])?.split(",")?.mapNotNull { pair ->
+                val i = pair.indexOf('=')
+                if (i <= 0) null else pair.substring(0, i) to
+                    (unb64(pair.substring(i + 1)) ?: "")
+            }?.toMap() ?: emptyMap()
+            SyncTarget(
+                id = unb64(f[0]) ?: return null,
+                channelId = unb64(f[1]) ?: return null,
+                spaceId = unb64(f[2]) ?: return null,
+                params = params, treeUri = unb64(f[4]),
+                enabled = f[5] == "1", lastSyncAt = f[6].toLongOrNull() ?: 0L,
+                lastError = unb64(f[7]), plaintextVerifiedFor = unb64(f[8])
+            )
+        }.getOrNull()
     }
 }
