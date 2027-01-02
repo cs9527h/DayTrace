@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.daytrace.app.sync.SyncEngine
+import io.daytrace.app.sync.SyncReplica
 import io.daytrace.app.sync.EntryPayload
 import io.daytrace.app.sync.ServerSyncAdapter
 import io.daytrace.app.sync.SyncException
@@ -33,11 +35,35 @@ class PairedSyncTest {
             val result = checkNotNull(SyncRunner.runOnce(ctx))
             check(result.succeeded) { "Sync did not converge: ${result.state}, failures=${result.failures}" }
         }
-        fun adapter(): ServerSyncAdapter {
-            val id = config.spaceId!!
-            val credentials = SyncCredentialStore(ctx).load(id, SyncChannel.SERVER)
+        val legacyId = File(ctx.filesDir, "legacy-fixture")
+        fun adapter(id: String = config.spaceId!!): ServerSyncAdapter {
+            val credentials = SyncCredentialStore(ctx).load(config.spaceId!!, SyncChannel.SERVER)
             return ServerSyncAdapter(endpoint, credentials.getValue(SyncCredentialKeys.SERVER_TOKEN), id,
                 deviceId = credentials[SyncCredentialKeys.SERVER_DEVICE_ID])
+        }
+        // 同一对设备另建一个旧版测试空间。明文空间没有可轮换的密钥。
+        // 两边都必须能读到轮换前后的合成记录和附件。
+        suspend fun legacyReplica(id: String, seed: Boolean = false): SyncReplica {
+            val device = store.syncStatus().deviceId!!
+            val replica = SyncReplica.inMemory(device)
+            val remote = adapter(id)
+            val key = keys.loadDataKey(id)
+            val photo = store.file(single().photos.single()).readBytes()
+            try {
+                SyncDeviceOperations.ensureRegistered(remote, id, device, keys, key, keys.keyEpoch(id))
+                if (seed) replica.upsertEntry("old", EntryPayload(
+                    text = "旧版测试", epochMilli = 123, zoneId = "UTC",
+                    photoHashes = listOf(replica.putBlob(photo))
+                ))
+                val engine = SyncEngine(replica, expectedSpaceId = id, dataKey = key,
+                    keyEpoch = keys.keyEpoch(id))
+                check(engine.sync(remote).succeeded)
+                check((replica.record("old")?.payload as EntryPayload).text == "旧版测试")
+                check(photo.contentEquals(replica.getBlob(sha256Hex(photo))))
+                return replica
+            } finally {
+                key.fill(0)
+            }
         }
         when (phase) {
             "create", "join" -> {
@@ -52,11 +78,14 @@ class PairedSyncTest {
                 val login = ServerSyncAdapter.login(endpoint, "pairadmin", input.first(), phase)
                 val id = if (phase == "create") {
                     val space = ServerSyncAdapter.createSpace(endpoint, login.token, "Test space")
-                    val recovery = keys.createSpaceFor(space.spaceId)
-                    handoff.writeText(space.spaceId + "\n" + recovery)
+                    val old = ServerSyncAdapter.createSpace(endpoint, login.token, "Legacy test").spaceId
+                    val recovery = keys.createSpaceFor(old)
+                    legacyId.writeText(old)
+                    handoff.writeText(listOf(space.spaceId, old, recovery).joinToString("\n"))
                     space.spaceId
                 } else {
-                    keys.joinWithRecoveryKey(input[1], input[2])
+                    legacyId.writeText(input[2])
+                    keys.joinWithRecoveryKey(input[2], input[3])
                     input[1]
                 }
                 store.joinSync(id, false, false)
@@ -81,6 +110,8 @@ class PairedSyncTest {
                 }
                 sync()
                 check(single().text == "湖边")
+                check(SyncPlaintext.remoteMeta(adapter())?.encryptionConfig == "none-v1")
+                legacyReplica(legacyId.readText(), seed = phase == "create")
             }
             "edit" -> { store.save(single().copy(text = "小雨")); sync() }
             "pull" -> { sync(); check(single().text == "小雨") }
@@ -102,13 +133,23 @@ class PairedSyncTest {
             "trash", "restore" -> { store.trash(setOf(single().id), phase == "trash"); sync() }
             "deleted", "restored" -> { sync(); check(single().deleted == (phase == "deleted")) }
             "rotate" -> {
-                val id = config.spaceId!!
-                val result = SyncDeviceOperations.rotate(adapter(), id, store.syncStatus().deviceId!!,
-                    keys, store.openSyncReplica())
+                val id = legacyId.readText()
+                val result = SyncDeviceOperations.rotate(adapter(id), id, store.syncStatus().deviceId!!,
+                    keys, legacyReplica(id))
                 check(result.newEpoch == 2L && result.reencryptError == null)
+                check(result.reencryptedObjects > 0)
+                legacyReplica(id)
                 sync()
             }
-            "adopt" -> { sync(); check(keys.keyEpoch(config.spaceId!!) == 2L) }
+            "adopt" -> {
+                val id = legacyId.readText()
+                checkNotNull(SyncDeviceOperations.adoptRotationIfNeeded(
+                    adapter(id), id, store.syncStatus().deviceId!!, keys
+                )).fill(0)
+                check(keys.keyEpoch(id) == 2L)
+                legacyReplica(id)
+                sync()
+            }
             "revoke" -> {
                 adapter().revokeCurrentDevice()
                 check(runCatching { adapter().verifySession() }.exceptionOrNull() is SyncException.Permanent)
