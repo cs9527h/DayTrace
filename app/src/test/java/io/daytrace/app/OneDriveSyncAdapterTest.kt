@@ -269,7 +269,7 @@ class OneDriveSyncAdapterTest {
             }
             fun newSession(itemPath: String): HttpSyncResult {
                 val text = String(body ?: ByteArray(0), StandardCharsets.UTF_8)
-                val behavior = Regex("conflictBehavior\\":\"(\\w+)\"").find(text)
+                val behavior = Regex("""conflictBehavior":"(\w+)""").find(text)
                     ?.groupValues?.get(1) ?: "fail"
                 val existing = files[itemPath]
                 if (behavior == "fail" && existing != null) {
