@@ -576,7 +576,7 @@ class OneDriveSyncAdapterTest {
         // 条件写仍成立（简单上传），但大对象上限收紧并拒绝写入。
         val fake = FakeGraph(sessionCommitChecks = false)
         val adapter = adapter(fake)
-        val caps = adapter.probeCapabilities()
+        val caps = adapter.probeCapabilities(verifySessions = true)
         assertTrue(caps.conditionalWrite)
         assertEquals(
             OneDriveSyncAdapter.SIMPLE_UPLOAD_MAX_BYTES, caps.maxObjectBytes
@@ -638,8 +638,9 @@ class OneDriveSyncAdapterTest {
         // 探针须清缓存、重建父目录与会话重试，最终通过且不假成功。
         val fake = FakeGraph(chunk404Once = true)
         val adapter = adapter(fake)
-        val caps = adapter.probeCapabilities()
+        val caps = adapter.probeCapabilities(verifySessions = true)
         assertTrue(caps.supportsMultiDeviceWrite())
+        assertTrue(fake.sessionSeq >= 2)
         assertTrue(adapter.list("daytrace-probe/").isEmpty())
     }
 
@@ -660,6 +661,7 @@ class OneDriveSyncAdapterTest {
         val drive = adapter(fake)
         drive.probeCapabilities()
         val before = fake.sessionSeq
+        assertEquals("Simple uploads need no session probe", 0, before)
         val bytes = ByteArray(5 * 1024 * 1024 + 17) { (it % 251).toByte() }
         val key = "blobs/group/large"
         assertTrue(drive.putIfAbsent(key, bytes))
@@ -682,7 +684,7 @@ class OneDriveSyncAdapterTest {
         // 简单上传证明，空白加入不得因此失败。
         val fake = FakeGraph().apply { missingChunks = 99 }
         val drive = adapter(fake)
-        val caps = drive.probeCapabilities()
+        val caps = drive.probeCapabilities(verifySessions = true)
         assertTrue(caps.supportsMultiDeviceWrite())
         assertEquals(
             OneDriveSyncAdapter.SIMPLE_UPLOAD_MAX_BYTES, caps.maxObjectBytes

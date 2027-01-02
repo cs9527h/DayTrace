@@ -37,7 +37,8 @@ data class SyncReport(
     val duplicatesSkipped: Int = 0,
     val staleSkipped: Int = 0,
     val state: SyncState = SyncState.IDLE,
-    val errors: List<String> = emptyList()
+    val errors: List<String> = emptyList(),
+    val problem: SyncProblem? = null
 ) {
     /** 本轮是否无失败完成（存在冲突不算失败，冲突是正常事件）。 */
     val succeeded: Boolean get() = failures == 0
@@ -220,7 +221,7 @@ class SyncEngine(
                 }
             }
         } catch (e: Exception) {
-            counters.recordFailure(SyncException.Integrity("同步中断: ${e.javaClass.simpleName}: ${e.message}"))
+            counters.recordFailure(e as? SyncException ?: SyncException.Permanent("同步中断", e))
         }
         return finish(counters)
     }
@@ -244,7 +245,7 @@ class SyncEngine(
                 }
             }
         } catch (e: Exception) {
-            counters.recordFailure(SyncException.Integrity("推送中断: ${e.javaClass.simpleName}: ${e.message}"))
+            counters.recordFailure(e as? SyncException ?: SyncException.Permanent("推送中断", e))
         }
         return finish(counters)
     }
@@ -259,7 +260,7 @@ class SyncEngine(
             setState(SyncState.PULLING)
             pullPhase(adapter, counters)
         } catch (e: Exception) {
-            counters.recordFailure(SyncException.Integrity("拉取中断: ${e.javaClass.simpleName}: ${e.message}"))
+            counters.recordFailure(e as? SyncException ?: SyncException.Permanent("拉取中断", e))
         }
         return finish(counters)
     }
@@ -2437,10 +2438,14 @@ class SyncEngine(
         var lastSpaceId: String? = null
         var lastIndexGeneration: Long = 0L
         val errors = mutableListOf<String>()
+        var problem: SyncProblem? = null
 
         fun recordFailure(e: SyncException) {
             failures++
             errors += "${e.javaClass.simpleName}"
+            val next = SyncProblem.from(e)
+            // An auth, local or write failure must veto automatic space changes.
+            if (problem == null || !next.incompleteRemote) problem = next
         }
 
         fun toReport(state: SyncState): SyncReport = SyncReport(
@@ -2453,7 +2458,7 @@ class SyncEngine(
             duplicatesSkipped = duplicatesSkipped,
             staleSkipped = staleSkipped,
             state = state,
-            errors = errors.toList()
+            errors = errors.toList(), problem = problem
         )
     }
 

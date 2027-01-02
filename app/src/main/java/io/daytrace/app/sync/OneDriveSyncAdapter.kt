@@ -539,12 +539,12 @@ class OneDriveSyncAdapter internal constructor(
      */
     /** 恢复已缓存的探针结果（账号/位置不变时免重复探针）。 */
     fun restoreCapabilities(caps: Capabilities) {
-        capabilities = caps
+        capabilities = caps.copy(maxObjectBytes = minOf(caps.maxObjectBytes, maxBufferedObjectBytes))
         blocked = !caps.supportsMultiDeviceWrite()
     }
 
     @Synchronized
-    fun probeCapabilities(): Capabilities {
+    fun probeCapabilities(verifySessions: Boolean = maxBufferedObjectBytes > SIMPLE_UPLOAD_MAX_BYTES): Capabilities {
         blocked = true
         capabilities = Capabilities(
             false, false, false, maxObjectBytes = maxBufferedObjectBytes
@@ -583,7 +583,7 @@ class OneDriveSyncAdapter internal constructor(
 
             // 先验证正常提交。故意制造同名冲突可能使个人版会话失效，
             // 不能把会话消失后读到的竞争文件当作分片成功的证据。
-            if (conditionalCreate && conditionalUpdate) {
+            if (conditionalCreate && conditionalUpdate && verifySessions) {
               try {
                 val payload = "daytrace-probe-session".toByteArray()
                 val other = "daytrace-probe-other".toByteArray()
@@ -657,7 +657,7 @@ class OneDriveSyncAdapter internal constructor(
             maxObjectBytes = if (sessionCreateOk && sessionUpdateOk) {
                 maxBufferedObjectBytes
             } else {
-                SIMPLE_UPLOAD_MAX_BYTES
+                minOf(maxBufferedObjectBytes, SIMPLE_UPLOAD_MAX_BYTES)
             }
         )
         blocked = !capabilities.supportsMultiDeviceWrite()
@@ -707,9 +707,9 @@ class OneDriveSyncAdapter internal constructor(
      */
     private fun <T> withHeal(op: String, block: () -> T): T {
         var lastMissing: ParentMissing? = null
-        // 新建目录后 Graph 传播延迟会短暂 404：清缓存退避重试
-        // 三次，仍 404 如实抛 Permanent，绝不假成功。
-        for (attempt in 0..2) {
+        // Discard stale directory and listing state once. A second missing
+        // response is an error, never an empty directory.
+        for (attempt in 0..1) {
             try {
                 return block()
             } catch (e: ParentMissing) {
@@ -718,7 +718,7 @@ class OneDriveSyncAdapter internal constructor(
                 dirIds.clear()
                 fileIds.clear()
                 childrenCache.clear()
-                if (attempt < 2) sleeper(300L * (attempt + 1))
+                if (attempt == 0) sleeper(300L)
             }
         }
         throw SyncException.Permanent(
@@ -840,7 +840,9 @@ class OneDriveSyncAdapter internal constructor(
                     "?\$select=id,name,size,eTag,lastModifiedDateTime,folder,file")
             )
             if (result.status == 404) {
-                fileIds.remove(key)
+                // Re-resolve the whole chain. Looking up the key in the cached
+                // parent listing could otherwise resurrect a deleted item ID.
+                throw ParentMissing()
             } else {
                 ensureSuccess("OneDrive HEAD", result)
                 val obj = MiniJson.parseObject(

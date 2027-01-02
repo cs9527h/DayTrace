@@ -504,7 +504,11 @@ internal object SyncChannels {
         val caps = probe(channel, adapter)
         val (strategy, deadProps) = (adapter as? WebDavSyncAdapter)?.probeState
             ?: ("" to null)
-        config.probeCacheKey = cacheKey
+        val resolved = if (adapter is S3SyncAdapter) params.copy(
+            s3Region = adapter.effectiveRegion, s3PathStyle = adapter.effectivePathStyle
+        ) else params
+        config.probeCacheKey = resolved.fingerprint(channel, spaceId, treeUri) + ":" +
+            sha256Hex(account.toByteArray(Charsets.UTF_8)).take(16)
         config.probeCacheValue = listOf(
             caps.conditionalWrite, caps.consistentList, caps.atomicWrite,
             caps.rangeRead, caps.maxObjectBytes, System.currentTimeMillis(),
@@ -556,7 +560,7 @@ internal object SyncChannels {
         !caps.conditionalWrite || !caps.atomicWrite -> "网盘无法防止多台设备互相覆盖，已暂停写入。"
         !caps.consistentList -> "刚上传的文件未出现在网盘列表中，已暂停写入。请稍后重试。"
         caps.maxObjectBytes == OneDriveSyncAdapter.SIMPLE_UPLOAD_MAX_BYTES ->
-            "小文件读写正常。超过 4 MB 的文件暂时无法同步。"
+            "小文件读写正常。单个文件最大 64 MiB。"
         else -> "网盘读写测试通过。本次测试没有同步日记。"
     }
 
@@ -744,7 +748,7 @@ internal fun syncProblemText(error: Exception, channel: SyncChannel? = null): St
     val reason = error.message.orEmpty()
     val text = when {
         "旧手机" in reason || "密钥" in reason || "钥匙" in reason ->
-            "旧同步数据读不了，已改用新位置同步，本机日记不会丢。"
+            "未能读取旧同步数据，已停止同步，本机日记不受影响。"
         "桶名已被占用" in reason || "BucketAlreadyExists" in reason ->
             "存储桶名已被占用，请换一个桶名后重试。"
         "建桶权限" in reason ->
@@ -801,12 +805,13 @@ internal fun syncProblemText(error: Exception, channel: SyncChannel? = null): St
     }
     // 诊断码只含阶段/操作/HTTP 状态，不含账号、地址与响应体，
     // 截图即可定位卡在哪一步。
-    val diag = Regex("(OneDrive|S3|WebDAV) [A-Za-z()]+").find(reason)?.value
+    val problem = io.daytrace.app.sync.SyncProblem.from(error)
+    val diag = problem.operation
     val status = Regex("HTTP (\\d{3})").find(reason)?.groupValues?.get(1)
         ?: Regex("\\b(404|409|412|416)\\b").find(reason)?.value
     val stage = Regex("阶段:([a-z-]+)").find(reason)?.groupValues?.get(1)
     val code = Regex("code=([A-Za-z]+)").find(reason)?.groupValues?.get(1)
-    val parts = listOfNotNull(stage, diag, status, code).distinct()
+    val parts = listOfNotNull(stage, diag, status?.let { "HTTP $it" }, code).distinct()
     return if (parts.isEmpty()) text
     else text + "（诊断 " + parts.joinToString(" ") + "）"
 }

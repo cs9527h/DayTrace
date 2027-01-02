@@ -49,9 +49,10 @@ internal object SyncRunner {
     /**
      * 执行一轮同步。未启用/未配置时直接返回 null 且不做任何 IO。
      */
-    suspend fun runOnce(context: Context): SyncReport? = sessionLock.withLock { runLocked(context) }
+    suspend fun runOnce(context: Context, mergeFirst: Boolean = false): SyncReport? =
+        sessionLock.withLock { runLocked(context, mergeFirst) }
 
-    private suspend fun runLocked(context: Context): SyncReport? = withContext(Dispatchers.IO) {
+    private suspend fun runLocked(context: Context, mergeFirst: Boolean): SyncReport? = withContext(Dispatchers.IO) {
         val config = SyncExperimentConfig(context)
         val spaceId = config.spaceId
         if (!config.enabled || spaceId == null) return@withContext null
@@ -103,8 +104,16 @@ internal object SyncRunner {
                 previewOnlyPhotos = previewOnly
             )
             engine.onProgress = { SyncProgressBus.state.value = it }
-            val report = engine.sync(adapter)
-            if (report.succeeded) {
+            // On joining an existing space read its history before publishing local
+            // entries. A broken remote must not receive local changes during fallback.
+            val initial = if (mergeFirst) engine.pull(adapter) else null
+            val report = if (initial == null) engine.sync(adapter)
+                else if (!initial.succeeded) initial
+                else engine.sync(adapter).let { result ->
+                    result.copy(pulled = initial.pulled + result.pulled,
+                        conflicts = initial.conflicts + result.conflicts)
+                }
+            if (report.succeeded && report.conflicts == 0) {
                 // 照片本地缓存收尾（不影响同步成败判定）：
                 // 仅预览清已同步原图缓存、补传旧数据缩略图；
                 // 自动下载补齐本地缺失原图。失败下轮再试。
@@ -118,7 +127,7 @@ internal object SyncRunner {
                 }
             }
             when {
-                report.state == io.daytrace.app.sync.SyncState.CONFLICTED ->
+                report.state == io.daytrace.app.sync.SyncState.CONFLICTED || report.conflicts > 0 ->
                     config.lastError = "有不同版本的日记需要你确认。"
                 report.succeeded -> {
                     config.lastSyncAt = System.currentTimeMillis()
@@ -126,7 +135,8 @@ internal object SyncRunner {
                     config.pausedForKey = false
                 }
                 else -> {
-                    config.lastError = "同步未完成，请检查网络和网盘空间后重试。"
+                    config.lastError = "同步未完成，请检查网盘后重试。" +
+                        (report.problem?.let { "（" + it.diagnostic("同步") + "）" } ?: "")
                     SyncChannels.invalidateProbeCache(config)
                 }
             }

@@ -348,130 +348,71 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
           var stage = "probe"
           try {
             var params = formState.toParams()
-            val credentials = formState.credentials(
-                target, credentialSource(target, emptyMap())
-            )
-            fun freshParams(): SyncChannelParams {
-                val prefix = "daytrace/plain-" +
-                    java.util.UUID.randomUUID().toString().take(8)
-                return when (target) {
-                    SyncChannel.ONEDRIVE -> params.copy(oneDrivePrefix = prefix)
-                    SyncChannel.S3 -> params.copy(s3Prefix = prefix)
-                    SyncChannel.WEBDAV -> params.copy(davPrefix = prefix)
-                    else -> params
+            var credentials = formState.credentials(target, credentialSource(target, emptyMap()))
+            var previousSpace: String? = null
+            var usedFresh = false
+            val done = firstPlainSync(confirmMerge, prepare = { fresh ->
+                previousSpace?.let { prior ->
+                    // A failed first pull may already have refreshed OAuth credentials.
+                    credentials = SyncCredentialStore(context).load(prior, target)
+                    // Keep valid entries already pulled with previews recoverable.
+                    val missing = store.remoteOnlyPhotoIds()
+                    if (missing.isNotEmpty()) SyncRunner.fetchOriginals(context, missing)
                 }
-            }
-            suspend fun probe(p: SyncChannelParams) {
-                val adapter = SyncChannels.buildAdapter(
-                    context, target, p, credentials, null, null
-                )
-                val caps = SyncChannels.probeCached(
-                    config, target, p, credentials, null, null, adapter,
-                    force = true
-                )
+                if (fresh) {
+                    usedFresh = true
+                    val prefix = "daytrace/plain-" + java.util.UUID.randomUUID().toString()
+                    params = when (target) {
+                        SyncChannel.ONEDRIVE -> params.copy(oneDrivePrefix = prefix)
+                        SyncChannel.S3 -> params.copy(s3Prefix = prefix)
+                        SyncChannel.WEBDAV -> params.copy(davPrefix = prefix)
+                        else -> throw SyncException.Capability("不支持的网盘")
+                    }
+                }
+                stage = if (fresh) "new-probe" else "probe"
+                val adapter = SyncChannels.buildAdapter(context, target, params, credentials, null, null)
+                val caps = SyncChannels.probeCached(config, target, params, credentials,
+                    null, null, adapter, force = true)
                 SyncChannels.requireWritable(caps)
-                // S3 探针自动纠正的区域/寻址回写配置，后续同步
-                // 直接用对的，不每轮翻转。
                 if (adapter is io.daytrace.app.sync.S3SyncAdapter) {
-                    params = params.copy(
-                        s3Region = adapter.effectiveRegion,
-                        s3PathStyle = adapter.effectivePathStyle
-                    )
+                    params = params.copy(s3Region = adapter.effectiveRegion,
+                        s3PathStyle = adapter.effectivePathStyle)
                 }
-            }
-            fun incomplete(e: Exception): Boolean {
-                val m = e.message.orEmpty()
-                return e is SyncException.Integrity || "404" in m ||
-                    "没读完整" in m || "无法解析" in m || "不完整" in m
-            }
-            var degraded = false
-            var meta: io.daytrace.app.sync.SpaceMeta? = null
-            if (!confirmMerge) {
-                // 空白加入：不读旧数据，直接新建明文空间上传本机日记。
-                params = freshParams(); degraded = true; probe(params)
-            } else {
-                probe(params)
-                val adapter = SyncChannels.buildAdapter(
-                    context, target, params, credentials, null, null
-                )
-                meta = try {
-                    SyncPlaintext.remoteMeta(adapter)
-                } catch (e: Exception) {
-                    if (!incomplete(e)) throw e
-                    // 合并读不完整：降级新明文空间，旧数据原样保留。
-                    params = freshParams(); degraded = true; probe(params); null
+                stage = "read-meta"
+                val meta = if (fresh) null else try {
+                    SyncPlaintext.remoteMeta(adapter)?.also { remote ->
+                        if (SyncPlaintext.isLegacyEncrypted(remote) &&
+                            !SyncPlaintext.canReadLegacy(context, adapter, remote)) throw IncompleteSpace()
+                    }
+                } catch (e: SyncException) {
+                    if (!io.daytrace.app.sync.SyncProblem.from(e).incompleteRemote) throw e
+                    throw IncompleteSpace(e)
                 }
-                if (meta != null && SyncPlaintext.isLegacyEncrypted(meta) &&
-                    !SyncPlaintext.canReadLegacy(context, adapter, meta)
-                ) {
-                    params = freshParams(); degraded = true; probe(params); meta = null
-                }
-            }
-            var spaceId: String = meta?.spaceId
-                ?: ("space-" + java.util.UUID.randomUUID().toString())
-            stage = "join"
-            if (degraded) store.rebindSyncFresh(spaceId)
-            else store.joinSync(spaceId, appearanceSync = false, confirmMerge)
-            saveChannelConfig(
-                target, spaceId, params,
-                formState.credentials(target, credentialSource(target, credentials)),
-                null
-            )
-            if (target == SyncChannel.ONEDRIVE) {
-                OneDriveAuthStaging.clearStagedTokens(context)
-            }
-            withContext(Dispatchers.Main) { formState.clearSecrets() }
-            config.lastSyncAt = 0L
-            stage = "first-sync"
-            var first: io.daytrace.app.sync.SyncReport? = null
-            var firstError: Exception? = null
-            // 空白加入首次同步失败自动重试同空间续传（已上传对象
-            // 幂等跳过），Graph 传播延迟/会话 404 不直接判死。
-            for (attempt in 0..2) {
-                try {
-                    first = SyncRunner.runOnce(context)
-                    firstError = null
-                    break
-                } catch (e: Exception) {
-                    firstError = e
-                    if (!degraded || attempt == 2 ||
-                        !(incomplete(e) || e is SyncException.Transient)
-                    ) break
-                    kotlinx.coroutines.delay(800L * (attempt + 1))
-                }
-            }
-            if (first == null && firstError != null) {
-                if (degraded || !incomplete(firstError)) throw firstError
-            }
-            if (!degraded && (first == null || !first.succeeded) &&
-                incomplete(SyncException.Permanent(config.lastError ?: ""))
-            ) {
-                // 元数据能读但正文残缺（首次同步 404）：降级新空间重传。
-                params = freshParams(); probe(params)
-                spaceId = "space-" + java.util.UUID.randomUUID().toString()
-                store.rebindSyncFresh(spaceId)
-                saveChannelConfig(
-                    target, spaceId, params,
-                    formState.credentials(
-                        target, credentialSource(target, credentials)
-                    ), null
-                )
+                val id = meta?.spaceId ?: ("space-" + java.util.UUID.randomUUID())
+                stage = "join"
+                if (fresh) store.rebindSyncFresh(id)
+                else store.joinSync(id, appearanceSync = false, confirmMergeExisting = true)
+                credentials = credentialSource(target, credentials)
+                saveChannelConfig(target, id, params, credentials, null)
+                previousSpace = id
+                if (target == SyncChannel.ONEDRIVE) OneDriveAuthStaging.clearStagedTokens(context)
+                withContext(Dispatchers.Main) { formState.clearSecrets() }
                 config.lastSyncAt = 0L
-                first = SyncRunner.runOnce(context)
-            }
-            val done = first
+            }, synchronize = { mergeFirst ->
+                stage = if (mergeFirst) "merge" else "new-upload"
+                SyncRunner.runOnce(context, mergeFirst)
+            })
             when {
-                done == null -> "尚未开始同步，请检查网盘设置。"
-                done.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
-                !done.succeeded -> "首次同步未完成：" + (config.lastError ?: "请检查网盘和网络后重试。")
-                else -> "首次同步完成。上传 ${done.pushed} 条，下载 ${done.pulled} 条。"
+                !done.succeeded -> "首次同步未完成，请检查网盘后重试。" +
+                    (done.problem?.let { "（" + it.diagnostic(stage) + "）" } ?: "")
+                done.conflicts > 0 || done.state == io.daytrace.app.sync.SyncState.CONFLICTED ->
+                    "有不同版本的日记需要你确认。"
+                else -> (if (confirmMerge && usedFresh) "旧数据未读全，已另建空间，旧文件保留。" else "") +
+                    "首次同步完成。上传 ${done.pushed} 条，下载 ${done.pulled} 条。"
             }
+          } catch (e: CancellationException) {
+            throw e
           } catch (e: Exception) {
-            android.util.Log.w(
-                "DayTraceSync",
-                "setup stage=" + stage + " channel=" + target +
-                    " error=" + e.javaClass.simpleName + ": " + e.message
-            )
             val tagged = "阶段:" + stage + " " + (e.message ?: "同步失败")
             throw when (e) {
                 is SyncException.Capability -> SyncException.Capability(tagged, e)
@@ -1035,11 +976,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 pendingSetup = null
                 pendingTree = null
             },
-            title = { Text(tr("合并本机已有日记？", "合併本機已有日記？", "Merge existing diaries?")) },
+            title = { Text(tr("如何开始同步？", "合併本機已有日記？", "Merge existing diaries?")) },
             text = {
                 Text(
                     tr(
-                        "本机已有日记将作为初始内容加入；空白设备直接加入。不删本机数据。",
+                        "合并会读取网盘日记。若旧数据残缺，会另建空间。选择新建则只上传本机日记，保留旧文件。",
                         "本機已有日記將作為初始內容加入；空白裝置直接加入。不刪本機資料。",
                         "Existing diaries join as initial content; empty devices join directly. Nothing local is deleted."
                     )
@@ -1057,7 +998,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     mergeConfirm = false
                     pendingSetup?.invoke(false)
                     pendingSetup = null
-                }) { Text(tr("仅空白加入", "僅空白加入", "Join only if empty")) }
+                }) { Text(tr("空白加入", "空白加入", "Start fresh")) }
             }
         )
     }
