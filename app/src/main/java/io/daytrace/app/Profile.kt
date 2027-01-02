@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -148,9 +149,28 @@ internal fun formatBytes(bytes: Long): String = when {
 
 private const val AVATAR_LIMIT = 20L * 1024 * 1024
 
+/** 头像压缩为同步用 JPEG Base64（最长边 512）。 */
+internal fun encodeAvatarForSync(bytes: ByteArray): String {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Not an image" }
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= 512 && bounds.outHeight / (sample * 2) >= 512) sample *= 2
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: throw IllegalArgumentException("Not an image")
+    val scale = minOf(1f, 512f / maxOf(bitmap.width, bitmap.height))
+    val scaled = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(
+        bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
+        (bitmap.height * scale).toInt().coerceAtLeast(1), true) else bitmap
+    val out = java.io.ByteArrayOutputStream()
+    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+    return android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+}
+
 /**
- * 个人页：头像与昵称只存本机（filesDir/profile 与 profile 偏好），不进备份与同步；
- * 设置入口收在此页。统计与邮票墙只读现有日记与邮票标记。
+ * 个人页：头像与昵称随网盘同步；设置入口收在此页。
+ * 统计与邮票墙只读现有日记与邮票标记。
  */
 @Composable
 internal fun Profile(
@@ -204,6 +224,23 @@ internal fun Profile(
     }
     val wall = remember(entries, markDays, year) { stampWallDays(entries, markDays, year) }
     var wallOpen by rememberSaveable { mutableStateOf(false) }
+    val storeRevision by store.revision.collectAsState()
+    LaunchedEffect(storeRevision) {
+        runCatching {
+            val synced = store.profilePayload()
+            if (synced.nickname.isEmpty() && synced.avatarBase64.isEmpty() &&
+                (nickname.isNotBlank() || avatarFile.exists())) {
+                // 旧版只存本机的头像昵称，首次打开个人页补进同步。
+                val encoded = if (avatarFile.exists()) withContext(Dispatchers.IO) {
+                    encodeAvatarForSync(avatarFile.readBytes())
+                } else ""
+                store.setProfile(io.daytrace.app.sync.ProfilePayload(nickname, encoded))
+            } else {
+                if (synced.nickname != nickname) nickname = synced.nickname
+                avatarVersion++
+            }
+        }
+    }
 
     fun saveAvatar(uri: Uri) {
         scope.launch {
@@ -227,6 +264,9 @@ internal fun Profile(
                     val tmp = File(avatarFile.parentFile, "avatar.tmp")
                     tmp.writeBytes(bytes)
                     check(tmp.renameTo(avatarFile)) { "Could not save avatar" }
+                    encodeAvatarForSync(bytes)
+                }.also { encoded ->
+                    store.setProfile(io.daytrace.app.sync.ProfilePayload(nickname, encoded))
                 }
                 avatarVersion++
             } catch (e: CancellationException) {
@@ -596,13 +636,17 @@ internal fun Profile(
                         if (avatarFile.exists()) TextButton(onClick = {
                             scope.launch {
                                 withContext(Dispatchers.IO) { avatarFile.delete() }
+                                runCatching {
+                                    store.setProfile(
+                                        io.daytrace.app.sync.ProfilePayload(nickname, ""))
+                                }
                                 avatarVersion++
                             }
                         }) { Text(tr("移除头像", "移除頭像", "Remove avatar")) }
                     }
                     Text(
-                        tr("头像与昵称只保存在本机。", "頭像與暱稱只保存在本機。",
-                            "Avatar and nickname stay on this device."),
+                        tr("头像与昵称会随网盘同步。", "頭像與暱稱會隨網盤同步。",
+                            "Avatar and nickname sync with your cloud."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
@@ -613,6 +657,12 @@ internal fun Profile(
                     nickname = draft.trim()
                     prefs.edit { putString("nickname", nickname) }
                     editing = false
+                    scope.launch {
+                        runCatching {
+                            val current = store.profilePayload()
+                            store.setProfile(current.copy(nickname = nickname))
+                        }
+                    }
                 }) { Text(tr("保存", "儲存", "Save")) }
             },
             dismissButton = {

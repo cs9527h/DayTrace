@@ -382,45 +382,38 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                         val stats = cacheStats
                         Setting(
                             tr("原图缓存","原圖快取","Original photo cache"),
-                            when {
-                                stats == null -> tr("正在统计…","正在統計…","Measuring…")
-                                stats.clearableOriginalCount > 0 -> tr(
-                                    "本地 ${formatBytes(stats.originalBytes)} · 可清 ${stats.clearableOriginalCount} 张已同步原图",
-                                    "本機 ${formatBytes(stats.originalBytes)} · 可清 ${stats.clearableOriginalCount} 張已同步原圖",
-                                    "${formatBytes(stats.originalBytes)} on this phone · ${stats.clearableOriginalCount} synced originals can be cleared"
-                                )
-                                stats.remoteOnlyCount > 0 -> tr(
-                                    "本地 ${formatBytes(stats.originalBytes)} · ${stats.remoteOnlyCount} 张原图只在网盘",
-                                    "本機 ${formatBytes(stats.originalBytes)} · ${stats.remoteOnlyCount} 張原圖只在網盤",
-                                    "${formatBytes(stats.originalBytes)} on this phone · ${stats.remoteOnlyCount} originals only in the cloud"
-                                )
-                                else -> tr(
-                                    "本地 ${formatBytes(stats.originalBytes)} · 还没同步的原图不会清",
-                                    "本機 ${formatBytes(stats.originalBytes)} · 還沒同步的原圖不會清",
-                                    "${formatBytes(stats.originalBytes)} on this phone · unsynced originals are kept"
-                                )
-                            },
-                            value = stats?.let { formatBytes(it.originalBytes) },
+                            value = stats?.let { formatBytes(it.originalBytes) }
+                                ?: tr("统计中…","統計中…","Measuring…"),
                             mark = PreferenceMark.Photo,
-                            enabled = !job.busy && stats != null &&
-                                stats.clearableOriginalCount > 0
-                        ) { clearConfirm = "original" }
+                            enabled = !job.busy
+                        ) {
+                            if (stats != null && stats.clearableOriginalCount > 0) {
+                                clearConfirm = "original"
+                            } else {
+                                job.result = tr("没有可清除的已同步原图",
+                                    "沒有可清除的已同步原圖",
+                                    "No synced originals to clear")
+                            }
+                        }
                         Setting(
                             tr("缩略图缓存","縮略圖快取","Thumbnail cache"),
-                            tr(
-                                "预览图，清除后点开图片会重新生成",
-                                "預覽圖，清除後點開圖片會重新產生",
-                                "Previews; regenerated when you open a photo"
-                            ),
-                            value = stats?.let { formatBytes(it.thumbBytes) },
+                            value = stats?.let { formatBytes(it.thumbBytes) }
+                                ?: tr("统计中…","統計中…","Measuring…"),
                             mark = PreferenceMark.Photo,
                             divider = false,
-                            enabled = !job.busy && stats != null && stats.thumbBytes > 0
-                        ) { clearConfirm = "thumb" }
+                            enabled = !job.busy
+                        ) {
+                            if (stats != null && stats.thumbBytes > 0) {
+                                clearConfirm = "thumb"
+                            } else {
+                                job.result = tr("没有可清除的缩略图",
+                                    "沒有可清除的縮略圖",
+                                    "No thumbnails to clear")
+                            }
+                        }
                     }
                     if (BuildConfig.SYNC_AVAILABLE) Group(tr("同步","同步","Sync")) {
                         Setting(tr("网盘同步","網盤同步","Cloud sync"),
-                            tr("登录网盘自动同步 · 默认关闭","登入網盤自動同步 · 預設關閉","Cloud sync · Off by default"),
                             mark = PreferenceMark.Sync, divider = false) { syncOpen = true }
                     }
                     Group(tr("关于","關於","About")) {

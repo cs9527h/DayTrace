@@ -433,17 +433,16 @@ internal object SyncScheduler {
             .enqueueUniqueWork(CONTINUATION, ExistingWorkPolicy.REPLACE, request)
     }
 
-    /** 保存日记后合并调度：延迟 30 秒，窗口内多次保存只跑一轮。 */
+    /** 数据变化后立刻同步；正在跑时排一轮在后面，不丢最新变化。 */
     fun enqueueAfterSave(context: Context) {
         val config = SyncExperimentConfig(context)
         if (!config.enabled || !config.autoSync) return
         val request = OneTimeWorkRequestBuilder<SyncWorker>()
-            .setInitialDelay(30, TimeUnit.SECONDS)
             .setConstraints(constraints(config))
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
             .build()
         WorkManager.getInstance(context)
-            .enqueueUniqueWork(AFTER_SAVE, ExistingWorkPolicy.KEEP, request)
+            .enqueueUniqueWork(AFTER_SAVE, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
     }
 
     /** 应用启动时检查：有待同步队列才调度一轮，未启用直接返回。 */

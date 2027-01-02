@@ -255,17 +255,23 @@ fun Editor(
                         }
                         WritingField(session, focus, bodyLabel, entry.photos.isEmpty(),
                             short, showPhotos, tray, expansion)
-                        if (!short && (entry.photos.isEmpty() || room == WritingRoom.Full)) {
-                            val details = listOf(entry.mood, entry.weather, entry.tags).filter { it.isNotBlank() }
-                            if (details.isNotEmpty()) {
-                                Text(
-                                    details.joinToString("  ·  "), color = colors.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable(role = Role.Button) { options = true }
-                                        .padding(horizontal = 24.dp, vertical = 12.dp)
-                                )
-                            }
+                        if (!short) {
+                            // 标签入口常驻可见，不用猜工具栏图标。
+                            val details = listOf(entry.mood, entry.weather)
+                                .filter { it.isNotBlank() }
+                            val tagText = entry.tagList().joinToString("  ") { "#$it" }
+                            Text(
+                                listOf(tagText.ifBlank {
+                                    tr("# 添加标签", "# 新增標籤", "# Add tags")
+                                }, details.joinToString("  ·  "))
+                                    .filter { it.isNotBlank() }.joinToString("   "),
+                                color = if (tagText.isBlank()) colors.primary
+                                    else colors.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable(role = Role.Button) { options = true }
+                                    .padding(horizontal = 24.dp, vertical = 10.dp)
+                            )
                         }
                         if (showPhotos) {
                             LazyRow(

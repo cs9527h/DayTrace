@@ -24,7 +24,10 @@ enum class EntityKind {
     STAMP,
 
     /** 外观设置，entityId 约定为固定值（如 "appearance"），一份逻辑单例。 */
-    APPEARANCE
+    APPEARANCE,
+
+    /** 个人资料（昵称+头像），entityId 固定 "profile"。 */
+    PROFILE
 }
 
 /** 同步载荷的公共父类型；具体种类必须与 [SyncChange.kind] 一致。 */
@@ -94,6 +97,18 @@ data class StampPayload(
  * 只同步用户显式设置过的键；缺失的键表示「未设置/用默认」，不是「删除」。
  * 值一律为字符串，由上层负责类型编解码，保持协议与 UI 解耦。
  */
+/** 个人资料载荷：昵称 + 头像 JPEG 的 Base64（已压缩，空表示无头像）。 */
+data class ProfilePayload(
+    val nickname: String = "",
+    val avatarBase64: String = ""
+) : SyncPayload {
+    override val kind: EntityKind get() = EntityKind.PROFILE
+    init {
+        require(nickname.length <= 64) { "昵称过长" }
+        require(avatarBase64.length <= 700_000) { "头像过大" }
+    }
+}
+
 data class AppearancePayload(
     val values: Map<String, String> = emptyMap()
 ) : SyncPayload {
@@ -533,6 +548,11 @@ object SyncCodec {
             "stamp.dateIso=${b64(payload.dateIso)}",
             "stamp.stampId=${b64(payload.stampId)}"
         )
+        is ProfilePayload -> listOf(
+            "payload=PROFILE",
+            "profile.nickname=${b64(payload.nickname)}",
+            "profile.avatar=${payload.avatarBase64}"
+        )
         is AppearancePayload -> buildList {
             add("payload=APPEARANCE")
             val sorted = payload.values.toSortedMap()
@@ -561,6 +581,10 @@ object SyncCodec {
             "STAMP" -> StampPayload(
                 dateIso = unb64(fields.required("stamp.dateIso")),
                 stampId = unb64(fields.required("stamp.stampId"))
+            )
+            "PROFILE" -> ProfilePayload(
+                nickname = unb64(fields.required("profile.nickname")),
+                avatarBase64 = fields.required("profile.avatar")
             )
             "APPEARANCE" -> {
                 val count = fields.required("appearance.count").toInt()

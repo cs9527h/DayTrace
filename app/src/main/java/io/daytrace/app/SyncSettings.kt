@@ -719,21 +719,17 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         revision++
                     }
                     if (joined) {
-                        SyncRow(
-                            tr("同步网盘", "同步網盤", "Cloud"),
-                            channelName(currentChannel),
-                            enabled = false
-                        ) {}
                         val last = config.lastSyncAt
                         SyncRow(
-                            tr("上次成功同步", "上次成功同步", "Last successful sync"),
-                            if (last == 0L) tr("尚无", "尚無", "Never")
-                            else DateFormat.getDateTimeInstance().format(Date(last)),
-                            enabled = false
-                        ) {}
-                        SyncRow(
-                            tr("还没同步的", "還沒同步的", "Waiting to sync"),
-                            (status?.pendingCount ?: 0).toString(),
+                            channelName(currentChannel),
+                            (if (last == 0L) tr("尚未同步", "尚未同步", "Not synced yet")
+                            else tr("上次同步 ", "上次同步 ", "Last synced ") +
+                                DateFormat.getDateTimeInstance().format(Date(last))) +
+                                if ((status?.pendingCount ?: 0) > 0)
+                                    tr(" · ${status?.pendingCount} 项待同步",
+                                        " · ${status?.pendingCount} 項待同步",
+                                        " · ${status?.pendingCount} waiting")
+                                else "",
                             enabled = false
                         ) {}
                         config.lastError?.let { error ->
@@ -861,7 +857,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     SyncGroup(tr("自动同步", "自動同步", "Automatic sync")) {
                         SyncRow(
                             tr("自动同步", "自動同步", "Automatic sync"),
-                            tr("保存后触发，并定期检查", "儲存後觸發，並定期檢查", "On save and periodically"),
+                            tr("数据变化立刻同步", "資料變化立刻同步", "Syncs as soon as data changes"),
                             checked = config.autoSync,
                             enabled = !busy
                         ) {
@@ -871,11 +867,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         }
                         ChannelChoiceRow(
                             name = tr("照片仅预览", "相片僅預覽", "Photo previews only"),
-                            subtitle = tr(
-                                "本地只存缩略图，原图在网盘，点开再下载；日记文字本地保留",
-                                "本機只存縮略圖，原圖在網盤，點開再下載；日記文字本機保留",
-                                "Thumbnails on this phone, originals in the cloud until you open them; diary text stays local"
-                            ),
+                            subtitle = tr("原图留在网盘", "原圖留在網盤", "Originals stay in the cloud"),
                             selected = config.previewOnlyPhotos,
                             enabled = !busy
                         ) {
@@ -884,11 +876,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                         }
                         ChannelChoiceRow(
                             name = tr("自动下载原图", "自動下載原圖", "Download originals automatically"),
-                            subtitle = tr(
-                                "同步时把原图也下载到本地，占更多空间",
-                                "同步時把原圖也下載到本機，佔更多空間",
-                                "Originals download during sync and use more space"
-                            ),
+                            subtitle = null,
                             selected = !config.previewOnlyPhotos,
                             enabled = !busy
                         ) {

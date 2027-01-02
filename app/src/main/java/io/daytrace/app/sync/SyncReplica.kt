@@ -932,6 +932,7 @@ class SyncReplica private constructor(
     companion object {
         /** 外观实体的固定 entityId。 */
         const val APPEARANCE_ENTITY_ID: String = "appearance"
+        const val PROFILE_ENTITY_ID: String = "profile"
 
         /** 墓碑默认最短保留期：90 天。 */
         const val DEFAULT_TOMBSTONE_RETENTION_MILLIS: Long = 90L * 24 * 60 * 60 * 1000

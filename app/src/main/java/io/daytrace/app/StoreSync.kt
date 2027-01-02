@@ -6,6 +6,7 @@ import androidx.core.content.edit
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import io.daytrace.app.sync.AppearancePayload
+import io.daytrace.app.sync.ProfilePayload
 import io.daytrace.app.sync.DraftBase
 import io.daytrace.app.sync.DraftBaseState
 import io.daytrace.app.sync.DraftSaveDecision
@@ -106,8 +107,24 @@ internal fun SQLiteDatabase.appearanceValuesDb(): Map<String, String> =
         buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
     }
 
+internal fun SQLiteDatabase.profilePayloadDb(): ProfilePayload {
+    val values = appearanceValuesDb()
+    return ProfilePayload(values["profile_nickname"] ?: "", values["profile_avatar"] ?: "")
+}
+
+internal fun SQLiteDatabase.replaceProfileDb(payload: ProfilePayload) {
+    delete("appearance_kv", "key IN ('profile_nickname','profile_avatar')", null)
+    if (payload.nickname.isNotEmpty()) insertWithOnConflict("appearance_kv", null,
+        ContentValues().apply { put("key", "profile_nickname"); put("value", payload.nickname) },
+        SQLiteDatabase.CONFLICT_REPLACE)
+    if (payload.avatarBase64.isNotEmpty()) insertWithOnConflict("appearance_kv", null,
+        ContentValues().apply { put("key", "profile_avatar"); put("value", payload.avatarBase64) },
+        SQLiteDatabase.CONFLICT_REPLACE)
+}
+
 internal fun SQLiteDatabase.replaceAppearanceValuesDb(values: Map<String, String>) {
-    delete("appearance_kv", null, null)
+    // 只换外观键，个人资料键保留。
+    delete("appearance_kv", "key NOT IN ('profile_nickname','profile_avatar')", null)
     Appearance.explicitValues(values).forEach { (key, value) ->
         insertWithOnConflict("appearance_kv", null, ContentValues().apply {
             put("key", key); put("value", value)
@@ -253,6 +270,7 @@ internal fun SQLiteDatabase.loadReplicaState(): ReplicaState? {
                     StampPayload(entityId, stampId)
                 }
                 EntityKind.APPEARANCE -> appearancePayload(appearanceValues)
+                EntityKind.PROFILE -> profilePayloadDb()
             }
             entities[entityId] = VersionedRecord(
                 entityId, kind, SyncCodec.decodeVector(c.getString(2)), payload,
@@ -619,6 +637,14 @@ internal class SyncTx(private val store: Store, private val db: SQLiteDatabase) 
                 recordLocalChange(replica, day, EntityKind.STAMP, stampPayload(date, stampId))
             }
         }
+        val profile = db.profilePayloadDb()
+        if (replica.record(SyncReplica.PROFILE_ENTITY_ID) == null &&
+            (profile.nickname.isNotEmpty() || profile.avatarBase64.isNotEmpty())
+        ) {
+            recordLocalChange(
+                replica, SyncReplica.PROFILE_ENTITY_ID, EntityKind.PROFILE, profile
+            )
+        }
         if (db.syncMeta("appearance_sync") == "1" &&
             replica.record(SyncReplica.APPEARANCE_ENTITY_ID) == null &&
             db.appearanceValuesDb().isNotEmpty()
@@ -660,6 +686,18 @@ internal class SyncTx(private val store: Store, private val db: SQLiteDatabase) 
                 recordLocalChange(replica, day, EntityKind.STAMP, stampPayload(date, stampId))
             }
         }
+    }
+
+    /** 记录个人资料（昵称+头像），加入同步后恒同步。 */
+    fun profile() {
+        val replica = replica ?: return
+        val payload = db.profilePayloadDb()
+        if (replica.record(SyncReplica.PROFILE_ENTITY_ID) == null &&
+            payload.nickname.isEmpty() && payload.avatarBase64.isEmpty()
+        ) return
+        recordLocalChange(
+            replica, SyncReplica.PROFILE_ENTITY_ID, EntityKind.PROFILE, payload
+        )
     }
 
     /** 记录外观（仅外观同步开启时；关闭时外观只存本地）。 */
@@ -938,6 +976,37 @@ internal fun SQLiteDatabase.materializeBusiness(
                     }
                 }
             }
+            EntityKind.PROFILE -> {
+                if (record.entityId != SyncReplica.PROFILE_ENTITY_ID)
+                    throw SyncException.Integrity("未知个人资料实体")
+                val payload = if (record.isTombstone) ProfilePayload()
+                    else record.payload as ProfilePayload
+                if (profilePayloadDb() != payload) {
+                    replaceProfileDb(payload)
+                    // 镜像到界面读取的 prefs 与头像文件。
+                    store.context.getSharedPreferences("profile", Context.MODE_PRIVATE)
+                        .edit { putString("nickname", payload.nickname) }
+                    val avatarFile = java.io.File(store.context.filesDir, "profile/avatar.img")
+                    if (payload.avatarBase64.isEmpty()) {
+                        avatarFile.delete()
+                    } else {
+                        val bytes = runCatching {
+                            android.util.Base64.decode(payload.avatarBase64, android.util.Base64.DEFAULT)
+                        }.getOrNull()
+                        val bounds = android.graphics.BitmapFactory.Options()
+                            .apply { inJustDecodeBounds = true }
+                        if (bytes != null) android.graphics.BitmapFactory
+                            .decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bytes == null || bounds.outWidth <= 0) {
+                            throw SyncException.Integrity("远端头像损坏，拒绝应用")
+                        }
+                        avatarFile.parentFile?.mkdirs()
+                        val tmp = java.io.File(avatarFile.parentFile, "avatar.tmp")
+                        tmp.writeBytes(bytes)
+                        check(tmp.renameTo(avatarFile)) { "无法保存同步头像" }
+                    }
+                }
+            }
             EntityKind.APPEARANCE -> {
                 if (record.entityId != SyncReplica.APPEARANCE_ENTITY_ID)
                     throw SyncException.Integrity("未知外观实体")
@@ -1032,6 +1101,11 @@ internal suspend fun Store.joinSync(
                     recordLocalChange(replica, day, EntityKind.STAMP, stampPayload(date, stampId))
                 }
             }
+            profilePayloadDb().takeIf {
+                it.nickname.isNotEmpty() || it.avatarBase64.isNotEmpty()
+            }?.let {
+                recordLocalChange(replica, SyncReplica.PROFILE_ENTITY_ID, EntityKind.PROFILE, it)
+            }
             if (appearanceSync && appearanceValuesDb().isNotEmpty()) {
                 recordLocalChange(
                     replica, SyncReplica.APPEARANCE_ENTITY_ID, EntityKind.APPEARANCE,
@@ -1067,6 +1141,11 @@ internal suspend fun Store.rebindSyncFresh(spaceId: String) = database {
             stampDateOrNull(day)?.let { date ->
                 recordLocalChange(replica, day, EntityKind.STAMP, stampPayload(date, stampId))
             }
+        }
+        profilePayloadDb().takeIf {
+            it.nickname.isNotEmpty() || it.avatarBase64.isNotEmpty()
+        }?.let {
+            recordLocalChange(replica, SyncReplica.PROFILE_ENTITY_ID, EntityKind.PROFILE, it)
         }
         putSyncMeta("appearance_sync", "0")
         putSyncMeta("sync_enabled", "1")
@@ -1383,6 +1462,7 @@ internal suspend fun Store.setStamp(day: LocalDate, stampId: String?) = database
     }
     if (newState != null) lastSyncState = newState
     stampsFlow.value = stampMarksDb()
+    SyncScheduler.enqueueAfterSave(context)
 }
 
 /** 当前外观（事务存储为事实源，缺失键用默认）。 */
@@ -1403,4 +1483,23 @@ internal suspend fun Store.setAppearance(appearance: Appearance) {
         if (newState != null) lastSyncState = newState
     }
     mirrorAppearancePrefs()
+}
+
+/** 当前个人资料（昵称+头像 Base64）。 */
+internal suspend fun Store.profilePayload(): ProfilePayload = database { profilePayloadDb() }
+
+/** 保存个人资料：事务表 + 同步变更同事务，保存后立刻触发同步。 */
+internal suspend fun Store.setProfile(payload: ProfilePayload) {
+    database {
+        var newState: ReplicaState? = null
+        transaction {
+            val sync = SyncTx(this@setProfile, this)
+            replaceProfileDb(payload)
+            sync.profile()
+            newState = sync.finish()
+        }
+        if (newState != null) lastSyncState = newState
+        revision.value += 1
+    }
+    SyncScheduler.enqueueAfterSave(context)
 }

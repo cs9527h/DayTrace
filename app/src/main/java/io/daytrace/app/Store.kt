@@ -386,6 +386,7 @@ class Store internal constructor(context: Context) {
         }
         if (newState != null) lastSyncState = newState
         revision.value += 1
+        SyncScheduler.enqueueAfterSave(context)
     }
 
     internal suspend fun replaceTag(old: String, replacement: String, expected: Int): Int = database {
@@ -419,7 +420,10 @@ class Store internal constructor(context: Context) {
             updates.size
         }
         if (newState != null) lastSyncState = newState
-        if (changed != 0) revision.value += 1
+        if (changed != 0) {
+            revision.value += 1
+            SyncScheduler.enqueueAfterSave(context)
+        }
         changed
     }
 
@@ -437,6 +441,7 @@ class Store internal constructor(context: Context) {
         }
         if (newState != null) lastSyncState = newState
         revision.value += 1
+        SyncScheduler.enqueueAfterSave(context)
     }
 
     // 永久删除产生墓碑变更，阻止旧副本/旧备份让记录复活。
@@ -469,6 +474,7 @@ class Store internal constructor(context: Context) {
         if (newState != null) lastSyncState = newState
         candidates.forEach { file(it).delete(); thumb(it).delete() }
         revision.value += 1
+        SyncScheduler.enqueueAfterSave(context)
     }
 
     suspend fun importPhoto(uri: Uri, compact: Boolean): String = withContext(Dispatchers.IO) {
