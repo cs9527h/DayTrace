@@ -88,9 +88,7 @@ internal fun rememberReducedMotion(): Boolean {
 internal fun Modifier.pageMotion(place: Place): Modifier {
     val history = remember { History(place) }
     val reduced = rememberReducedMotion()
-    val spec = remember(place, reduced) {
-        if (reduced) Arrival.Still else arrival(history.last, place)
-    }
+    val spec = Arrival.Still // Clean cut: page travel ghosted old text over new pages.
     SideEffect { history.last = place }
     val progress = remember(place) { Animatable(if (spec == Arrival.Still) 1f else 0f) }
     LaunchedEffect(progress, spec) {

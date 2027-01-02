@@ -315,7 +315,7 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         }
     }
     val scroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
-    Surface(Modifier.fillMaxSize().then(if (tagsOpen) Modifier.clearAndSetSemantics { } else Modifier),
+    if (!tagsOpen && !syncOpen) Surface(Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)).widthIn(max = 640.dp).fillMaxSize()) {
@@ -424,22 +424,10 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         }
     }
     val reducedMotion = rememberReducedMotion()
-    AnimatedVisibility(
-        visible = tagsOpen,
-        enter = if (reducedMotion) EnterTransition.None
-            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 },
-        exit = if (reducedMotion) ExitTransition.None
-            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 }
-    ) {
+    if (tagsOpen) {
         TagManagement(store, job, { tagsOpen = false }, fail, active = tagsOpen)
     }
-    AnimatedVisibility(
-        visible = BuildConfig.SYNC_AVAILABLE && syncOpen,
-        enter = if (reducedMotion) EnterTransition.None
-            else slideInHorizontally(tween(Motion.Page, easing = Motion.Ease)) { it / 7 },
-        exit = if (reducedMotion) ExitTransition.None
-            else slideOutHorizontally(tween(Motion.State, easing = Motion.Ease)) { it / 7 }
-    ) {
+    if (BuildConfig.SYNC_AVAILABLE && syncOpen) {
         SyncSettings(store, { syncOpen = false }, fail)
     }
     if(dialog) ConfigureLock(guard,{dialog=false;revision++;privacy()},fail)

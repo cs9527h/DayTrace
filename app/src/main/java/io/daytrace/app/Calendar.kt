@@ -5,6 +5,7 @@ import android.content.Context
 import android.widget.NumberPicker
 import android.view.ContextThemeWrapper
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -13,7 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -25,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -54,50 +56,64 @@ internal fun monthName(month: YearMonth): String {
     }
 }
 
-/** The title and its hit area are measured inside the toolbar, never over the list. */
+/** One title moves with the finger, from the first list row into the toolbar.
+ * The scroll offset is read only during measurement/placement. In particular no
+ * second month, clickable target, animation clock or lazy layout has to survive
+ * switching tabs. The label never intersects the actual measured toolbar actions.
+ */
 @Composable
-internal fun MonthMasthead(month: YearMonth, state: LazyListState, timeline: Boolean, pick: () -> Unit) {
-    val travel = with(LocalDensity.current) { 56.dp.toPx() }
-    fun collapse(): Float {
-        // The timeline also has a leading gap and a date heading.
-        val first = if (timeline) 2 else 0
-        val progress = when {
-            state.firstVisibleItemIndex < first -> 0f
-            state.firstVisibleItemIndex > first -> 1f
-            else -> (state.firstVisibleItemScrollOffset / travel).coerceIn(0f, 1f)
-        }
-        return progress * progress * (3f - 2f * progress)
-    }
-    Layout(
-        modifier = Modifier.layout { measurable, constraints ->
-            // Move the 48dp touch target with the title, centred on its action row.
-            val child = measurable.measure(constraints)
-            val inset = (6.dp.toPx() * (1f - collapse())).roundToInt()
-            layout(child.width, child.height + inset * 2) { child.placeRelative(0, inset) }
-        }.clip(JournalStyle.field).clickable(onClick = pick),
-        content = {
-            Text(monthName(month), style = MaterialTheme.typography.headlineSmall,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Ink(Glyph.Arrow, modifier = Modifier.size(16.dp))
-        }
-    ) { parts, constraints ->
-        val free = constraints.copy(minWidth = 0, minHeight = 0)
-        val arrow = parts[1].measure(free)
-        val inset = 6.dp.roundToPx()
-        val room = (free.maxWidth - 3 * inset - arrow.width).coerceAtLeast(1)
-        val title = parts[0].measure(free.copy(maxWidth = (room * 1.5f).roundToInt()))
-        val t = collapse()
-        val fit = room.toFloat() / title.width.coerceAtLeast(1)
-        val scale = minOf(1f, fit) * (1f - .24f * t)
-        val width = (title.width * scale).roundToInt()
-        val baseline = maxOf(48.dp.roundToPx(), (title.height * scale).roundToInt())
-        layout(minOf(free.maxWidth, width + 3 * inset + arrow.width), baseline) {
-            title.placeRelativeWithLayer(inset, (baseline - title.height) / 2) {
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(0f, .5f)
+internal fun MonthMasthead(
+    month: YearMonth, state: LazyListState, toolbarSpace: State<Int>, insets: WindowInsets, pick: () -> Unit
+) {
+    val density = LocalDensity.current
+    val travel = with(density) { JournalStyle.monthRow.toPx() }
+    fun collapse() = if (state.firstVisibleItemIndex > 0) 1f
+        else (state.firstVisibleItemScrollOffset / travel).coerceIn(0f, 1f)
+    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+        contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.widthIn(max = 740.dp).fillMaxWidth().height((94f - 48f * collapse()).dp).padding(horizontal = 13.dp)) {
+            Layout(
+                modifier = Modifier.offset {
+                    IntOffset(0, (46.dp.toPx() - 43.dp.toPx() * collapse()).roundToInt())
+                }.background(MaterialTheme.colorScheme.surface).clip(JournalStyle.field).clickable(onClick = pick),
+                content = {
+                    DayStamp(Modifier.size(32.dp))
+                    Text(monthName(month), style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Ink(Glyph.Arrow, modifier = Modifier.size(16.dp))
+                }
+            ) { parts, constraints ->
+                val free = constraints.copy(minWidth = 0, minHeight = 0)
+                val logo = parts[0].measure(free)
+                val arrow = parts[2].measure(free)
+                val indent = logo.width + 9.dp.roundToPx()
+                val ends = 14.dp.roundToPx() + arrow.width
+                val title = parts[1].measure(free.copy(maxWidth = (free.maxWidth - indent - ends).coerceAtLeast(1)))
+                val compactRoom = (toolbarSpace.value - ends - 4.dp.roundToPx()).coerceAtLeast(1)
+                // Cap at 21sp so a short title stays readable once compact,
+                // but never force a floor: a long title must still shrink to
+                // fit the measured room or it would run under "Today".
+                val scaleTo = minOf(21f / 28f, compactRoom.toFloat() / title.width.coerceAtLeast(1))
+                val t = collapse()
+                val scale = 1f - (1f - scaleTo) * t
+                val x = 4.dp.roundToPx() + (indent * (1f - t)).roundToInt()
+                val w = (title.width * scale).roundToInt()
+                val h = maxOf(48.dp.roundToPx(), (title.height * scale).roundToInt())
+                layout(x + w + ends - 4.dp.roundToPx(), h) {
+                    logo.placeRelativeWithLayer(4.dp.roundToPx(), (h - logo.height)/2) {
+                        scaleX = 1f - t
+                        scaleY = scaleX
+                        transformOrigin = TransformOrigin(0f, .5f)
+                        alpha = (1f - 1.45f * t).coerceAtLeast(0f)
+                    }
+                    title.placeRelativeWithLayer(x, (h - title.height)/2) {
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0f, .5f)
+                    }
+                    arrow.placeRelative(x + w + 6.dp.roundToPx(), (h - arrow.height)/2)
+                }
             }
-            arrow.placeRelative(width + 2 * inset, (baseline - arrow.height) / 2)
         }
     }
 }
@@ -126,6 +142,9 @@ internal fun MonthHeading(month: YearMonth, currentYear: Int) {
                 month.month.getDisplayName(TextStyle.FULL, uiLocale()) +
                     if (month.year == currentYear) "" else " ${month.year}"),
             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(4.dp))
+        Box(Modifier.width(30.dp).height(3.5.dp)
+            .background(JournalStyle.today, CircleShape))
     }
 }
 
@@ -149,40 +168,57 @@ internal fun DateNumber(day: LocalDate, today: LocalDate, filled: Boolean = true
                 active -> JournalStyle.onToday
                 chosen -> ink.onPrimaryContainer
                 filled -> ink.onSurface
-                else -> ink.onSurfaceVariant
+                else -> ink.onSurfaceVariant.copy(alpha = .72f)
             })
     }
 }
 
-/** Row zero is the first week of this month. Later months have one extra heading. */
-internal class CalendarMonths(val start: YearMonth) {
-    private val count = 100 * 12
-    val end: YearMonth = start.plusMonths(count - 1L)
-    private val offsets = IntArray(count + 1).apply {
-        for (i in 0 until count) {
-            val month = start.plusMonths(i.toLong())
-            val weeks = (month.atDay(1).dayOfWeek.value % 7 + month.lengthOfMonth() + 6) / 7
-            this[i + 1] = this[i] + weeks + (if (i == 0) 0 else 1)
-        }
+// Continuous calendar: months scroll vertically in the journal list, one
+// heading item plus one item per week, so the sticky title can follow the
+// week actually on screen. Item 0 is the masthead spacer and item 1 the
+// sticky weekday row in Journal; month items start at 2.
+// The calendar stops at the current month: it scrolls forward into future
+// months but never back into past ones. Older entries stay reachable from
+// the timeline and search.
+internal val calendarStartMonth: YearMonth = YearMonth.now()
+private const val calendarMonthCount = 100 * 12
+
+private fun monthWeeks(month: YearMonth): Int =
+    (month.atDay(1).dayOfWeek.value % 7 + month.lengthOfMonth() + 6) / 7
+
+private val calendarMonthOffsets: IntArray by lazy {
+    val offsets = IntArray(calendarMonthCount + 1)
+    for (i in 0 until calendarMonthCount)
+        offsets[i + 1] = offsets[i] + 1 + monthWeeks(calendarStartMonth.plusMonths(i.toLong()))
+    offsets
+}
+
+internal fun calendarScrollIndex(month: YearMonth): Int {
+    val index = ((month.year - calendarStartMonth.year) * 12 +
+        month.monthValue - calendarStartMonth.monthValue).coerceIn(0, calendarMonthCount - 1)
+    return 2 + calendarMonthOffsets[index]
+}
+
+internal fun calendarMonthAtItem(itemIndex: Int): YearMonth {
+    val at = (itemIndex - 2).coerceIn(0, calendarMonthOffsets[calendarMonthCount] - 1)
+    var low = 0
+    var high = calendarMonthCount - 1
+    while (low < high) {
+        val mid = (low + high + 1) / 2
+        if (calendarMonthOffsets[mid] <= at) low = mid else high = mid - 1
     }
-    val size get() = offsets.last()
-    fun index(month: YearMonth): Int {
-        val i = (month.year - start.year) * 12 + month.monthValue - start.monthValue
-        return offsets[i.coerceIn(0, count - 1)]
-    }
-    fun monthAt(row: Int): YearMonth {
-        val match = offsets.binarySearch(row.coerceIn(0, size - 1))
-        return start.plusMonths((if (match >= 0) match else -match - 2).toLong())
-    }
-    fun weekAt(row: Int, month: YearMonth = monthAt(row)): Int =
-        row - index(month) - (if (month == start) 0 else 1)
+    return calendarStartMonth.plusMonths(low.toLong())
 }
 
 @Composable
 internal fun WeekdayRow() {
     val locale = uiLocale()
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 9.dp)) {
+    // Sticky weekday bar with a soft fade beneath it: scrolling months
+    // dissolve under the bar instead of being hard-clipped by it.
+    Column(Modifier.fillMaxWidth().background(colors.surface)) {
+    Row(Modifier.fillMaxWidth()
+        .padding(start = 13.dp, end = 13.dp, top = 7.dp, bottom = 2.dp)) {
         repeat(7) { n ->
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 val name = DayOfWeek.of(if (n == 0) 7 else n).getDisplayName(TextStyle.SHORT, locale)
@@ -190,26 +226,41 @@ internal fun WeekdayRow() {
                     else "周" + "日一二三四五六"[n]
                 Text(tr(title, title, name),
                     maxLines = 1, style = MaterialTheme.typography.labelMedium,
-                    color = if (n == 0 || n == 6) MaterialTheme.colorScheme.tertiary
+                    color = if (n == 0 || n == 6) JournalStyle.today
                         else colors.onSurfaceVariant.copy(alpha = .82f),
                     fontWeight = FontWeight.SemiBold)
             }
         }
     }
+    Spacer(Modifier.height(6.dp))
+    HorizontalDivider(Modifier.padding(horizontal = 13.dp), thickness = JournalStyle.rule,
+        color = colors.outlineVariant.copy(alpha = .5f))
+    Spacer(Modifier.height(8.dp))
+    }
 }
 
 internal fun LazyListScope.calendarMonths(
-    months: CalendarMonths,
     today: LocalDate, days: Map<LocalDate, List<Entry>>,
     store: Store, face: Dp, marked: LocalDate?, open: (LocalDate) -> Unit,
     quick: (LocalDate) -> Unit
 ) {
-    items(months.size, key = { "cal-${months.start}-$it" },
-        contentType = { if (months.weekAt(it) < 0) "month" else "week" }) { at ->
-        val month = months.monthAt(at)
-        val week = months.weekAt(at, month)
-        if (week < 0) MonthHeading(month, today.year)
-        else CalendarWeek(month, week, today, days, store, face, marked, open, quick)
+    items(calendarMonthOffsets[calendarMonthCount],
+        key = { "cal-$it" },
+        contentType = { at ->
+            val month = calendarMonthAtItem(at + 2)
+            if (at == calendarMonthOffsets[(month.year - calendarStartMonth.year) * 12 +
+                    month.monthValue - calendarStartMonth.monthValue]) "month" else "week"
+        }) { at ->
+        val month = calendarMonthAtItem(at + 2)
+        val monthIndex = (month.year - calendarStartMonth.year) * 12 +
+            month.monthValue - calendarStartMonth.monthValue
+        val within = at - calendarMonthOffsets[monthIndex]
+        if (within == 0) {
+            // Masthead already shows the first month; don't repeat it.
+            if (monthIndex == 0) Spacer(Modifier.height(6.dp)) else MonthHeading(month, today.year)
+        } else {
+            CalendarWeek(month, within - 1, today, days, store, face, marked, open, quick)
+        }
     }
 }
 
@@ -325,8 +376,7 @@ internal fun WeekStrip(day: LocalDate, today: LocalDate, choose: (LocalDate) -> 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMonth) -> Unit,
-    calendar: CalendarMonths? = null) {
+internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMonth) -> Unit) {
     // Keyed by the month being opened: unkeyed saveable state survives
     // dismissal, so reopening from another month restored the last pick
     // instead of the month on screen. Rotation within one opening still
@@ -349,15 +399,10 @@ internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMo
             AndroidView(factory = { context ->
                 NumberPicker(ContextThemeWrapper(context, wheelStyle)).apply {
                     contentDescription = yearLabel
-                    minValue = calendar?.start?.year ?: 1
-                    maxValue = calendar?.end?.year ?: 9999
+                    minValue = 1
+                    maxValue = 9999
                     wrapSelectorWheel = false
-                    setOnValueChangedListener { _, _, next ->
-                        year = next
-                        if (calendar != null) month = month.coerceIn(
-                            if (next == calendar.start.year) calendar.start.monthValue else 1,
-                            if (next == calendar.end.year) calendar.end.monthValue else 12)
-                    }
+                    setOnValueChangedListener { _, _, next -> year = next }
                 }
             }, update = { if (it.value != year) it.value = year },
                 modifier = Modifier.width(136.dp).height(174.dp))
@@ -368,13 +413,7 @@ internal fun MonthSheet(initial: YearMonth, dismiss: () -> Unit, select: (YearMo
                     maxValue = 12
                     setOnValueChangedListener { _, _, next -> month = next }
                 }
-            }, update = {
-                val min = calendar?.start?.takeIf { m -> m.year == year }?.monthValue ?: 1
-                val max = calendar?.end?.takeIf { m -> m.year == year }?.monthValue ?: 12
-                if (it.minValue != min) it.minValue = min
-                if (it.maxValue != max) it.maxValue = max
-                if (it.value != month) it.value = month
-            },
+            }, update = { if (it.value != month) it.value = month },
                 modifier = Modifier.width(100.dp).height(174.dp))
         }
     }
