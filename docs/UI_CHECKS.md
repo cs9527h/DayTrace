@@ -1,6 +1,6 @@
 # 页面核验记录
 
-## 0.2.3 · sync/v1
+## 0.2.4 · sync/v1
 
 用合成日记和图片运行 `ScreenTest`。检查 `calendar`、`month-1`、`month-2` 与 `tall-title` 窗口，标题和点击区同步收缩，星期栏与首周不相交。日历下限、跨年和闰月由 `CalendarMonthsTest` 覆盖。
 
