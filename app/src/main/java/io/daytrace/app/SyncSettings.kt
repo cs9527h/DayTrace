@@ -349,41 +349,58 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             val credentials = formState.credentials(
                 target, credentialSource(target, emptyMap())
             )
-            var adapter = SyncChannels.buildAdapter(
-                context, target, params, credentials, null, null
-            )
-            var caps = SyncChannels.probeCached(
-                config, target, params, credentials, null, null, adapter,
-                force = true
-            )
-            SyncChannels.requireWritable(caps)
-            // 真不存在返回 null 据此新建；响应不完整（如 listing
-            // 缺失的 404）必须失败，不能当空网盘新建覆盖。
-            var meta = SyncPlaintext.remoteMeta(adapter)
-            // 旧数据读不了/找不到：不卡用户、不覆盖旧数据，改到新的
-            // 明文目录新建空间，把本机日记明文上传合并。
-            if (meta != null && SyncPlaintext.isLegacyEncrypted(meta) &&
-                !SyncPlaintext.canReadLegacy(context, adapter, meta)
-            ) {
-                params = when (target) {
-                    SyncChannel.ONEDRIVE -> params.copy(oneDrivePrefix = "daytrace/plain")
-                    SyncChannel.S3 -> params.copy(s3Prefix = "daytrace/plain")
-                    SyncChannel.WEBDAV -> params.copy(davPrefix = "daytrace/plain")
+            fun freshParams(): SyncChannelParams {
+                val prefix = "daytrace/plain-" +
+                    java.util.UUID.randomUUID().toString().take(8)
+                return when (target) {
+                    SyncChannel.ONEDRIVE -> params.copy(oneDrivePrefix = prefix)
+                    SyncChannel.S3 -> params.copy(s3Prefix = prefix)
+                    SyncChannel.WEBDAV -> params.copy(davPrefix = prefix)
                     else -> params
                 }
-                adapter = SyncChannels.buildAdapter(
-                    context, target, params, credentials, null, null
+            }
+            suspend fun probe(p: SyncChannelParams) {
+                val adapter = SyncChannels.buildAdapter(
+                    context, target, p, credentials, null, null
                 )
-                caps = SyncChannels.probeCached(
-                    config, target, params, credentials, null, null, adapter,
+                val caps = SyncChannels.probeCached(
+                    config, target, p, credentials, null, null, adapter,
                     force = true
                 )
                 SyncChannels.requireWritable(caps)
-                meta = SyncPlaintext.remoteMeta(adapter)
             }
-            val spaceId: String = meta?.spaceId
+            fun incomplete(e: Exception): Boolean {
+                val m = e.message.orEmpty()
+                return e is SyncException.Integrity || "404" in m ||
+                    "没读完整" in m || "无法解析" in m || "不完整" in m
+            }
+            var degraded = false
+            var meta: io.daytrace.app.sync.SpaceMeta? = null
+            if (!confirmMerge) {
+                // 空白加入：不读旧数据，直接新建明文空间上传本机日记。
+                params = freshParams(); degraded = true; probe(params)
+            } else {
+                probe(params)
+                val adapter = SyncChannels.buildAdapter(
+                    context, target, params, credentials, null, null
+                )
+                meta = try {
+                    SyncPlaintext.remoteMeta(adapter)
+                } catch (e: Exception) {
+                    if (!incomplete(e)) throw e
+                    // 合并读不完整：降级新明文空间，旧数据原样保留。
+                    params = freshParams(); degraded = true; probe(params); null
+                }
+                if (meta != null && SyncPlaintext.isLegacyEncrypted(meta) &&
+                    !SyncPlaintext.canReadLegacy(context, adapter, meta)
+                ) {
+                    params = freshParams(); degraded = true; probe(params); meta = null
+                }
+            }
+            var spaceId: String = meta?.spaceId
                 ?: ("space-" + java.util.UUID.randomUUID().toString())
-            store.joinSync(spaceId, appearanceSync = false, confirmMerge)
+            if (degraded) store.rebindSyncFresh(spaceId)
+            else store.joinSync(spaceId, appearanceSync = false, confirmMerge)
             saveChannelConfig(
                 target, spaceId, params,
                 formState.credentials(target, credentialSource(target, credentials)),
@@ -394,7 +411,27 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             }
             withContext(Dispatchers.Main) { formState.clearSecrets() }
             config.lastSyncAt = 0L
-            val first = SyncRunner.runOnce(context)
+            var first = try {
+                SyncRunner.runOnce(context)
+            } catch (e: Exception) {
+                if (degraded || !incomplete(e)) throw e else null
+            }
+            if (!degraded && (first == null || !first.succeeded) &&
+                incomplete(SyncException.Permanent(config.lastError ?: ""))
+            ) {
+                // 元数据能读但正文残缺（首次同步 404）：降级新空间重传。
+                params = freshParams(); probe(params)
+                spaceId = "space-" + java.util.UUID.randomUUID().toString()
+                store.rebindSyncFresh(spaceId)
+                saveChannelConfig(
+                    target, spaceId, params,
+                    formState.credentials(
+                        target, credentialSource(target, credentials)
+                    ), null
+                )
+                config.lastSyncAt = 0L
+                first = SyncRunner.runOnce(context)
+            }
             when {
                 first == null -> "尚未开始同步，请检查网盘设置。"
                 first.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"

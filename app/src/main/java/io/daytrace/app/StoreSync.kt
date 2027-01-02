@@ -1046,6 +1046,36 @@ internal suspend fun Store.joinSync(
     classification!!
 }
 
+/**
+ * 降级到全新明文空间：旧远端残缺/读不完整时，本机日记原样保留，
+ * 同步状态重置为新空间基线并逐条入队上传；旧空间远端不动。
+ */
+internal suspend fun Store.rebindSyncFresh(spaceId: String) = database {
+    var newState: ReplicaState? = null
+    transaction {
+        val deviceId = syncMeta("device_id") ?: UUID.randomUUID().toString()
+        val replica = SyncReplica.fromState(ReplicaState(deviceId = deviceId))
+        replica.bindSpace(spaceId)
+        read(false).forEach { entry ->
+            entryPayloadDb(entry.id)?.let { payload ->
+                recordLocalChange(replica, entry.id, EntityKind.ENTRY, payload)
+            }
+        }
+        stampMarksDb().forEach { (day, stampId) ->
+            stampDateOrNull(day)?.let { date ->
+                recordLocalChange(replica, day, EntityKind.STAMP, stampPayload(date, stampId))
+            }
+        }
+        putSyncMeta("appearance_sync", "0")
+        putSyncMeta("sync_enabled", "1")
+        val state = replica.exportState()
+        writeReplicaState(state, null)
+        newState = state
+    }
+    syncJoined = true
+    lastSyncState = newState
+}
+
 /** 暂停/恢复自动同步。加入后本地变更恒记录，暂停只停引擎运行。 */
 internal suspend fun Store.setSyncEnabled(enabled: Boolean) = database {
     check(syncMeta("space_id") != null) { "尚未加入同步空间" }
