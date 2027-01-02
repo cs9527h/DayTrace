@@ -118,20 +118,15 @@ internal fun Modifier.pageMotion(place: Place): Modifier {
     // 从当前值继续收尾，不新建动画、不跳回起点，方向翻转也不甩影。
     val offset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
     val alpha = remember { Animatable(1f) }
-    // 绘制前就位，避免新页先以全透明度闪一帧再开始滑入。
-    SideEffect {
+    LaunchedEffect(place) {
         if (history.last != place) {
             history.last = place
             if (spec == Arrival.Still) {
-                offset.trySnapTo(Offset.Zero)
-                alpha.trySnapTo(1f)
+                offset.snapTo(Offset.Zero); alpha.snapTo(1f)
             } else if (offset.value == Offset.Zero && alpha.value >= .999f) {
-                offset.trySnapTo(Offset(spec.x.toFloat(), spec.y.toFloat()))
-                alpha.trySnapTo(.35f)
+                offset.snapTo(Offset(spec.x.toFloat(), spec.y.toFloat())); alpha.snapTo(.35f)
             }
         }
-    }
-    LaunchedEffect(place) {
         if (spec != Arrival.Still) {
             launch { offset.animateTo(Offset.Zero, tween(spec.duration, easing = Motion.Ease)) }
             alpha.animateTo(1f, tween(spec.duration, easing = Motion.Ease))
@@ -188,13 +183,11 @@ internal fun Modifier.titleFade(key: Any?): Modifier {
     val reduced = rememberReducedMotion()
     val alpha = remember { Animatable(1f) }
     val seen = remember { HistoryKey(key) }
-    SideEffect {
+    LaunchedEffect(key) {
         if (seen.last != key) {
             seen.last = key
-            if (!reduced) alpha.trySnapTo(minOf(alpha.value, .45f))
+            if (!reduced) alpha.snapTo(minOf(alpha.value, .45f))
         }
-    }
-    LaunchedEffect(key) {
         if (reduced) alpha.snapTo(1f)
         else if (alpha.value < 1f) alpha.animateTo(1f, tween(Motion.State, easing = Motion.Ease))
     }
