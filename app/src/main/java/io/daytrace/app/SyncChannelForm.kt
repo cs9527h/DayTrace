@@ -346,11 +346,11 @@ internal fun ChannelForm(
                         )
                     }
                 }
-                Text(
+                if (!state.oneDriveLoggedIn) Text(
                     tr(
-                        "会在浏览器里打开微软登录页，登录后点「开启同步」。",
-                        "會在瀏覽器裡打開微軟登入頁，登入後點「開啟同步」。",
-                        "Microsoft sign-in opens in your browser. Then tap Turn on sync."
+                        "在浏览器中完成登录后，返回这里继续。",
+                        "在瀏覽器中完成登入後，回到這裡繼續。",
+                        "Sign in through your browser, then return here to continue."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant

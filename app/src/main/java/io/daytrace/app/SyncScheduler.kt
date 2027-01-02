@@ -11,6 +11,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import io.daytrace.app.sync.OneDriveSyncAdapter
 import io.daytrace.app.sync.StreamingSyncAdapter
 import io.daytrace.app.sync.SyncAdapter
 import io.daytrace.app.sync.SyncEngine
@@ -45,6 +46,7 @@ import java.util.concurrent.TimeUnit
  */
 internal object SyncRunner {
     private val sessionLock = Mutex()
+    private var oneDriveHeads: OneDriveSyncAdapter.HeadCache? = null
 
     /**
      * 执行一轮同步。未启用/未配置时直接返回 null 且不做任何 IO。
@@ -68,6 +70,12 @@ internal object SyncRunner {
             val adapter = SyncChannels.buildAdapter(
                 context, channel, params, credentials, spaceId, config.treeUri
             )
+            if (adapter is OneDriveSyncAdapter) {
+                val heads = oneDriveHeads?.takeIf { it.spaceId == spaceId }
+                    ?: OneDriveSyncAdapter.HeadCache(spaceId)
+                adapter.heads = heads
+                oneDriveHeads = heads
+            } else oneDriveHeads = null
             // 探针结果缓存：账号/位置不变不重探，失败后失效重探。
             val caps = SyncChannels.probeCached(
                 config, channel, params, credentials, spaceId,
@@ -118,7 +126,8 @@ internal object SyncRunner {
                     result.copy(pulled = initial.pulled + result.pulled,
                         conflicts = initial.conflicts + result.conflicts)
                 }
-            if (report.succeeded && report.conflicts == 0) {
+            val conflicted = report.state == io.daytrace.app.sync.SyncState.CONFLICTED || report.conflicts > 0
+            if (report.succeeded && !conflicted) {
                 if (!previewOnly && objectChannel) {
                     fetchMissingOriginals(store, adapter)
                 }
@@ -137,7 +146,7 @@ internal object SyncRunner {
                 }
             }
             when {
-                report.state == io.daytrace.app.sync.SyncState.CONFLICTED || report.conflicts > 0 ->
+                report.succeeded && conflicted ->
                     config.lastError = "有不同版本的日记需要你确认。"
                 report.succeeded -> {
                     config.lastSyncAt = System.currentTimeMillis()
@@ -151,6 +160,10 @@ internal object SyncRunner {
                 }
             }
             report
+        } catch (e: IOException) {
+            val failure = SyncException.Transient("原图读写中断", e)
+            config.lastError = syncProblemText(failure, channel)
+            throw failure
         } catch (e: SyncException) {
             SyncChannels.invalidateProbeCache(config)
             config.lastError = syncProblemText(e, channel)

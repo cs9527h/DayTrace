@@ -352,11 +352,18 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     // A failed first pull may already have refreshed OAuth credentials.
                     credentials = SyncCredentialStore(context).load(prior, target)
                     // Keep valid entries already pulled with previews recoverable.
+                    stage = "originals"
                     val missing = store.remoteOnlyPhotoIds()
-                    if (missing.isNotEmpty()) SyncRunner.fetchOriginals(context, missing)
+                    if (missing.isNotEmpty()) {
+                        SyncRunner.fetchOriginals(context, missing)
+                        credentials = SyncCredentialStore(context).load(prior, target)
+                    }
                 }
                 var selectedId: String? = null
                 if (fresh) {
+                    if (previousSpace == null && store.remoteOnlyPhotoIds().isNotEmpty()) {
+                        throw SyncException.Permanent("本机仍有照片只有预览")
+                    }
                     usedFresh = true
                     selectedId = "space-" + java.util.UUID.randomUUID()
                     params = params.atFolder(target, SyncSpaceDirectory.folder(selectedId))
@@ -375,9 +382,14 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                 if (!fresh && params == params.atFolder(target, "daytrace/v1")) {
                     stage = "find-space"
                     credentials = credentialSource(target, credentials)
-                    selectedId = SyncSpaceDirectory.newest(SyncSpaceDirectory.adapter(
-                        context, target, params, credentials, null, adapter
-                    ))
+                    selectedId = try {
+                        SyncSpaceDirectory.newest(SyncSpaceDirectory.adapter(
+                            context, target, params, credentials, null, adapter
+                        ))
+                    } catch (e: SyncException) {
+                        if (!io.daytrace.app.sync.SyncProblem.from(e).incompleteRemote) throw e
+                        throw IncompleteSpace(e)
+                    }
                     if (selectedId != null) {
                         params = params.atFolder(target, SyncSpaceDirectory.folder(selectedId))
                         adapter = connect()
@@ -673,9 +685,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             ) {
                 Text(
                     tr(
-                        "登录同一网盘账号即可同步，请保护好账号。同步仍在测试。",
-                        "登入同一網盤帳號即可同步，請保護好帳號。同步仍在測試。",
-                        "Sign in with the same cloud account to sync. Keep your account safe. Sync is still in testing."
+                        "日记和照片以明文保存在网盘，请保护好账号。",
+                        "日記和照片以明文儲存在網盤，請保護好帳號。",
+                        "Your cloud account stores readable entries and photos. Keep it secure."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
@@ -746,9 +758,11 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                                 when {
                                     report == null -> "同步未开启"
                                     report.state == io.daytrace.app.sync.SyncState.CONFLICTED -> "有不同版本的日记需要你确认。"
+                                    report.succeeded && report.pushed + report.pulled +
+                                        report.blobsUploaded + report.blobsDownloaded == 0 -> "日记已是最新。"
                                     report.succeeded ->
                                         "同步完成。上传 ${report.pushed} 条，下载 ${report.pulled} 条。"
-                                    else -> "同步未完成，请检查网络和网盘空间后重试。"
+                                    else -> config.lastError ?: "同步未完成，请检查网盘后重试。"
                                 }
                             }
                         }
@@ -786,7 +800,7 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             onOneDriveLogin = { startOneDriveLogin() }
                         )
                         val missing = channelLoginMissing(channel, formState)
-                        if (missing.isNotEmpty()) {
+                        if (missing.isNotEmpty() && channel != SyncChannel.ONEDRIVE) {
                             var missingText = tr("还需要", "還需要", "Still needed: ")
                             for ((index, key) in missing.withIndex()) {
                                 if (index > 0) missingText += "、"
@@ -818,9 +832,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                     }
                     if (wizardStep == 2) {
                         SyncGroup(channelName(channel)) {
-                            Text(tr("开启后会合并本机与网盘里的日记。登录同一网盘账号即可同步，请保护好账号。",
-                                "開啟後會合併本機與網盤裡的日記。登入同一網盤帳號即可同步，請保護好帳號。",
-                                "Entries on this phone and in the cloud will merge. Sign in with the same cloud account to sync, and keep your account safe."),
+                            Text(tr("下一步可合并网盘日记，也可以只上传本机日记。",
+                                    "下一步可合併網盤日記，也可以只上傳本機日記。",
+                                    "Next, merge entries from the cloud or start with this phone’s entries only."),
                                 modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
                         }
                         Row(Modifier.fillMaxWidth().padding(JournalStyle.pageInset),
@@ -990,9 +1004,9 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
             text = {
                 Text(
                     tr(
-                        "合并会读取网盘日记。若旧数据残缺，会另建空间。选择新建则只上传本机日记，保留旧文件。",
-                        "本機已有日記將作為初始內容加入；空白裝置直接加入。不刪本機資料。",
-                        "Existing diaries join as initial content; empty devices join directly. Nothing local is deleted."
+                        "合并会读取网盘日记。旧数据残缺时会另建空间。空白加入只上传本机日记，两种方式都保留旧文件。",
+                        "合併會讀取網盤日記。舊資料殘缺時會另建空間。空白加入只上傳本機日記，兩種方式都保留舊檔案。",
+                        "Merge reads your cloud entries and starts a new space if they’re incomplete. Starting fresh uploads only this phone’s entries. Both keep existing files."
                     )
                 )
             },

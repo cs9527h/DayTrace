@@ -74,6 +74,8 @@ class OneDriveSyncAdapterTest {
         var expireAfter416 = false
         var badReceipt = false
         var truncateDownload = false
+        var unchanged = 0
+        var denyRead = false
         var rootReads = 0
         var listCalls = 0
         var illegalPaths = 0
@@ -366,6 +368,11 @@ class OneDriveSyncAdapterTest {
                     "PUT" -> if (itemPath in files) putContent(itemPath, false)
                         else error(404, "itemNotFound")
                     "GET" -> if (itemPath in files) {
+                        if (denyRead) return error(403, "accessDenied")
+                        if (headers["If-None-Match"] == etagOf(files.getValue(itemPath))) {
+                            unchanged++
+                            return result(304)
+                        }
                         result(302, "", mapOf("location" to listOf(
                             "https://download.example/dl/" + itemPath.replace("/", "%2F"))))
                     } else error(404, "itemNotFound")
@@ -572,6 +579,29 @@ class OneDriveSyncAdapterTest {
         assertFalse(adapter.putIfAbsent("blobs/big", bytes))
         assertArrayEquals(bytes, adapter.get("blobs/big")!!.bytes)
         assertFalse(fake.chunkSawAuthorization)
+    }
+
+    @Test fun warmSyncNeedsServerConfirmationAndRejectsStaleOrForbiddenData() {
+        val fake = FakeGraph()
+        val cache = OneDriveSyncAdapter.HeadCache("test")
+        val drive = adapter(fake).apply { heads = cache }
+        drive.probeCapabilities()
+        val key = SyncEngine.INDEX_KEY
+        val first = byteArrayOf(3, 4)
+        assertTrue(drive.putIfAbsent(key, first))
+        val initial = drive.get(key)!!
+        initial.bytes.fill(0)
+        val next = adapter(fake).apply { heads = cache }
+        assertArrayEquals(first, next.get(key)!!.bytes)
+        assertEquals(1, fake.unchanged)
+        fake.denyRead = true
+        assertThrows(SyncException.Permanent::class.java) { next.get(key) }
+        fake.denyRead = false
+        val changed = byteArrayOf(5, 6)
+        drive.putConditional(key, changed, sha256Hex(first))
+        assertArrayEquals(changed, next.get(key)!!.bytes)
+        assertTrue(drive.delete(key))
+        assertNull(adapter(fake).apply { heads = cache }.get(key))
     }
 
     @Test fun plainEngineRoundTripsOriginalAndSkipsItOnIdleSync() {

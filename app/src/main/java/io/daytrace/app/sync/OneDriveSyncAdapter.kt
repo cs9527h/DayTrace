@@ -359,6 +359,14 @@ class OneDriveSyncAdapter internal constructor(
         tokenProvider: OneDriveTokenProvider
     ) : this(config, tokenProvider, defaultOneDriveTransport, { Thread.sleep(it) })
 
+    /** 只缓存当前空间的元数据和索引。每次都重新解析路径并由 Graph 返回
+     * 304 才复用，网络错误与权限错误绝不使用旧数据兜底。 */
+    internal class HeadCache(val spaceId: String) {
+        class Entry(val item: String, val etag: String, val bytes: ByteArray)
+        val values = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+    }
+    internal var heads: HeadCache? = null
+
     private val prefix: String = normalizeSyncPrefix(config.prefix)
     private val policy = HttpSyncPolicy(
         connectTimeoutMs = config.connectTimeoutMs,
@@ -1042,12 +1050,21 @@ class OneDriveSyncAdapter internal constructor(
             mapOf("Range" to "bytes=${range.first}-${range.first + range.second - 1}")
         }
         val entry = metadata(key) ?: return null
-        val result = downloadResponse(entry, rangeHeaders)
+        val cache = heads?.takeIf {
+            range == null && (key == SyncEngine.META_KEY || key == SyncEngine.INDEX_KEY)
+        }
+        val previous = cache?.values?.get(key)?.takeIf {
+            it.item == entry.id && it.etag == entry.eTag && it.bytes.size.toLong() == entry.sizeBytes
+        }
+        val result = downloadResponse(entry, rangeHeaders, previous = previous)
         if (range != null && result.status == 416) return ByteArray(0)
         ensureSuccess("OneDrive GET(content)", result)
         if (range == null) {
             if (result.status != 200 || result.body.size.toLong() != entry.sizeBytes)
                 throw SyncException.Integrity("OneDrive 下载的文件不完整")
+            if (cache != null && entry.id != null && entry.eTag != null && result.body.size <= 1024 * 1024) {
+                cache.values[key] = HeadCache.Entry(entry.id, entry.eTag, result.body.copyOf())
+            }
             return result.body
         }
         if (result.status == 206) {
@@ -1067,13 +1084,19 @@ class OneDriveSyncAdapter internal constructor(
     }
 
     private fun downloadResponse(entry: GraphEntry, rangeHeaders: Map<String, String>,
-                                 streaming: Boolean = false): HttpSyncResult {
+                                 streaming: Boolean = false,
+                                 previous: HeadCache.Entry? = null): HttpSyncResult {
         val id = entry.id
             ?: throw SyncException.Integrity("OneDrive 对象缺少 id，已暂停同步")
         val first = executeGraph(
             "OneDrive GET(content)", "GET",
-            URL("$GRAPH_ITEMS/${percentEncode(id)}/content"), streaming = streaming
+            URL("$GRAPH_ITEMS/${percentEncode(id)}/content"),
+            if (previous == null) emptyMap() else mapOf("If-None-Match" to quotedEtag(previous.etag)),
+            streaming = streaming
         )
+        if (first.status == 304 && previous != null) {
+            return HttpSyncResult(200, first.headers, previous.bytes.copyOf())
+        }
         if (first.status == 404) throw ParentMissing()
         val result = if (first.status in REDIRECT_STATUSES) {
             val location = first.header("location")

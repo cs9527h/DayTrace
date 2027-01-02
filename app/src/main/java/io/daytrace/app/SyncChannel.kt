@@ -745,6 +745,8 @@ internal object SyncDeviceOperations {
 internal fun syncProblemText(error: Exception, channel: SyncChannel? = null): String {
     val reason = error.message.orEmpty()
     val text = when {
+        "本机仍有照片只有预览" in reason ->
+            "有些原图还在原来的网盘。请先合并并下载原图，再新建空间。"
         "旧手机" in reason || "密钥" in reason || "钥匙" in reason ->
             "未能读取旧同步数据，已停止同步，本机日记不受影响。"
         "桶名已被占用" in reason || "BucketAlreadyExists" in reason ->
