@@ -63,7 +63,15 @@ class OneDriveSyncAdapterTest {
         val tokenForms = mutableListOf<String>()
         var downloadSawAuthorization = false
         var chunkSawAuthorization = false
-        private var sessionSeq = 0
+        var sessionSeq = 0
+        var missingChunks = 0
+        var dropParentOnFinal = false
+        var pendingPut = false
+        var missingList = false
+        var expireAfter416 = false
+        var badReceipt = false
+        var rootReads = 0
+        var illegalPaths = 0
 
         private fun result(
             status: Int,
@@ -157,7 +165,13 @@ class OneDriveSyncAdapterTest {
         ): HttpSyncResult {
             val id = url.path.removePrefix("/session/")
             val session = sessions[id] ?: return error(404, "itemNotFound")
-            if (chunk404Once && method == "PUT") {
+            if (method == "PUT" && expireAfter416) {
+                expireAfter416 = false
+                sessions.remove(id)
+                return error(416, "invalidRange")
+            }
+            if ((chunk404Once || missingChunks > 0) && method == "PUT") {
+                if (missingChunks > 0) missingChunks--
                 chunk404Once = false
                 sessions.remove(id)
                 return error(404, "itemNotFound")
@@ -180,8 +194,17 @@ class OneDriveSyncAdapterTest {
                 ?: return error(400, "invalidRequest")
             val start = match.groupValues[1].toInt()
             val total = match.groupValues[3].toInt()
+            val end = match.groupValues[2].toInt()
+            require(body != null && end - start + 1 == body.size && end < total)
+            if (end + 1 < total) require(body.size % (320 * 1024) == 0)
+            if (dropParentOnFinal && end + 1 == total) {
+                dropParentOnFinal = false
+                folders.remove(session.path.substringBeforeLast('/'))
+                sessions.remove(id)
+                return error(404, "itemNotFound")
+            }
             if (start != session.received.size) return error(416, "invalidRange")
-            session.received += body ?: ByteArray(0)
+            session.received += body
             if (session.received.size < total) {
                 return result(
                     202,
@@ -220,12 +243,15 @@ class OneDriveSyncAdapterTest {
                 (auth == "Bearer access-1" && !rejectFirstToken)
             if (!valid) return error(401, "InvalidAuthenticationToken")
             val approot = "/v1.0/me/drive/special/approot"
-            if (path == approot) {
+            if (path == approot && method == "GET") {
+                rootReads++
                 return result(200, "{\"id\":\"approot-id\",\"name\":\"DayTrace\",\"folder\":{},\"specialFolder\":{}}")
             }
             // 真实个人账号：special/approot 子路径一律 404 itemNotFound，
             // 必须先解析 approot item id 再走 items/{id} 路由。
-            if (path.startsWith("$approot/") || path.startsWith("$approot:/")) {
+            if (path.startsWith(approot)) {
+                illegalPaths++
+                if (method == "POST" && path == "$approot/children") return error(400, "invalidRequest")
                 return error(404, "itemNotFound")
             }
             val itemsPrefix = "/v1.0/me/drive/items/"
@@ -234,6 +260,7 @@ class OneDriveSyncAdapterTest {
             fun dirOf(id: String) = if (id == "approot-id") "" else id.removePrefix("id:")
             fun parentExists(dir: String) = dir.isEmpty() || dir in folders
             fun listChildren(dir: String): HttpSyncResult {
+                if (missingList) return error(404, "itemNotFound")
                 if (!parentExists(dir)) return error(404, "itemNotFound")
                 val entries = mutableListOf<String>()
                 for (folder in folders) {
@@ -252,6 +279,9 @@ class OneDriveSyncAdapterTest {
                 return result(200, "{\"value\":[${entries.joinToString(",")}]$nextLink}")
             }
             fun putContent(itemPath: String, create: Boolean): HttpSyncResult {
+                if (pendingPut) return result(202, "{}")
+                if (badReceipt) return result(201, entryJson("wrong", Stored(byteArrayOf(), 1)))
+                if (!create) require(headers["If-Match"] != null)
                 val existing = files[itemPath]
                 if (create && !ignoreConflictFail &&
                     url.query.orEmpty().contains("conflictBehavior=fail") && existing != null
@@ -270,7 +300,7 @@ class OneDriveSyncAdapterTest {
             fun newSession(itemPath: String): HttpSyncResult {
                 val text = String(body ?: ByteArray(0), StandardCharsets.UTF_8)
                 val behavior = Regex("""conflictBehavior":"(\w+)""").find(text)
-                    ?.groupValues?.get(1) ?: "fail"
+                    ?.groupValues?.get(1) ?: error("missing conflictBehavior")
                 val existing = files[itemPath]
                 if (behavior == "fail" && existing != null) {
                     return error(409, "nameAlreadyExists")
@@ -294,6 +324,7 @@ class OneDriveSyncAdapterTest {
                 val dir = dirOf(parentId)
                 if (!parentExists(dir)) return error(404, "itemNotFound")
                 val fileName = tail.substringBefore(":/")
+                if (fileName.isBlank() || '/' in fileName) return error(400, "invalidRequest")
                 val itemPath = if (dir.isEmpty()) fileName else "$dir/$fileName"
                 return when {
                     tail.endsWith(":/content") && method == "PUT" -> putContent(itemPath, true)
@@ -520,6 +551,7 @@ class OneDriveSyncAdapterTest {
         assertTrue(adapter.delete("changes/a"))
         assertFalse(adapter.delete("changes/a"))
         assertNull(adapter.get("changes/a"))
+        assertEquals(0, fake.illegalPaths)
     }
 
     @Test
@@ -617,5 +649,53 @@ class OneDriveSyncAdapterTest {
         assertThrows(SyncException.Integrity::class.java) {
             adapter.list("")
         }
+    }
+
+    @Test fun parentDisappearsAfterFirstChunkAndUpdateSessionExpires() {
+        val fake = FakeGraph()
+        val drive = adapter(fake)
+        drive.probeCapabilities()
+        val before = fake.sessionSeq
+        fake.dropParentOnFinal = true
+        val bytes = ByteArray(5 * 1024 * 1024 + 17) { (it % 251).toByte() }
+        val key = "blobs/group/large"
+        assertTrue(drive.putIfAbsent(key, bytes))
+        assertTrue("daytrace/v1/blobs/group" in fake.folders)
+        assertEquals(before + 2, fake.sessionSeq)
+        assertArrayEquals(bytes, drive.get(key)!!.bytes)
+        val original = sha256Hex(bytes)
+        bytes[0] = 42
+        fake.expireAfter416 = true
+        assertEquals(sha256Hex(bytes), drive.putConditional(key, bytes, original))
+        assertEquals(before + 4, fake.sessionSeq)
+        assertArrayEquals(bytes, drive.get(key)!!.bytes)
+        assertTrue(fake.sessions.isEmpty())
+        assertEquals(0, fake.illegalPaths)
+        assertFalse(fake.chunkSawAuthorization)
+    }
+
+    @Test fun twoMissingSessionsFailClosedAndNoCompetingFileCanProveSuccess() {
+        val fake = FakeGraph().apply { missingChunks = 2 }
+        val drive = adapter(fake)
+        assertThrows(SyncException.Permanent::class.java) { drive.probeCapabilities() }
+        assertEquals(2, fake.sessionSeq)
+        assertFalse(drive.capabilities.supportsMultiDeviceWrite())
+        assertTrue(fake.files.isEmpty())
+        assertThrows(SyncException.Capability::class.java) { drive.putIfAbsent("test", byteArrayOf(1)) }
+    }
+
+    @Test fun incompleteResponseOrMissingListingCannotReportSuccess() {
+        val fake = FakeGraph()
+        val drive = adapter(fake)
+        drive.probeCapabilities()
+        fake.pendingPut = true
+        assertThrows(SyncException.Integrity::class.java) { drive.putIfAbsent("a", byteArrayOf(1)) }
+        fake.pendingPut = false
+        fake.badReceipt = true
+        assertThrows(SyncException.Integrity::class.java) { drive.putIfAbsent("a", byteArrayOf(1)) }
+        val roots = fake.rootReads
+        fake.missingList = true
+        assertThrows(SyncException.Permanent::class.java) { drive.list("") }
+        assertEquals(roots + 1, fake.rootReads)
     }
 }
