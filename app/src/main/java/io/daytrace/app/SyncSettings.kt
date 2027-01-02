@@ -819,6 +819,36 @@ internal fun SyncSettings(store: Store, close: () -> Unit, fail: (Throwable) -> 
                             SyncScheduler.updatePeriodic(context)
                             revision++
                         }
+                        ChannelChoiceRow(
+                            name = tr("照片仅预览", "相片僅預覽", "Photo previews only"),
+                            subtitle = tr(
+                                "本地只存缩略图，原图在网盘，点开再下载；日记文字本地保留",
+                                "本機只存縮略圖，原圖在網盤，點開再下載；日記文字本機保留",
+                                "Thumbnails on this phone, originals in the cloud until you open them; diary text stays local"
+                            ),
+                            selected = config.previewOnlyPhotos,
+                            enabled = !busy
+                        ) {
+                            config.previewOnlyPhotos = true
+                            revision++
+                        }
+                        ChannelChoiceRow(
+                            name = tr("自动下载原图", "自動下載原圖", "Download originals automatically"),
+                            subtitle = tr(
+                                "同步时把原图也下载到本地，占更多空间",
+                                "同步時把原圖也下載到本機，佔更多空間",
+                                "Originals download during sync and use more space"
+                            ),
+                            selected = !config.previewOnlyPhotos,
+                            enabled = !busy
+                        ) {
+                            config.previewOnlyPhotos = false
+                            revision++
+                            // 切到自动下载后立即同步补齐原图。
+                            if (config.enabled) {
+                                SyncScheduler.enqueueManual(context)
+                            }
+                        }
                         SyncRow(
                             tr("仅 Wi-Fi 同步", "僅 Wi-Fi 同步", "Wi-Fi only"),
                             if (currentChannel == SyncChannel.LOCAL) {

@@ -12,6 +12,8 @@ import io.daytrace.app.sync.SyncIndexCodec
 import io.daytrace.app.sync.SyncReplica
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -247,5 +249,66 @@ class SyncPlaintextEngineTest {
         assertTrue(pull.succeeded)
         println("plaintext new-device pull: requests=${counting.total}")
         assertTrue("pull requests=${counting.total}", counting.total <= 30)
+    }
+
+    @Test
+    fun previewOnlyPullsThumbnailNotOriginal() {
+        val remote = MemoryAdapter()
+        val a = SyncReplica.inMemory("device-a")
+        val photo = "synthetic-original-photo".toByteArray()
+        val thumb = byteArrayOf(-1, -40, 1, 2, 3, 4) // JPEG 魔数开头
+        val hash = a.putBlob(photo)
+        a.putPreview(hash, thumb)
+        a.upsertEntry("e1", entry("带图日记", listOf(hash)))
+        assertTrue(SyncEngine(a, dataKey = null).sync(remote).succeeded)
+        // 原图与缩略图都在网盘
+        assertArrayEquals(photo, remote.get(SyncEngine.blobKey(hash))!!.bytes)
+        assertArrayEquals(thumb, remote.get(SyncEngine.thumbKey(hash))!!.bytes)
+
+        // 仅预览设备：只下缩略图，本地没有原图，日记文字本地保留
+        val b = SyncReplica.inMemory("device-b")
+        val report = SyncEngine(b, dataKey = null, previewOnlyPhotos = true)
+            .sync(remote)
+        assertTrue(report.succeeded)
+        assertEquals("带图日记", textOf(b, "e1"))
+        assertTrue(b.hasPreview(hash))
+        assertArrayEquals(thumb, b.getPreview(hash))
+        assertFalse(b.hasBlob(hash))
+        assertNull(b.getBlob(hash))
+        assertEquals(0, report.blobsDownloaded)
+
+        // 仅预览设备编辑这篇日记：本地无原图也能推送（核远端原图）
+        b.upsertEntry("e1", entry("带图日记改", listOf(hash)))
+        assertTrue(
+            SyncEngine(b, dataKey = null, previewOnlyPhotos = true)
+                .sync(remote).succeeded
+        )
+        assertTrue(SyncEngine(a, dataKey = null).sync(remote).succeeded)
+        assertEquals("带图日记改", textOf(a, "e1"))
+
+        // 自动下载设备：拉取原图本体
+        val c = SyncReplica.inMemory("device-c")
+        assertTrue(SyncEngine(c, dataKey = null).sync(remote).succeeded)
+        assertArrayEquals(photo, c.getBlob(hash))
+    }
+
+    @Test
+    fun previewOnlyLegacyWithoutThumbnailFallsBackToOriginal() {
+        val remote = MemoryAdapter()
+        val a = SyncReplica.inMemory("device-a")
+        val photo = "legacy-photo-no-thumb".toByteArray()
+        val hash = a.putBlob(photo)
+        a.upsertEntry("e1", entry("旧带图", listOf(hash)))
+        // 旧版上传没有缩略图对象
+        assertTrue(SyncEngine(a, dataKey = null).sync(remote).succeeded)
+        assertNull(remote.get(SyncEngine.thumbKey(hash)))
+
+        val b = SyncReplica.inMemory("device-b")
+        val report = SyncEngine(b, dataKey = null, previewOnlyPhotos = true)
+            .sync(remote)
+        assertTrue(report.succeeded)
+        // 回退下载原图生成预览，不丢图
+        assertArrayEquals(photo, b.getBlob(hash))
+        assertEquals(1, report.blobsDownloaded)
     }
 }

@@ -266,6 +266,12 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
     var revision by remember { mutableIntStateOf(0) }
     var dialog by rememberSaveable { mutableStateOf(false) }
     var formats by rememberSaveable { mutableStateOf(false) }
+    // 清除缓存：占用统计 + 二次确认（原图/缩略图分开）。
+    var cacheStats by remember { mutableStateOf<PhotoCacheStats?>(null) }
+    var clearConfirm by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(revision, job.busy) {
+        if (!job.busy) cacheStats = runCatching { store.photoCacheStats() }.getOrNull()
+    }
     var format by rememberSaveable { mutableStateOf("zip") }
     val saved = tr("导出完成","匯出完成","Export complete")
     val verified = tr("备份完成","備份完成","Backup complete")
@@ -382,6 +388,46 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
                             "JSON · Markdown · HTML · CSV", mark = PreferenceMark.Export,
                             divider = false, enabled = !job.busy) { formats=true }
                     }
+                    Group(tr("清除缓存","清除快取","Clear cache")) {
+                        val stats = cacheStats
+                        Setting(
+                            tr("原图缓存","原圖快取","Original photo cache"),
+                            when {
+                                stats == null -> tr("正在统计…","正在統計…","Measuring…")
+                                stats.clearableOriginalCount > 0 -> tr(
+                                    "本地 ${formatBytes(stats.originalBytes)} · 可清 ${stats.clearableOriginalCount} 张已同步原图",
+                                    "本機 ${formatBytes(stats.originalBytes)} · 可清 ${stats.clearableOriginalCount} 張已同步原圖",
+                                    "${formatBytes(stats.originalBytes)} on this phone · ${stats.clearableOriginalCount} synced originals can be cleared"
+                                )
+                                stats.remoteOnlyCount > 0 -> tr(
+                                    "本地 ${formatBytes(stats.originalBytes)} · ${stats.remoteOnlyCount} 张原图只在网盘",
+                                    "本機 ${formatBytes(stats.originalBytes)} · ${stats.remoteOnlyCount} 張原圖只在網盤",
+                                    "${formatBytes(stats.originalBytes)} on this phone · ${stats.remoteOnlyCount} originals only in the cloud"
+                                )
+                                else -> tr(
+                                    "本地 ${formatBytes(stats.originalBytes)} · 还没同步的原图不会清",
+                                    "本機 ${formatBytes(stats.originalBytes)} · 還沒同步的原圖不會清",
+                                    "${formatBytes(stats.originalBytes)} on this phone · unsynced originals are kept"
+                                )
+                            },
+                            value = stats?.let { formatBytes(it.originalBytes) },
+                            mark = PreferenceMark.Photo,
+                            enabled = !job.busy && stats != null &&
+                                stats.clearableOriginalCount > 0
+                        ) { clearConfirm = "original" }
+                        Setting(
+                            tr("缩略图缓存","縮略圖快取","Thumbnail cache"),
+                            tr(
+                                "预览图，清除后点开图片会重新生成",
+                                "預覽圖，清除後點開圖片會重新產生",
+                                "Previews; regenerated when you open a photo"
+                            ),
+                            value = stats?.let { formatBytes(it.thumbBytes) },
+                            mark = PreferenceMark.Photo,
+                            divider = false,
+                            enabled = !job.busy && stats != null && stats.thumbBytes > 0
+                        ) { clearConfirm = "thumb" }
+                    }
                     if (BuildConfig.SYNC_AVAILABLE) Group(tr("同步","同步","Sync")) {
                         Setting(tr("网盘同步","網盤同步","Cloud sync"),
                             tr("登录网盘自动同步 · 默认关闭","登入網盤自動同步 · 預設關閉","Cloud sync · Off by default"),
@@ -414,6 +460,71 @@ fun Settings(store:Store, guard:Guard, config:Appearance, change:(Appearance)->U
         }
     }
     if(dialog) ConfigureLock(guard,{dialog=false;revision++;privacy()},fail)
+    clearConfirm?.let { kind ->
+        val stats = cacheStats
+        PaperDialog(
+            onDismissRequest = { clearConfirm = null },
+            title = {
+                Text(
+                    if (kind == "original") tr(
+                        "清除原图缓存？", "清除原圖快取？", "Clear original photo cache?"
+                    ) else tr(
+                        "清除缩略图缓存？", "清除縮略圖快取？", "Clear thumbnail cache?"
+                    )
+                )
+            },
+            text = {
+                Text(
+                    if (kind == "original") tr(
+                        "只清这台手机上已同步的原图缓存" +
+                            (stats?.let { "（${it.clearableOriginalCount} 张，约 ${formatBytes(it.clearableOriginalBytes)}）" } ?: "") +
+                            "。网盘里的原图和日记文字都不动，预览图保留；想看原图时点开图片重新下载。还没同步的原图不会清。",
+                        "只清這台手機上已同步的原圖快取" +
+                            (stats?.let { "（${it.clearableOriginalCount} 張，約 ${formatBytes(it.clearableOriginalBytes)}）" } ?: "") +
+                            "。網盤裡的原圖和日記文字都不動，預覽圖保留；想看原圖時點開圖片重新下載。還沒同步的原圖不會清。",
+                        "Clears only synced originals cached on this phone" +
+                            (stats?.let { " (${it.clearableOriginalCount} photos, about ${formatBytes(it.clearableOriginalBytes)})" } ?: "") +
+                            ". Cloud originals and diary text stay, previews stay; tap a photo to download its original again. Unsynced originals are kept."
+                    ) else tr(
+                        "只清这台手机上的预览图" +
+                            (stats?.let { "（约 ${formatBytes(it.thumbBytes)}）" } ?: "") +
+                            "。网盘和日记文字都不动；之后点开图片下载原图时会重新生成预览。",
+                        "只清這台手機上的預覽圖" +
+                            (stats?.let { "（約 ${formatBytes(it.thumbBytes)}）" } ?: "") +
+                            "。網盤和日記文字都不動；之後點開圖片下載原圖時會重新產生預覽。",
+                        "Clears only previews on this phone" +
+                            (stats?.let { " (about ${formatBytes(it.thumbBytes)})" } ?: "") +
+                            ". The cloud and diary text stay; previews regenerate when you open a photo."
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clearConfirm = null
+                    job.submit {
+                        if (kind == "original") {
+                            val (count, freed) = store.clearOriginalCache()
+                            tr(
+                                "已清除 $count 张原图缓存，释放 ${formatBytes(freed)}。原图还在网盘，点开图片可重新下载。",
+                                "已清除 $count 張原圖快取，釋放 ${formatBytes(freed)}。原圖還在網盤，點開圖片可重新下載。",
+                                "Cleared $count cached originals, freed ${formatBytes(freed)}. Originals stay in the cloud; tap a photo to download again."
+                            )
+                        } else {
+                            val freed = store.clearThumbCache()
+                            tr(
+                                "已清除缩略图缓存，释放 ${formatBytes(freed)}。",
+                                "已清除縮略圖快取，釋放 ${formatBytes(freed)}。",
+                                "Cleared thumbnail cache, freed ${formatBytes(freed)}."
+                            )
+                        }
+                    }
+                }) { Text(tr("清除", "清除", "Clear")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearConfirm = null }) { Text(cancel) }
+            }
+        )
+    }
     if(formats) PaperDialog(onDismissRequest={formats=false},confirmButton={TextButton({formats=false}){Text(cancel)}},
         title={Text(tr("导出格式","匯出格式","Export format"))},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {

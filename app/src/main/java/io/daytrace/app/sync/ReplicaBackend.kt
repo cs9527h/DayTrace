@@ -63,6 +63,19 @@ interface ReplicaBackend {
     fun blobHashes(): Set<String>
 
     /**
+     * 本地是否已有该照片的缩略图预览（0.2.8 仅预览模式）：有预览
+     * 即可在列表/日记里看图，原图留在网盘、点开再下载。默认无预览
+     * 能力，引擎回退为下载原图，旧后端行为不变。
+     */
+    fun hasPreview(hash: String): Boolean = false
+
+    /** 存入缩略图预览（小 JPEG，按原图哈希寻址）；重复存入幂等。 */
+    fun putPreview(hash: String, bytes: ByteArray) {}
+
+    /** 取出缩略图预览供上传到网盘，不存在返回 null。 */
+    fun getPreview(hash: String): ByteArray? = null
+
+    /**
      * 流式打开附件本体（大附件不全量载入内存）。不存在返回 null。
      * 默认实现基于 [getBlob]；文件后端覆写为真流式。调用方负责
      * 关闭返回的流，且须自行校验内容哈希（引擎在加密/上传路径
@@ -269,6 +282,29 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
             if (tmp.exists()) tmp.delete()
         }
     }
+
+    override fun hasPreview(hash: String): Boolean {
+        require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        return previewFile(hash).isFile
+    }
+
+    override fun putPreview(hash: String, bytes: ByteArray) {
+        require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        val target = previewFile(hash)
+        if (!target.isFile) {
+            target.parentFile?.mkdirs()
+            atomicWriteFile(target, bytes)
+        }
+    }
+
+    override fun getPreview(hash: String): ByteArray? {
+        require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        val file = previewFile(hash)
+        return if (file.isFile) file.readBytes() else null
+    }
+
+    private fun previewFile(hash: String): File =
+        File(File(directory, PREVIEW_DIR), "$hash.jpg")
 
     private fun blobFile(hash: String): File =
         File(File(directory, BLOB_DIR), hash)
@@ -502,5 +538,6 @@ class FileReplicaBackend(private val directory: File) : ReplicaBackend {
         const val STATE_FILE = "sync-state.txt"
         const val STATE_HEADER = "DT-SYNC-STATE 1"
         const val BLOB_DIR = "blobs"
+        const val PREVIEW_DIR = "previews"
     }
 }

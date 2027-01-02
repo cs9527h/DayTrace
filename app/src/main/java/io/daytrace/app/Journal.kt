@@ -672,8 +672,11 @@ private fun RailEntry(
 private fun shareEntry(context: Context, store: Store, entry: Entry, title: String, failed: String) {
     try {
         val uris = entry.photos.mapNotNull { id ->
-            val file = store.file(id)
-            if (file.isFile) FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            // 原图在网盘时分享本地预览，不静默丢图；想分享原图
+            // 先点开图片下载原图再分享。
+            val file = store.file(id).takeIf { it.isFile }
+                ?: store.thumb(id).takeIf { it.isFile }
+            if (file != null) FileProvider.getUriForFile(context, "${context.packageName}.files", file)
             else null
         }
         val intent = if (uris.isEmpty()) {

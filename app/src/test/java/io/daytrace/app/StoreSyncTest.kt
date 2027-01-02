@@ -513,4 +513,67 @@ class StoreSyncTest {
         store.setSyncEnabled(true)
         assertTrue(store.syncStatus().enabled)
     }
+
+    @Test fun previewOnlyMaterializesThumbWithoutOriginalAndClearCacheIsSafe() =
+        runBlocking(Dispatchers.IO) {
+            val store = Store(context)
+            store.joinSync("space-1", appearanceSync = false, confirmMergeExisting = false)
+            val replica = store.openSyncReplica()
+            // 远端照片只有缩略图预览暂存，原图留在网盘。
+            val photoBytes = pngFile("preview-remote.png", 55).readBytes()
+            val hash = sha256Hex(photoBytes)
+            val thumbBitmap = android.graphics.Bitmap.createBitmap(
+                24, 18, android.graphics.Bitmap.Config.ARGB_8888
+            )
+            thumbBitmap.eraseColor(android.graphics.Color.rgb(55, 55, 55))
+            val thumbBytes = java.io.ByteArrayOutputStream().also { out ->
+                check(thumbBitmap.compress(
+                    android.graphics.Bitmap.CompressFormat.JPEG, 83, out
+                ))
+            }.toByteArray()
+            replica.putPreview(hash, thumbBytes)
+            val remoteEntryId = UUID.randomUUID().toString()
+            replica.applyRemote(SyncChange(
+                changeId = UUID.randomUUID().toString(), entityId = remoteEntryId,
+                kind = EntityKind.ENTRY, deviceId = "remote-device",
+                vector = VersionVector.of("remote-device" to 1L),
+                payload = EntryPayload(
+                    "仅预览日记", 1767225600000L, "Asia/Shanghai",
+                    photoHashes = listOf(hash)
+                ),
+                wallTimeEpochMilli = 1767225600000L
+            ))
+            val materialized = Store(context).entries.first().single()
+            assertEquals("仅预览日记", materialized.text)
+            val photoId = materialized.photos.single()
+            assertEquals(hash, Store(context).photoHash(photoId))
+            assertTrue(store.thumb(photoId).isFile)
+            assertFalse("原图不应落本地", store.file(photoId).exists())
+            assertEquals(listOf(photoId), store.remoteOnlyPhotoIds())
+            assertTrue(store.verify().isEmpty())
+
+            // 本地新照片还没同步：清原图缓存绝不能清它。
+            val localId = store.importPhoto(uri(pngFile("local-unsynced.png", 66)), false)
+            val localEntry = Entry(text = "本地未同步", photos = listOf(localId))
+            store.save(localEntry)
+            assertTrue(store.file(localId).isFile)
+            val stats = store.photoCacheStats()
+            assertEquals(0, stats.clearableOriginalCount)
+            assertEquals(1, stats.remoteOnlyCount)
+            assertTrue(stats.thumbBytes > 0)
+            val (cleared, _) = store.clearOriginalCache()
+            assertEquals(0, cleared)
+            assertTrue("未同步原图保留", store.file(localId).isFile)
+
+            // 清缩略图只清预览，文字与登记不动。
+            val freed = store.clearThumbCache()
+            assertTrue(freed > 0)
+            assertFalse(store.thumb(photoId).exists())
+            assertEquals(
+                "仅预览日记",
+                Store(context).entries.first()
+                    .single { it.id == remoteEntryId }.text
+            )
+            assertEquals(hash, Store(context).photoHash(photoId))
+        }
 }

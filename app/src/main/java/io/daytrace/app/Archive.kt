@@ -176,6 +176,21 @@ private fun Store.readable(data: Snapshot, stream: OutputStream, format: String,
 suspend fun Store.export(uri: Uri, format: String = "zip", progress: (Int) -> Unit = {}) =
     withContext(Dispatchers.IO) {
         require(uri.scheme == "content" && format in listOf("zip", "json", "csv", "html", "md"))
+        // 仅预览模式下原图在网盘：备份/图文导出先补下载原图，
+        // 下不全就如实失败，绝不导出缺图的备份冒充完整。
+        if (format in listOf("zip", "html", "md")) {
+            val missing = remoteOnlyPhotoIds()
+            if (missing.isNotEmpty()) {
+                try {
+                    SyncRunner.fetchOriginals(context, missing)
+                } catch (e: Exception) {
+                    throw java.io.IOException(
+                        "有 ${missing.size} 张原图只在网盘，下载失败，备份已取消。" +
+                            "检查网络和网盘同步后再试。", e
+                    )
+                }
+            }
+        }
         val data = snapshot()
         val active = data.entries.filterNot { it.deleted }
         val used = active.flatMapTo(mutableSetOf()) { it.photos }

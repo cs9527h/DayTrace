@@ -204,6 +204,15 @@ internal class SyncExperimentConfig(context: Context) {
     var wifiOnly: Boolean
         get() = prefs.getBoolean("wifi_only", false)
         set(value) = prefs.edit { putBoolean("wifi_only", value) }
+
+    /**
+     * 照片原图模式（0.2.8）：true 仅预览——同步后本地只存缩略图，
+     * 原图留在网盘，点开才下载（默认，省本地空间）；false 自动
+     * 下载原图到本地。日记文字始终本地保留，不受此开关影响。
+     */
+    var previewOnlyPhotos: Boolean
+        get() = prefs.getBoolean("preview_only_photos", true)
+        set(value) = prefs.edit { putBoolean("preview_only_photos", value) }
     /** SAF 目录无可靠条件写：用户明确确认单写者降级后才允许推送。 */
     var singleWriterAcknowledged: Boolean
         get() = prefs.getBoolean("single_writer_ack", false)

@@ -11,9 +11,13 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import io.daytrace.app.sync.StreamingSyncAdapter
+import io.daytrace.app.sync.SyncAdapter
 import io.daytrace.app.sync.SyncEngine
 import io.daytrace.app.sync.SyncException
 import io.daytrace.app.sync.SyncReport
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -78,10 +82,24 @@ internal object SyncRunner {
                 replica = replica,
                 requireMultiDeviceSafety = true,
                 expectedSpaceId = spaceId,
-                dataKey = null
+                dataKey = null,
+                previewOnlyPhotos = config.previewOnlyPhotos
             )
             engine.onProgress = { SyncProgressBus.state.value = it }
             val report = engine.sync(adapter)
+            if (report.succeeded) {
+                // 照片本地缓存收尾（不影响同步成败判定）：
+                // 仅预览清已同步原图缓存、补传旧数据缩略图；
+                // 自动下载补齐本地缺失原图。失败下轮再试。
+                runCatching {
+                    if (config.previewOnlyPhotos) {
+                        store.clearOriginalCache()
+                        uploadMissingThumbs(context, store, adapter)
+                    } else {
+                        fetchMissingOriginals(context, store, adapter)
+                    }
+                }
+            }
             when {
                 report.state == io.daytrace.app.sync.SyncState.CONFLICTED ->
                     config.lastError = "有不同版本的日记需要你确认。"
@@ -102,6 +120,183 @@ internal object SyncRunner {
             throw e
         } finally {
             SyncProgressBus.state.value = null
+        }
+    }
+
+    /**
+     * 点开图片按需下载原图到本地缓存（仅预览模式）。原图已在
+     * 本地直接返回；未开启同步/网盘没有原图时抛人话错误，
+     * 预览与日记文字不受影响。与同步共用会话锁，不并发写文件。
+     */
+    suspend fun fetchOriginal(context: Context, photoId: String): File =
+        sessionLock.withLock {
+            withContext(Dispatchers.IO) {
+                val store = Store.get(context)
+                if (store.originalPresent(photoId)) {
+                    return@withContext store.file(photoId)
+                }
+                val (adapter, _) = adapterFor(context, store)
+                fetchOneOriginal(store, adapter, photoId)
+                store.file(photoId)
+            }
+        }
+
+    /** 批量补齐原图（备份导出前用）；任一失败抛错，不假装完整。 */
+    suspend fun fetchOriginals(context: Context, photoIds: Collection<String>) {
+        val missing = photoIds.distinct().filter {
+            !Store.get(context).originalPresent(it)
+        }
+        if (missing.isEmpty()) return
+        sessionLock.withLock {
+            withContext(Dispatchers.IO) {
+                val store = Store.get(context)
+                val (adapter, _) = adapterFor(context, store)
+                missing.forEach { id ->
+                    if (!store.originalPresent(id)) {
+                        fetchOneOriginal(store, adapter, id)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 当前同步渠道适配器（下载原图用，不做能力探针，点开要快）。 */
+    private suspend fun adapterFor(
+        context: Context,
+        store: Store
+    ): Pair<SyncAdapter, String> {
+        val config = SyncExperimentConfig(context)
+        val spaceId = config.spaceId
+        if (!config.enabled || spaceId == null) {
+            throw SyncException.Permanent(
+                "原图在网盘里，先开启网盘同步再下载"
+            )
+        }
+        val status = store.syncStatus()
+        if (!status.joined || status.spaceId != spaceId) {
+            throw SyncException.Permanent("本机尚未加入该同步空间")
+        }
+        val channel = SyncChannel.fromId(config.channelId)
+        val params = SyncChannelParams.fromConfig(config)
+        val credentials = SyncCredentialStore(context).load(spaceId, channel)
+        val adapter = SyncChannels.buildAdapter(
+            context, channel, params, credentials, spaceId, config.treeUri
+        )
+        // 旧版加密空间先转明文，原图键才与明文哈希一致。
+        SyncPlaintext.ensurePlaintext(context, adapter, store, spaceId)
+        return adapter to spaceId
+    }
+
+    /** 从网盘下载一张原图，校验哈希后原子落本地缓存并补预览。 */
+    private suspend fun fetchOneOriginal(
+        store: Store,
+        adapter: SyncAdapter,
+        photoId: String
+    ) {
+        val hash = store.photoHash(photoId)
+            ?: throw IOException("照片登记缺失，无法下载原图")
+        val key = SyncEngine.blobKey(hash)
+        val target = store.file(photoId)
+        target.parentFile!!.mkdirs()
+        val tmp = File(target.parentFile, ".tmp-$photoId")
+        try {
+            val streaming = adapter as? StreamingSyncAdapter
+            val actual = if (streaming != null) {
+                val input = streaming.openStream(key)
+                    ?: throw SyncException.Transient("网盘里找不到这张原图")
+                input.use { it.writeLimited(tmp, PHOTO_LIMIT) }
+            } else {
+                val stored = adapter.get(key)
+                    ?: throw SyncException.Transient("网盘里找不到这张原图")
+                if (stored.bytes.size.toLong() !in 1..PHOTO_LIMIT) {
+                    throw SyncException.Integrity("网盘原图大小非法")
+                }
+                tmp.outputStream().use { out ->
+                    out.write(stored.bytes)
+                    out.fd.sync()
+                }
+                stored.bytes.let {
+                    java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(it).joinToString("") { b -> "%02x".format(b) }
+                }
+            }
+            if (actual != hash) {
+                throw SyncException.Integrity("下载的原图校验不符，已丢弃")
+            }
+            check(tmp.renameTo(target) || target.isFile) { "无法保存原图" }
+        } finally {
+            tmp.delete()
+        }
+        // 预览被清过时顺手重新生成，列表恢复可看。
+        if (!store.thumb(photoId).isFile) {
+            runCatching {
+                val work = File(store.context.cacheDir, "thumb-$photoId")
+                try {
+                    target.copyTo(work, overwrite = true)
+                    val image = prepare(work, false)
+                    // 只取缩略图：把生成的预览移到 thumbs/。
+                    val generated = File(work.path + ".thumb")
+                    val thumbTarget = store.thumb(photoId)
+                    thumbTarget.parentFile!!.mkdirs()
+                    if (generated.isFile && !thumbTarget.isFile) {
+                        check(generated.renameTo(thumbTarget))
+                    }
+                    image.original.delete()
+                } finally {
+                    work.delete()
+                    File(work.path + ".thumb").delete()
+                }
+            }
+            store.revision.value += 1
+        }
+    }
+
+    /** 自动下载模式：补齐本地缺失的原图（逐张校验，失败抛错）。 */
+    private suspend fun fetchMissingOriginals(
+        context: Context,
+        store: Store,
+        adapter: SyncAdapter
+    ) {
+        store.remoteOnlyPhotoIds().forEach { id ->
+            fetchOneOriginal(store, adapter, id)
+        }
+    }
+
+    /**
+     * 旧数据补传缩略图：本地有预览、网盘还没有的逐张补传，
+     * 其他设备之后仅预览拉取不用下原图。尽力而为，不阻断同步。
+     */
+    private suspend fun uploadMissingThumbs(
+        context: Context,
+        store: Store,
+        adapter: SyncAdapter
+    ) {
+        val hashes = store.database { hashes() }
+        // 本地标记已补传过的缩略图（按空间隔离），每张只传一次，
+        // 不拖慢后续增量同步。
+        val prefs = context.getSharedPreferences("sync_experiment", Context.MODE_PRIVATE)
+        val markerKey = "thumbs_uploaded_" +
+            sha256Hex((SyncExperimentConfig(context).spaceId ?: "").toByteArray())
+                .take(16)
+        val done = prefs.getStringSet(markerKey, emptySet())?.toMutableSet()
+            ?: mutableSetOf()
+        var changed = false
+        hashes.forEach { (id, hash) ->
+            if (hash in done) return@forEach
+            val thumb = store.thumb(id)
+            if (!thumb.isFile || thumb.length() !in 1..SyncEngine.PREVIEW_LIMIT_BYTES) {
+                return@forEach
+            }
+            val ok = runCatching {
+                adapter.putIfAbsent(SyncEngine.thumbKey(hash), thumb.readBytes())
+            }.isSuccess
+            if (ok) {
+                done += hash
+                changed = true
+            }
+        }
+        if (changed) {
+            prefs.edit().putStringSet(markerKey, done).apply()
         }
     }
 }

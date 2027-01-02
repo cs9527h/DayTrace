@@ -529,7 +529,10 @@ class Store internal constructor(context: Context) {
 
     suspend fun verify(): List<String> = withContext(Dispatchers.IO) {
         snapshot().hashes.filter { (id, expected) ->
-            runCatching { file(id).sha() }.getOrNull() != expected
+            // 仅预览模式：原图在网盘、本地只有缩略图是正常状态，
+            // 不算损坏；原图和预览都不在才算缺失。
+            if (!file(id).isFile) !thumb(id).isFile
+            else runCatching { file(id).sha() }.getOrNull() != expected
         }.keys.toList()
     }
 

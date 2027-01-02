@@ -819,7 +819,10 @@ internal suspend fun Store.captureDraftBase(entry: Entry): DraftBaseState = data
 // ---- 远端变更物化回业务表 ----
 
 private fun Store.syncBlobDir(): File = File(context.filesDir, "sync-blobs")
-private fun Store.syncBlobFile(hash: String): File = File(syncBlobDir(), hash)
+internal fun Store.syncBlobFile(hash: String): File = File(syncBlobDir(), hash)
+internal fun Store.syncThumbDir(): File = File(context.filesDir, "sync-thumbs")
+internal fun Store.syncThumbFile(hash: String): File =
+    File(syncThumbDir(), "$hash.jpg")
 
 /**
  * 把状态机主版本物化进业务表（引擎后端 persist 内、与 sync 表同事务）。
@@ -853,9 +856,46 @@ internal fun SQLiteDatabase.materializeBusiness(
                         idByHash[hash] ?: run {
                             val blob = store.syncBlobFile(hash)
                             if (!blob.isFile || blob.sha() != hash) {
-                                throw SyncException.Integrity(
-                                    "远端日记引用的照片本体缺失，拒绝应用: $hash"
+                                // 仅预览模式：原图留在网盘，本地只
+                                // 落缩略图预览 + 哈希登记，点开再
+                                // 下载原图。预览缺失/损坏仍拒绝应用，
+                                // 不生成看不见图的空日记。
+                                val preview = store.syncThumbFile(hash)
+                                val bounds = android.graphics.BitmapFactory
+                                    .Options().apply { inJustDecodeBounds = true }
+                                if (preview.isFile) {
+                                    android.graphics.BitmapFactory
+                                        .decodeFile(preview.path, bounds)
+                                }
+                                if (!preview.isFile || bounds.outWidth <= 0 ||
+                                    bounds.outHeight <= 0 ||
+                                    bounds.outMimeType != "image/jpeg"
+                                ) {
+                                    throw SyncException.Integrity(
+                                        "远端日记引用的照片本体缺失，拒绝应用: $hash"
+                                    )
+                                }
+                                val previewId = UUID.randomUUID().toString()
+                                val thumbTarget = store.thumb(previewId)
+                                thumbTarget.parentFile!!.mkdirs()
+                                val tmp = File(
+                                    thumbTarget.parentFile,
+                                    ".tmp-$previewId"
                                 )
+                                try {
+                                    preview.copyTo(tmp, overwrite = true)
+                                    check(tmp.renameTo(thumbTarget)) {
+                                        "无法保存照片预览"
+                                    }
+                                } finally {
+                                    tmp.delete()
+                                }
+                                insertWithOnConflict(
+                                    "media", null, ContentValues().apply {
+                                        put("id", previewId); put("sha", hash)
+                                    }, SQLiteDatabase.CONFLICT_ABORT
+                                )
+                                return@run previewId
                             }
                             val id = UUID.randomUUID().toString()
                             val work = File(store.context.cacheDir, "sync-materialize-$id")
@@ -1233,6 +1273,58 @@ internal class StoreReplicaBackend(
             store.lock.unlock()
         }
         return hashes
+    }
+
+    // ---- 缩略图预览（仅预览模式：原图在网盘，本地只存预览） ----
+
+    private fun mediaIdForHash(hash: String): String? {
+        store.lock.lock()
+        try {
+            return store.helper.writableDatabase.rawQuery(
+                "SELECT id FROM media WHERE sha=? ORDER BY id LIMIT 1",
+                arrayOf(hash)
+            ).use { if (it.moveToFirst()) it.getString(0) else null }
+        } finally {
+            store.lock.unlock()
+        }
+    }
+
+    override fun hasPreview(hash: String): Boolean {
+        require(io.daytrace.app.sync.isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        if (store.syncThumbFile(hash).isFile) return true
+        val mediaId = mediaIdForHash(hash) ?: return false
+        return store.thumb(mediaId).isFile
+    }
+
+    override fun putPreview(hash: String, bytes: ByteArray) {
+        require(io.daytrace.app.sync.isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        require(bytes.isNotEmpty() && bytes.size <= 2 * 1024 * 1024) {
+            "预览大小非法"
+        }
+        if (hasPreview(hash)) return
+        val dir = store.syncThumbDir()
+        check(dir.mkdirs() || dir.isDirectory) { "无法创建预览暂存目录" }
+        val target = store.syncThumbFile(hash)
+        val tmp = File(dir, ".tmp-${UUID.randomUUID()}")
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.flush()
+                out.fd.sync()
+            }
+            check(tmp.renameTo(target) || target.isFile) { "无法暂存照片预览" }
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    override fun getPreview(hash: String): ByteArray? {
+        require(io.daytrace.app.sync.isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        val staged = store.syncThumbFile(hash)
+        if (staged.isFile) return staged.readBytes()
+        val mediaId = mediaIdForHash(hash) ?: return null
+        val thumb = store.thumb(mediaId)
+        return if (thumb.isFile) thumb.readBytes() else null
     }
 }
 

@@ -52,6 +52,7 @@ class SyncReplica private constructor(
         initial.tombstoneAcks.forEach { (entityId, devices) -> put(entityId, devices.toSortedSet()) }
     }
     private val memoryBlobs = sortedMapOf<String, ByteArray>()
+    private val memoryPreviews = sortedMapOf<String, ByteArray>()
 
     // 同步空间绑定与防回滚锚点：首次验证远端空间后持久化，之后空间
     // 不匹配/索引回滚一律拒绝（见 SyncEngine 预检）。
@@ -873,6 +874,34 @@ class SyncReplica private constructor(
             memoryBlobs[expectedHash] = bytes
         }
         return expectedHash
+    }
+
+    /** 本地是否已有该照片的缩略图预览（仅预览模式据此跳过原图下载）。 */
+    @Synchronized
+    fun hasPreview(hash: String): Boolean {
+        require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        return backend?.hasPreview(hash) ?: memoryPreviews.containsKey(hash)
+    }
+
+    /** 存入缩略图预览（按原图哈希寻址，幂等）。 */
+    @Synchronized
+    fun putPreview(hash: String, bytes: ByteArray) {
+        require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        val store = backend
+        if (store == null) {
+            if (!memoryPreviews.containsKey(hash)) {
+                memoryPreviews[hash] = bytes.copyOf()
+            }
+        } else {
+            store.putPreview(hash, bytes)
+        }
+    }
+
+    /** 取出缩略图预览供上传，不存在返回 null。 */
+    @Synchronized
+    fun getPreview(hash: String): ByteArray? {
+        require(isSha256Hex(hash)) { "blob 哈希非法: $hash" }
+        return backend?.getPreview(hash) ?: memoryPreviews[hash]?.copyOf()
     }
 
     // ---- 持久化 ----

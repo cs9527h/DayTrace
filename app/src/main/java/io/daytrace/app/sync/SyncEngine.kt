@@ -101,7 +101,15 @@ class SyncEngine(
     private val indexPageSize: Int = 128,
     previousDataKey: ByteArray? = null,
     private val keyEpoch: Long = 1L,
-    private val parallelism: Int = 4
+    private val parallelism: Int = 4,
+    /**
+     * 仅预览照片（0.2.8）：拉取时只下载缩略图预览、原图留在网盘，
+     * 点开再按需下载；本地不占原图空间。只在明文模式生效——加密
+     * 模式缩略图会泄露画面且键须密钥化，一律回退下载原图。
+     * 上传时顺带把本地缩略图传到 thumbs/，供其他设备预览；
+     * 旧数据没有缩略图时回退下载原图生成预览，不丢图。
+     */
+    private val previewOnlyPhotos: Boolean = false
 ) {
 
     private val dataKeyCopy: ByteArray? = dataKey?.copyOf()
@@ -916,7 +924,20 @@ class SyncEngine(
             val key = blobKeyFor(spaceId, hash)
             val objectId = key.removePrefix(BLOB_PREFIX)
             val localSize = replica.blobSize(hash)
-                ?: throw SyncException.Permanent("本地缺少附件本体，暂不推送变更: $hash")
+            if (localSize == null) {
+                // 仅预览模式下原图只在网盘、本地只有缩略图：编辑
+                // 这篇日记推送时，先读回校验远端原图确实在且哈希
+                // 相符，再登记引用；远端也没有才暂停推送，不假成功。
+                if (!replica.hasPreview(hash)) {
+                    throw SyncException.Permanent(
+                        "本地缺少附件本体，暂不推送变更: $hash"
+                    )
+                }
+                val (digest, size) = readBlobObjectVerified(adapter, key, hash)
+                refs += BlobRef(objectId, digest, size)
+                uploadPreview(adapter, hash)
+                continue
+            }
             val dataKey = dataKeyCopy
             if (dataKey != null && localSize > CHUNKED_BLOB_THRESHOLD_BYTES &&
                 adapter.head(key) != null
@@ -943,6 +964,7 @@ class SyncEngine(
                 }
                 if (uploadedHere) counters.blobsUploaded.incrementAndGet()
                 refs += BlobRef(objectId, digest, storedSize)
+                uploadPreview(adapter, hash)
                 continue
             }
             // 大附件流式分片加密：先落临时文件并校验明文哈希，
@@ -996,6 +1018,27 @@ class SyncEngine(
             }
         }
         return refs
+    }
+
+    /**
+     * 顺带上传缩略图预览到 thumbs/（仅明文模式），供其他设备
+     * 仅预览拉取。尽力而为：预览传不上不阻断日记同步，拉取侧
+     * 没有预览时回退下载原图生成。已存在不覆盖、不读回校验
+     * （各设备生成的缩略图字节可略有不同，画面一致即可）。
+     */
+    private fun uploadPreview(adapter: SyncAdapter, hash: String) {
+        if (dataKeyCopy != null) return
+        val preview = try {
+            replica.getPreview(hash)
+        } catch (_: Exception) {
+            null
+        } ?: return
+        if (preview.isEmpty() || preview.size > PREVIEW_LIMIT_BYTES) return
+        try {
+            adapter.putIfAbsent(thumbKey(hash), preview)
+        } catch (_: SyncException) {
+            // 预览上传失败下轮编辑/同步再补，不拖慢正文同步。
+        }
     }
 
     /** 校验远端附件对象字节：认证解密后明文哈希必须等于期望哈希。 */
@@ -1517,6 +1560,13 @@ class SyncEngine(
         val distinctHashes = payload.photoHashes.distinct()
         for ((position, hash) in distinctHashes.withIndex()) {
             if (replica.hasBlob(hash)) continue
+            // 仅预览模式（明文）：先只要缩略图，原图留在网盘。
+            // 已有预览直接跳过；网盘有预览只下预览；旧数据没有
+            // 预览才回退下载原图（本地生成预览后由上层清原图）。
+            if (previewOnlyPhotos && dataKeyCopy == null) {
+                if (replica.hasPreview(hash)) continue
+                if (downloadPreview(adapter, hash)) continue
+            }
             val computedKey = blobKeyFor(spaceId, hash)
             // 索引 blob 登记与去重后照片哈希同序（上传侧约定）；
             // 轮换后 objectId 变化时靠位置定位旧对象。
@@ -1545,6 +1595,32 @@ class SyncEngine(
                     ?: SyncException.Transient("远端缺少附件本体: $computedKey")
             }
             counters.blobsDownloaded.incrementAndGet()
+        }
+    }
+
+    /**
+     * 下载缩略图预览并存入本地。网盘没有预览、预览损坏或过大时
+     * 返回 false，调用方回退下载原图；网络瞬时失败也回退原图
+     * 路径由其如实报错，不把预览失败伪装成同步成功。
+     */
+    private fun downloadPreview(adapter: SyncAdapter, hash: String): Boolean {
+        val stored = try {
+            adapter.get(thumbKey(hash))
+        } catch (_: SyncException) {
+            return false
+        } ?: return false
+        val bytes = stored.bytes
+        // JPEG 魔数 + 大小上限：坏预览不入本地，回退原图。
+        if (bytes.size < 4 || bytes.size > PREVIEW_LIMIT_BYTES ||
+            bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()
+        ) {
+            return false
+        }
+        return try {
+            replica.putPreview(hash, bytes)
+            replica.hasPreview(hash)
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -2416,5 +2492,14 @@ class SyncEngine(
 
         /** 设备确认对象键：只含随机 deviceId。 */
         fun deviceKey(deviceId: String): String = "$DEVICE_PREFIX$deviceId$CHANGE_SUFFIX"
+
+        /** 缩略图预览对象键前缀（仅明文模式）。 */
+        const val THUMB_PREFIX: String = "thumbs/"
+
+        /** 缩略图大小上限：480px JPEG 远小于此，超限视为损坏不入本地。 */
+        const val PREVIEW_LIMIT_BYTES: Long = 2L * 1024 * 1024
+
+        /** 缩略图预览对象键：按原图明文哈希寻址（仅明文模式）。 */
+        fun thumbKey(hash: String): String = "$THUMB_PREFIX$hash.jpg"
     }
 }
