@@ -174,24 +174,20 @@ class S3SyncAdapter(
         val parsed = requireSecureEndpoint(
             raw, config.allowInsecureLocalhost, "S3 endpoint"
         )
+        val host = parsed.host.lowercase(Locale.US)
         val bucketPrefix = config.bucket.lowercase(Locale.US) + "."
-        if (parsed.host.lowercase(Locale.US).startsWith(bucketPrefix)) {
-            URL(
-                parsed.protocol, parsed.host.substring(bucketPrefix.length),
-                parsed.port, parsed.path
-            )
-        } else parsed
+        // Only strip an unambiguous bucket-qualified service host. A bucket
+        // called "s3" must not turn s3.bitiful.net into bitiful.net.
+        val service = if (!host.startsWith("s3.") && host.startsWith(bucketPrefix)) {
+            host.removePrefix(bucketPrefix)
+        } else host
+        val path = if (parsed.path == "/${config.bucket}") "" else parsed.path
+        URL(parsed.protocol, service, parsed.port, path)
     }
-
-    /**
-     * 已知服务商区域纠正：缤纷云只有 cn-east-1，填 us-east-1
-     * 签名必错（其他软件多自动纠正）；R2 用 auto。
-     */
+    private val bitiful = endpointUrl.host == "s3.bitiful.net"
     val effectiveRegion: String = when {
-        endpointUrl.host.lowercase(Locale.US).endsWith("bitiful.net") ->
-            "cn-east-1"
-        endpointUrl.host.lowercase(Locale.US)
-            .endsWith("r2.cloudflarestorage.com") -> "auto"
+        bitiful -> "cn-east-1"
+        endpointUrl.host.endsWith(".r2.cloudflarestorage.com") -> "auto"
         else -> config.region.trim()
     }
 
@@ -414,21 +410,34 @@ class S3SyncAdapter(
 
     @Synchronized
     fun probeCapabilities(): Capabilities {
-        return try {
-            probeOnce()
+        val initial = effectivePathStyle
+        val first = try {
+            val caps = probeOnce()
+            if (caps.supportsMultiDeviceWrite() || !canFlip()) return caps
+            // Ignored conditions can be route-specific. Re-run the exact same
+            // checks on the alternate host. Unsafe results never enable writes.
+            null
         } catch (e: SyncException) {
-            // 寻址方式不匹配（虚拟主机/path-style）自动翻转重试：
-            // 用户不用懂两种寻址，探针实测哪种通记哪种。
-            if (e is SyncException.Capability) throw e
-            effectivePathStyle = !effectivePathStyle
-            try {
-                probeOnce()
-            } catch (e2: SyncException) {
-                effectivePathStyle = !effectivePathStyle
-                throw e2
-            }
+            if (!canFlip() || e is SyncException.Integrity ||
+                "InvalidAccessKeyId" in e.message.orEmpty()) throw e
+            e
+        }
+        effectivePathStyle = !initial
+        try {
+            return probeOnce()
+        } catch (other: SyncException) {
+            effectivePathStyle = initial
+            blocked = true
+            // Prefer an actual service error to a DNS/TLS error on fallback.
+            if (first != null && "HTTP" in first.message.orEmpty() &&
+                "HTTP" !in other.message.orEmpty()) throw first
+            throw other
         }
     }
+
+    private fun canFlip(): Boolean = endpointUrl.protocol == "https" &&
+        (effectivePathStyle.not() || ('.' !in config.bucket &&
+            config.bucket.matches(Regex("[a-z0-9][a-z0-9-]{1,61}[a-z0-9]"))))
 
     private fun probeOnce(): Capabilities {
         blocked = true
@@ -457,7 +466,9 @@ class S3SyncAdapter(
             val afterSecond = get(probeKey)
             conditionalCreate = second == STATUS_PRECONDITION_FAILED &&
                 afterSecond != null && afterSecond.bytes.contentEquals(first)
-            val original = normalizeEtag(execute("S3 HEAD", "HEAD", remoteKey).header("etag"))
+            val current = execute("S3 HEAD", "HEAD", remoteKey)
+            ensureSuccess("S3 HEAD", current)
+            val original = normalizeEtag(current.header("etag"))
             if (conditionalCreate && original != null) {
                 val next = "daytrace-probe-v2".toByteArray()
                 val changed = putObjectRaw(remoteKey, next, false, original)
@@ -500,6 +511,10 @@ class S3SyncAdapter(
         // 403 多为桶存在但子账户无 HeadBucket 权限（缤纷云等）：
         // 不误建桶，继续探针读写验证。
         if (head.status == 403) return
+        // A missing route is not authorisation to create a new Bitiful bucket.
+        if (bitiful && head.status == 404) {
+            throw SyncException.Permanent("S3 HEAD(bucket) HTTP 404 code=NoSuchBucket")
+        }
         if (head.status != 404) {
             ensureSuccess("S3 HEAD(bucket)", head)
         }
@@ -575,13 +590,17 @@ class S3SyncAdapter(
             )
             if (result.status == STATUS_PRECONDITION_FAILED) return result.status
             // 部分兼容服务（缤纷云等）条件冲突回 409 而非 412。
-            if (result.status == 409 && conditionalHeaders.isNotEmpty()) {
+            if (isConditionalConflict(result, conditionalHeaders)) {
                 return STATUS_PRECONDITION_FAILED
             }
             ensureSuccess("S3 PUT", result)
             result.status
         }
     }
+
+    private fun isConditionalConflict(response: HttpSyncResult, headers: Map<String, String>): Boolean =
+        response.status == 409 && headers.isNotEmpty() && s3ErrorCode(response.body) in
+            setOf(null, "ConditionalRequestConflict", "PreconditionFailed", "ObjectAlreadyExists")
 
     @Volatile private var completionVerified = false
 
@@ -666,7 +685,7 @@ class S3SyncAdapter(
                 extraRetryable = setOf(409)
             )
             if (complete.status == STATUS_PRECONDITION_FAILED ||
-                (complete.status == 409 && conditionalHeaders.isNotEmpty())
+                isConditionalConflict(complete, conditionalHeaders)
             ) {
                 abortMultipart(remoteKey, uploadId)
                 return STATUS_PRECONDITION_FAILED
@@ -758,6 +777,9 @@ class S3SyncAdapter(
      * 构造并签名请求（含重试，每次尝试重新签名）。
      * remoteKey 为 null 表示桶级操作（ListObjectsV2）。
      */
+    internal var transport: (HttpSyncPolicy, String, URL, Map<String, String>, ByteArray?) -> HttpSyncResult =
+        ::httpSyncRequest
+
     private fun execute(
         op: String,
         method: String,
@@ -795,7 +817,7 @@ class S3SyncAdapter(
             val wireHeaders = signedHeaders.toMutableMap()
             wireHeaders.remove("host") // Host 由 OkHttp 按 URL 生成
             wireHeaders["Authorization"] = authorization
-            httpSyncRequest(policy, method, url, wireHeaders, body)
+            transport(policy, method, url, wireHeaders, body)
         }
     }
 
