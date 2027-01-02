@@ -121,12 +121,21 @@ internal fun MonthHeading(month: YearMonth, currentYear: Int) {
     val name = cn[month.monthValue - 1]
     Column(Modifier.fillMaxWidth()
         .padding(start = 18.dp, top = 22.dp, bottom = 12.dp)) {
-        // A timeline spanning years must not show bare month names.
-        Text(tr(if (month.year == currentYear) name else "${month.year}年$name",
-                if (month.year == currentYear) name else "${month.year}年$name",
-                month.month.getDisplayName(TextStyle.FULL, uiLocale()) +
-                    if (month.year == currentYear) "" else " ${month.year}"),
-            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+        // A timeline spanning years must not show bare month names, but the
+        // year rides as a quiet suffix: one fused "September 2024" string
+        // would duplicate the masthead title verbatim.
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(tr(name, name,
+                    month.month.getDisplayName(TextStyle.FULL, uiLocale())),
+                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+            if (month.year != currentYear) {
+                Spacer(Modifier.width(8.dp))
+                Text(tr("${month.year}年", "${month.year}年", "${month.year}"),
+                    Modifier.padding(bottom = 4.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         Spacer(Modifier.padding(top = 5.dp).width(32.dp).height(3.5.dp)
             .background(JournalStyle.today, RoundedCornerShape(50)))
     }
